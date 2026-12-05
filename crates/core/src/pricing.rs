@@ -1,0 +1,255 @@
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write_5m: u64,
+    pub cache_write_1h: u64,
+}
+
+impl Usage {
+    pub fn add(&mut self, other: &Usage) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_read += other.cache_read;
+        self.cache_write_5m += other.cache_write_5m;
+        self.cache_write_1h += other.cache_write_1h;
+    }
+
+    pub fn sub(&mut self, other: &Usage) {
+        self.input = self.input.saturating_sub(other.input);
+        self.output = self.output.saturating_sub(other.output);
+        self.cache_read = self.cache_read.saturating_sub(other.cache_read);
+        self.cache_write_5m = self.cache_write_5m.saturating_sub(other.cache_write_5m);
+        self.cache_write_1h = self.cache_write_1h.saturating_sub(other.cache_write_1h);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Usage::default()
+    }
+}
+
+struct Price {
+    input: f64,
+    output: f64,
+    cache_read: f64,
+}
+
+const PRICES: &[(&str, Price)] = &[
+    (
+        "claude-fable-5-2",
+        Price {
+            input: 8.0,
+            output: 40.0,
+            cache_read: 0.20,
+        },
+    ),
+    (
+        "claude-mythos-5-2",
+        Price {
+            input: 8.0,
+            output: 40.0,
+            cache_read: 0.20,
+        },
+    ),
+    (
+        "claude-fable-5-1",
+        Price {
+            input: 10.0,
+            output: 50.0,
+            cache_read: 0.25,
+        },
+    ),
+    (
+        "claude-mythos-5-1",
+        Price {
+            input: 10.0,
+            output: 50.0,
+            cache_read: 0.25,
+        },
+    ),
+    (
+        "claude-fable-5",
+        Price {
+            input: 10.0,
+            output: 50.0,
+            cache_read: 1.0,
+        },
+    ),
+    (
+        "claude-mythos-5",
+        Price {
+            input: 10.0,
+            output: 50.0,
+            cache_read: 1.0,
+        },
+    ),
+    (
+        "claude-opus-5-5",
+        Price {
+            input: 4.0,
+            output: 20.0,
+            cache_read: 0.20,
+        },
+    ),
+    (
+        "claude-opus-5",
+        Price {
+            input: 5.0,
+            output: 25.0,
+            cache_read: 0.50,
+        },
+    ),
+    (
+        "claude-opus-4-8",
+        Price {
+            input: 5.0,
+            output: 25.0,
+            cache_read: 0.50,
+        },
+    ),
+    (
+        "claude-opus-4-7",
+        Price {
+            input: 5.0,
+            output: 25.0,
+            cache_read: 0.50,
+        },
+    ),
+    (
+        "claude-opus-4-6",
+        Price {
+            input: 5.0,
+            output: 25.0,
+            cache_read: 0.50,
+        },
+    ),
+    (
+        "claude-sonnet-5-5",
+        Price {
+            input: 2.0,
+            output: 10.0,
+            cache_read: 0.10,
+        },
+    ),
+    (
+        "claude-sonnet-5",
+        Price {
+            input: 2.0,
+            output: 10.0,
+            cache_read: 0.20,
+        },
+    ),
+    (
+        "claude-sonnet-4-6",
+        Price {
+            input: 3.0,
+            output: 15.0,
+            cache_read: 0.30,
+        },
+    ),
+    (
+        "claude-haiku-5-5",
+        Price {
+            input: 0.10,
+            output: 0.50,
+            cache_read: 0.01,
+        },
+    ),
+    (
+        "claude-haiku-4-5",
+        Price {
+            input: 1.0,
+            output: 5.0,
+            cache_read: 0.10,
+        },
+    ),
+];
+
+pub(crate) fn normalize_model(model: &str) -> &str {
+    let model = model.split('[').next().unwrap_or(model);
+    match model.rsplit_once('-') {
+        Some((base, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => model,
+    }
+}
+
+pub fn cost_usd(model: &str, usage: &Usage) -> Option<f64> {
+    let model = normalize_model(model);
+    let (_, price) = PRICES.iter().find(|(id, _)| *id == model)?;
+    let per_token = |tokens: u64, per_million: f64| tokens as f64 * per_million / 1_000_000.0;
+    Some(
+        per_token(usage.input, price.input)
+            + per_token(usage.output, price.output)
+            + per_token(usage.cache_read, price.cache_read)
+            + per_token(usage.cache_write_5m, price.input * 1.25)
+            + per_token(usage.cache_write_1h, price.input * 2.0),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_model_ids() {
+        assert_eq!(normalize_model("claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(normalize_model("claude-opus-5-5[1m]"), "claude-opus-5-5");
+        assert_eq!(normalize_model("claude-haiku-4-5-20251001"), "claude-haiku-4-5");
+        assert_eq!(normalize_model("claude-opus-5"), "claude-opus-5");
+    }
+
+    #[test]
+    fn prices_every_token_kind() {
+        let usage = Usage {
+            input: 1_000_000,
+            output: 1_000_000,
+            cache_read: 1_000_000,
+            cache_write_5m: 1_000_000,
+            cache_write_1h: 1_000_000,
+        };
+        let cost = cost_usd("claude-opus-5-5", &usage).unwrap();
+        assert!((cost - (4.0 + 20.0 + 0.20 + 5.0 + 8.0)).abs() < 1e-9);
+        assert!(
+            (cost_usd(
+                "claude-opus-5",
+                &Usage {
+                    input: 1_000_000,
+                    ..Usage::default()
+                }
+            )
+            .unwrap()
+                - 5.0)
+                .abs()
+                < 1e-9
+        );
+    }
+
+    #[test]
+    fn unknown_models_have_no_price() {
+        assert_eq!(cost_usd("<synthetic>", &Usage::default()), None);
+        assert_eq!(cost_usd("gpt-x", &Usage::default()), None);
+    }
+
+    #[test]
+    fn adds_and_subtracts_usage() {
+        let mut total = Usage::default();
+        let one = Usage {
+            input: 2,
+            output: 3,
+            cache_read: 4,
+            cache_write_5m: 5,
+            cache_write_1h: 6,
+        };
+        total.add(&one);
+        total.add(&one);
+        total.sub(&one);
+        assert_eq!(total, one);
+        total.sub(&one);
+        total.sub(&one);
+        assert!(total.is_empty());
+    }
+}

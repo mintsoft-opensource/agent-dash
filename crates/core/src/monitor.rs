@@ -1,0 +1,330 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+use crate::config::config_dir;
+use crate::pricing::Usage;
+use crate::registry::{Entry, read_registry, started_in_time};
+use crate::transcript::{Event, Stats, Tail};
+
+const LOOKUP_EVERY: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Session {
+    pub pid: u32,
+    pub session_id: String,
+    pub name: String,
+    pub title: Option<String>,
+    pub cwd: String,
+    pub branch: Option<String>,
+    pub status: String,
+    pub status_since: Option<u64>,
+    pub started_at: Option<u64>,
+    pub version: Option<String>,
+    pub kind: Option<String>,
+    pub entrypoint: Option<String>,
+    pub model: Option<String>,
+    pub usage: Usage,
+    pub cost: Option<f64>,
+    pub cost_partial: bool,
+    pub last_activity: Option<u64>,
+    pub prompts: u32,
+    pub tools: u32,
+    pub subagents: usize,
+    pub transcript: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub at: u64,
+    pub config_dir: Option<String>,
+    pub found: bool,
+    pub sessions: Vec<Session>,
+}
+
+struct Tracker {
+    main: Option<Tail>,
+    subagents: HashMap<PathBuf, Tail>,
+    stats: Stats,
+    looked_up: Option<Instant>,
+}
+
+impl Tracker {
+    fn new() -> Self {
+        Tracker {
+            main: None,
+            subagents: HashMap::new(),
+            stats: Stats::default(),
+            looked_up: None,
+        }
+    }
+
+    fn refresh(&mut self, projects: &Path, session_id: &str) {
+        if self.main.is_none() && self.looked_up.is_none_or(|at| at.elapsed() >= LOOKUP_EVERY) {
+            self.looked_up = Some(Instant::now());
+            self.main = find_transcript(projects, session_id).map(Tail::new);
+        }
+        let Some(main) = self.main.as_mut() else { return };
+        let stats = &mut self.stats;
+        match main.read_new(|line| stats.ingest(line, true)) {
+            Ok(true) => {
+                *stats = Stats::default();
+                self.subagents.clear();
+                let _ = main.read_new(|line| stats.ingest(line, true));
+            }
+            Ok(false) => {}
+            Err(_) => {
+                self.main = None;
+                return;
+            }
+        }
+        let folder = main.path().with_extension("").join("subagents");
+        if let Ok(entries) = fs::read_dir(folder) {
+            for path in entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            {
+                self.subagents.entry(path.clone()).or_insert_with(|| Tail::new(path));
+            }
+        }
+        for tail in self.subagents.values_mut() {
+            let _ = tail.read_new(|line| stats.ingest(line, false));
+        }
+    }
+}
+
+fn find_transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
+    let file = format!("{session_id}.jsonl");
+    fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|dir| dir.path().join(&file))
+        .find(|path| path.is_file())
+}
+
+pub struct Monitor {
+    dir: Option<PathBuf>,
+    system: System,
+    trackers: HashMap<String, Tracker>,
+    cwd: HashMap<String, PathBuf>,
+}
+
+impl Default for Monitor {
+    fn default() -> Self {
+        Monitor::new(config_dir())
+    }
+}
+
+impl Monitor {
+    pub fn new(dir: Option<PathBuf>) -> Self {
+        Monitor {
+            dir,
+            system: System::new(),
+            trackers: HashMap::new(),
+            cwd: HashMap::new(),
+        }
+    }
+
+    pub fn snapshot(&mut self) -> Snapshot {
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64);
+        let Some(dir) = self.dir.clone() else {
+            return Snapshot {
+                at,
+                config_dir: None,
+                found: false,
+                sessions: Vec::new(),
+            };
+        };
+        let found = dir.join("sessions").is_dir() || dir.join("projects").is_dir();
+        let entries = self.live(read_registry(&dir));
+        let projects = dir.join("projects");
+        let ids: HashSet<String> = entries.iter().map(|entry| entry.session_id.clone()).collect();
+        self.trackers.retain(|id, _| ids.contains(id));
+        self.cwd = entries
+            .iter()
+            .map(|entry| (entry.session_id.clone(), PathBuf::from(&entry.cwd)))
+            .collect();
+        let mut sessions: Vec<Session> = entries
+            .into_iter()
+            .map(|entry| {
+                let tracker = self.trackers.entry(entry.session_id.clone()).or_insert_with(Tracker::new);
+                tracker.refresh(&projects, &entry.session_id);
+                session_view(entry, tracker)
+            })
+            .collect();
+        sessions.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.pid.cmp(&b.pid)));
+        Snapshot {
+            at,
+            config_dir: Some(dir.to_string_lossy().into_owned()),
+            found,
+            sessions,
+        }
+    }
+
+    pub fn timeline(&self, session_id: &str) -> Option<Vec<Event>> {
+        Some(self.trackers.get(session_id)?.stats.events.iter().cloned().collect())
+    }
+
+    pub fn config_dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    pub fn project_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = self.cwd.values().cloned().collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
+    pub fn cwd(&self, session_id: &str) -> Option<&Path> {
+        self.cwd.get(session_id).map(PathBuf::as_path)
+    }
+
+    fn live(&mut self, entries: Vec<Entry>) -> Vec<Entry> {
+        let pids: Vec<Pid> = entries.iter().map(|entry| Pid::from_u32(entry.pid)).collect();
+        self.system
+            .refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, ProcessRefreshKind::nothing());
+        let mut seen = HashSet::new();
+        entries
+            .into_iter()
+            .filter(|entry| {
+                self.system
+                    .process(Pid::from_u32(entry.pid))
+                    .is_some_and(|process| started_in_time(process.start_time(), entry.started_at))
+            })
+            .filter(|entry| seen.insert(entry.session_id.clone()))
+            .collect()
+    }
+}
+
+fn session_view(entry: Entry, tracker: &Tracker) -> Session {
+    let stats = &tracker.stats;
+    let (cost, cost_partial) = stats.cost();
+    let name = entry.name.clone().unwrap_or_else(|| folder_name(&entry.cwd));
+    Session {
+        pid: entry.pid,
+        name,
+        title: stats.title.clone(),
+        branch: stats.branch.clone(),
+        status: entry.status.unwrap_or_else(|| "unknown".into()),
+        status_since: entry.status_updated_at,
+        started_at: entry.started_at,
+        version: entry.version,
+        kind: entry.kind,
+        entrypoint: entry.entrypoint,
+        model: stats.model.clone(),
+        usage: stats.usage(),
+        cost,
+        cost_partial,
+        last_activity: stats.last_activity,
+        prompts: stats.prompts,
+        tools: stats.tools,
+        subagents: tracker.subagents.len(),
+        transcript: tracker.main.is_some(),
+        session_id: entry.session_id,
+        cwd: entry.cwd,
+    }
+}
+
+fn folder_name(cwd: &str) -> String {
+    cwd.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(cwd)
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_sessions_after_their_folder() {
+        assert_eq!(folder_name("D:\\workspace\\agent-gui"), "agent-gui");
+        assert_eq!(folder_name("/Users/me/code/app/"), "app");
+        assert_eq!(folder_name("/"), "/");
+    }
+
+    #[test]
+    fn reads_a_live_session_end_to_end() {
+        let root = std::env::temp_dir().join(format!("agent-gui-monitor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let project = root.join("projects").join("-tmp-demo");
+        fs::create_dir_all(root.join("sessions")).unwrap();
+        fs::create_dir_all(project.join("s-1").join("subagents")).unwrap();
+        let pid = std::process::id();
+        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        fs::write(
+            root.join("sessions").join(format!("{pid}.json")),
+            format!(
+                r#"{{"pid":{pid},"sessionId":"s-1","cwd":"/tmp/demo","startedAt":{now_ms},"status":"busy","statusUpdatedAt":{now_ms}}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("sessions").join("999999999.json"),
+            r#"{"pid":999999999,"sessionId":"dead","cwd":"/x"}"#,
+        )
+        .unwrap();
+        fs::write(root.join("sessions").join("123.key"), "secret").unwrap();
+        let usage = r#""usage":{"input_tokens":10,"output_tokens":20}"#;
+        fs::write(
+            project.join("s-1.jsonl"),
+            format!(
+                "{}\n{}\n",
+                r#"{"type":"user","timestamp":"2026-12-05T09:00:00Z","message":{"content":"hello"}}"#,
+                format!(r#"{{"type":"assistant","timestamp":"2026-12-05T09:00:05Z","message":{{"id":"m1","model":"claude-opus-5-5",{usage},"content":[{{"type":"text","text":"hi"}}]}}}}"#)
+            ),
+        )
+        .unwrap();
+        fs::write(
+            project.join("s-1").join("subagents").join("agent-a.jsonl"),
+            format!(
+                "{}\n",
+                format!(r#"{{"type":"assistant","message":{{"id":"m2","model":"claude-haiku-5-5",{usage},"content":[]}}}}"#)
+            ),
+        )
+        .unwrap();
+
+        let mut monitor = Monitor::new(Some(root.clone()));
+        let snapshot = monitor.snapshot();
+        assert!(snapshot.found);
+        assert_eq!(snapshot.sessions.len(), 1, "dead pid must be dropped");
+        let session = &snapshot.sessions[0];
+        assert_eq!(session.name, "demo");
+        assert_eq!(session.status, "busy");
+        assert_eq!(session.usage.output, 40);
+        assert_eq!(session.prompts, 1);
+        assert_eq!(session.subagents, 1);
+        assert!(session.transcript && session.cost.is_some());
+        assert_eq!(monitor.timeline("s-1").unwrap().len(), 2);
+        assert_eq!(monitor.cwd("s-1"), Some(Path::new("/tmp/demo")));
+
+        let mut file = fs::OpenOptions::new().append(true).open(project.join("s-1.jsonl")).unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            format!(
+                "{}\n",
+                format!(r#"{{"type":"assistant","message":{{"id":"m3","model":"claude-opus-5-5",{usage},"content":[]}}}}"#)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(monitor.snapshot().sessions[0].usage.output, 60);
+
+        fs::remove_file(root.join("sessions").join(format!("{pid}.json"))).unwrap();
+        assert!(monitor.snapshot().sessions.is_empty());
+        assert!(monitor.timeline("s-1").is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

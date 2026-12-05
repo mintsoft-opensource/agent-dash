@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="70%">
+      <stop offset="0" stop-color="#0b1d33"/>
+      <stop offset="1" stop-color="#02040a"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#bg)"/>
+  <rect x="72" y="72" width="880" height="880" rx="170" fill="none" stroke="#4db8ff" stroke-opacity=".35" stroke-width="8"/>
+  <rect x="150" y="190" width="330" height="270" rx="36" fill="#4db8ff" fill-opacity=".12" stroke="#4db8ff" stroke-width="10"/>
+  <rect x="544" y="190" width="330" height="270" rx="36" fill="#b8a6ff" fill-opacity=".10" stroke="#b8a6ff" stroke-width="10"/>
+  <rect x="150" y="524" width="330" height="270" rx="36" fill="#b8a6ff" fill-opacity=".10" stroke="#b8a6ff" stroke-width="10"/>
+  <rect x="544" y="524" width="330" height="270" rx="36" fill="#4db8ff" fill-opacity=".12" stroke="#4db8ff" stroke-width="10"/>
+  <path d="M205 300 l60 40 -60 40" fill="none" stroke="#d3e8fa" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="290" y="368" width="120" height="22" rx="11" fill="#4db8ff"/>
+  <circle cx="620" cy="325" r="26" fill="#b8a6ff"/>
+  <rect x="670" y="314" width="150" height="22" rx="11" fill="#d3e8fa" fill-opacity=".7"/>
+  <circle cx="226" cy="659" r="26" fill="#b8a6ff"/>
+  <rect x="276" y="648" width="150" height="22" rx="11" fill="#d3e8fa" fill-opacity=".7"/>
+  <path d="M600 690 l50 -60 40 30 60 -80 50 50" fill="none" stroke="#4db8ff" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

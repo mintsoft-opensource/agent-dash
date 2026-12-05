@@ -1,0 +1,514 @@
+use std::collections::{HashMap, VecDeque};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::pricing::{Usage, cost_usd};
+
+pub const MAX_EVENTS: usize = 400;
+const MAX_TEXT: usize = 280;
+const SUMMARY_KEYS: &[&str] = &[
+    "description",
+    "command",
+    "file_path",
+    "path",
+    "pattern",
+    "url",
+    "query",
+    "prompt",
+    "skill",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EventKind {
+    Prompt,
+    Reply,
+    Tool,
+    Compact,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub at: Option<u64>,
+    pub kind: EventKind,
+    pub text: String,
+}
+
+pub struct Tail {
+    path: PathBuf,
+    offset: u64,
+    pending: Vec<u8>,
+}
+
+impl Tail {
+    pub fn new(path: PathBuf) -> Self {
+        Tail {
+            path,
+            offset: 0,
+            pending: Vec::new(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Feeds every complete line written since the last call. Returns `true` if the file shrank and was re-read from the start.
+    pub fn read_new(&mut self, mut on_line: impl FnMut(&[u8])) -> io::Result<bool> {
+        let len = fs::metadata(&self.path)?.len();
+        let reset = len < self.offset;
+        if reset {
+            self.offset = 0;
+            self.pending.clear();
+        }
+        if len == self.offset {
+            return Ok(reset);
+        }
+        let mut file = File::open(&self.path)?;
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut reader = BufReader::with_capacity(1 << 20, file.take(len - self.offset));
+        let mut line = std::mem::take(&mut self.pending);
+        loop {
+            let read = reader.read_until(b'\n', &mut line)?;
+            if read == 0 {
+                break;
+            }
+            self.offset += read as u64;
+            if line.last() == Some(&b'\n') {
+                on_line(&line);
+                line.clear();
+            }
+        }
+        self.pending = line;
+        Ok(reset)
+    }
+}
+
+#[derive(Deserialize)]
+struct Line {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    timestamp: Option<String>,
+    #[serde(rename = "gitBranch")]
+    git_branch: Option<String>,
+    #[serde(rename = "aiTitle")]
+    ai_title: Option<String>,
+    #[serde(rename = "isMeta")]
+    is_meta: Option<bool>,
+    #[serde(rename = "isSidechain")]
+    is_sidechain: Option<bool>,
+    subtype: Option<String>,
+    message: Option<Message>,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    id: Option<String>,
+    model: Option<String>,
+    usage: Option<RawUsage>,
+    content: Option<Content>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Content {
+    Text(String),
+    Blocks(Vec<Block>),
+}
+
+#[derive(Deserialize)]
+struct Block {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    text: Option<String>,
+    name: Option<String>,
+    input: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+#[derive(Deserialize)]
+struct RawUsage {
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+    #[serde(default)]
+    cache_read_input_tokens: u64,
+    #[serde(default)]
+    cache_creation_input_tokens: u64,
+    cache_creation: Option<CacheCreation>,
+}
+
+#[derive(Deserialize)]
+struct CacheCreation {
+    #[serde(default)]
+    ephemeral_5m_input_tokens: u64,
+    #[serde(default)]
+    ephemeral_1h_input_tokens: u64,
+}
+
+impl RawUsage {
+    fn usage(&self) -> Usage {
+        let (write_5m, write_1h) = match &self.cache_creation {
+            Some(split) if split.ephemeral_5m_input_tokens + split.ephemeral_1h_input_tokens > 0 => {
+                (split.ephemeral_5m_input_tokens, split.ephemeral_1h_input_tokens)
+            }
+            _ => (self.cache_creation_input_tokens, 0),
+        };
+        Usage {
+            input: self.input_tokens,
+            output: self.output_tokens,
+            cache_read: self.cache_read_input_tokens,
+            cache_write_5m: write_5m,
+            cache_write_1h: write_1h,
+        }
+    }
+}
+
+/// Aggregates one session's transcript. Claude Code writes one record per content block and repeats the
+/// message's usage on each, so usage is keyed by message id and the last copy wins.
+#[derive(Default)]
+pub struct Stats {
+    messages: HashMap<String, (String, Usage)>,
+    by_model: HashMap<String, Usage>,
+    pub model: Option<String>,
+    pub title: Option<String>,
+    pub branch: Option<String>,
+    pub last_activity: Option<u64>,
+    pub prompts: u32,
+    pub tools: u32,
+    pub events: VecDeque<Event>,
+}
+
+impl Stats {
+    pub fn usage(&self) -> Usage {
+        let mut total = Usage::default();
+        self.by_model.values().for_each(|usage| total.add(usage));
+        total
+    }
+
+    /// Estimated cost and whether some usage came from a model without a known price.
+    pub fn cost(&self) -> (Option<f64>, bool) {
+        let mut total = None;
+        let mut partial = false;
+        for (model, usage) in &self.by_model {
+            match cost_usd(model, usage) {
+                Some(cost) => *total.get_or_insert(0.0) += cost,
+                None => partial |= !usage.is_empty(),
+            }
+        }
+        (total, partial)
+    }
+
+    pub fn ingest(&mut self, raw: &[u8], main: bool) {
+        let Ok(line) = serde_json::from_slice::<Line>(raw) else {
+            return;
+        };
+        let at = line.timestamp.as_deref().and_then(parse_timestamp);
+        let kind = line.kind.as_deref().unwrap_or_default();
+        if main {
+            if let Some(at) = at {
+                self.last_activity = Some(self.last_activity.map_or(at, |last| last.max(at)));
+            }
+            if let Some(branch) = line.git_branch.filter(|branch| !branch.is_empty() && branch != "HEAD") {
+                self.branch = Some(branch);
+            }
+        }
+        match kind {
+            "assistant" => self.assistant(line.message, at, main && line.is_sidechain != Some(true)),
+            "user" if main && line.is_meta != Some(true) && line.is_sidechain != Some(true) => self.user(line.message, at),
+            "ai-title" if main => self.title = line.ai_title.filter(|title| !title.trim().is_empty()),
+            "system" if main && line.subtype.as_deref() == Some("compact_boundary") => self.push(Event {
+                at,
+                kind: EventKind::Compact,
+                text: "Conversation compacted".into(),
+            }),
+            _ => {}
+        }
+    }
+
+    fn assistant(&mut self, message: Option<Message>, at: Option<u64>, timeline: bool) {
+        let Some(message) = message else { return };
+        let model = message.model.unwrap_or_default();
+        if let (Some(id), Some(raw)) = (message.id, message.usage)
+            && !model.is_empty()
+            && model != "<synthetic>"
+        {
+            let usage = raw.usage();
+            if let Some((old_model, old)) = self.messages.insert(id, (model.clone(), usage)) {
+                self.by_model.entry(old_model).or_default().sub(&old);
+            }
+            self.by_model.entry(model.clone()).or_default().add(&usage);
+            if timeline {
+                self.model = Some(model);
+            }
+        }
+        if !timeline {
+            return;
+        }
+        let Some(Content::Blocks(blocks)) = message.content else { return };
+        for block in blocks {
+            match block.kind.as_deref() {
+                Some("text") => {
+                    if let Some(text) = block.text.as_deref().map(clip).filter(|text| !text.is_empty()) {
+                        self.push(Event {
+                            at,
+                            kind: EventKind::Reply,
+                            text,
+                        });
+                    }
+                }
+                Some("tool_use") => {
+                    self.tools += 1;
+                    let name = block.name.unwrap_or_else(|| "tool".into());
+                    let detail = block.input.as_ref().and_then(summarize_input);
+                    let text = detail.map_or_else(|| name.clone(), |detail| clip(&format!("{name} · {detail}")));
+                    self.push(Event {
+                        at,
+                        kind: EventKind::Tool,
+                        text,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn user(&mut self, message: Option<Message>, at: Option<u64>) {
+        let text = match message.and_then(|message| message.content) {
+            Some(Content::Text(text)) => text,
+            Some(Content::Blocks(blocks)) => {
+                if blocks.iter().any(|block| block.kind.as_deref() == Some("tool_result")) {
+                    return;
+                }
+                blocks.into_iter().filter_map(|block| block.text).collect::<Vec<_>>().join(" ")
+            }
+            None => return,
+        };
+        let text = clip(&text);
+        if text.is_empty() {
+            return;
+        }
+        self.prompts += 1;
+        self.push(Event {
+            at,
+            kind: EventKind::Prompt,
+            text,
+        });
+    }
+
+    fn push(&mut self, event: Event) {
+        if self.events.len() == MAX_EVENTS {
+            self.events.pop_front();
+        }
+        self.events.push_back(event);
+    }
+}
+
+fn summarize_input(input: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    SUMMARY_KEYS.iter().find_map(|key| {
+        input
+            .get(*key)?
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    })
+}
+
+fn clip(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= MAX_TEXT {
+        return flat;
+    }
+    let mut cut: String = flat.chars().take(MAX_TEXT - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// Parses `YYYY-MM-DDTHH:MM:SS(.fff)Z` into Unix milliseconds.
+pub(crate) fn parse_timestamp(value: &str) -> Option<u64> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' || bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| value.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    let rest = &value[19..];
+    let millis = match rest.strip_prefix('.') {
+        Some(fraction) => {
+            let digits: String = fraction.chars().take_while(char::is_ascii_digit).collect();
+            if digits.is_empty() {
+                return None;
+            }
+            format!("{digits:0<3}")[..3].parse::<i64>().ok()?
+        }
+        None => 0,
+    };
+    if !rest.ends_with('Z') || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (y, m) = if month <= 2 { (year - 1, month + 9) } else { (year, month - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(((days * 24 + hour) * 60 + minute) * 60 * 1000 + second * 1000 + millis).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn assistant(id: &str, model: &str, output: u64, block: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-05T09:25:39.258Z","gitBranch":"main","message":{{"id":"{id}","model":"{model}","usage":{{"input_tokens":2,"output_tokens":{output},"cache_read_input_tokens":100,"cache_creation_input_tokens":40,"cache_creation":{{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":40}}}},"content":[{block}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn parses_timestamps() {
+        assert_eq!(parse_timestamp("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_timestamp("2026-12-05T09:25:39.258Z"), Some(1_796_462_739_258));
+        assert_eq!(parse_timestamp("2024-02-29T12:00:00.5Z"), Some(1_709_208_000_500));
+        assert_eq!(parse_timestamp("2026-12-05 09:25:39Z"), None);
+        assert_eq!(parse_timestamp("garbage"), None);
+    }
+
+    #[test]
+    fn counts_each_message_once() {
+        let mut stats = Stats::default();
+        stats.ingest(
+            assistant("m1", "claude-opus-5-5", 441, r#"{"type":"thinking","thinking":""}"#).as_bytes(),
+            true,
+        );
+        stats.ingest(
+            assistant(
+                "m1",
+                "claude-opus-5-5",
+                441,
+                r#"{"type":"tool_use","name":"Bash","input":{"command":"ls -la","description":"List files"}}"#,
+            )
+            .as_bytes(),
+            true,
+        );
+        stats.ingest(
+            assistant("m2", "claude-opus-5-5", 10, r#"{"type":"text","text":"Done.\n\nAll good"}"#).as_bytes(),
+            true,
+        );
+        let usage = stats.usage();
+        assert_eq!(usage.output, 451);
+        assert_eq!(usage.input, 4);
+        assert_eq!(usage.cache_read, 200);
+        assert_eq!(usage.cache_write_1h, 80);
+        assert_eq!(usage.cache_write_5m, 0);
+        assert_eq!(stats.tools, 1);
+        assert_eq!(stats.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(stats.branch.as_deref(), Some("main"));
+        let texts: Vec<_> = stats.events.iter().map(|event| (event.kind, event.text.as_str())).collect();
+        assert_eq!(
+            texts,
+            vec![(EventKind::Tool, "Bash · List files"), (EventKind::Reply, "Done. All good")]
+        );
+        assert!(stats.cost().0.unwrap() > 0.0);
+    }
+
+    #[test]
+    fn records_prompts_titles_and_compactions_but_skips_meta_and_tool_results() {
+        let mut stats = Stats::default();
+        let lines = [
+            r#"{"type":"user","timestamp":"2026-12-05T09:00:00Z","message":{"role":"user","content":"Fix   the login bug"}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"hidden"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"secret output"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"and add a test"}]}}"#,
+            r#"{"type":"ai-title","aiTitle":"Login bug fix","sessionId":"s"}"#,
+            r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-05T10:00:00Z"}"#,
+            r#"{"type":"attachment","attachment":{"type":"user"}}"#,
+            "not json",
+        ];
+        lines.iter().for_each(|line| stats.ingest(line.as_bytes(), true));
+        assert_eq!(stats.prompts, 2);
+        assert_eq!(stats.title.as_deref(), Some("Login bug fix"));
+        let kinds: Vec<_> = stats.events.iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, vec![EventKind::Prompt, EventKind::Prompt, EventKind::Compact]);
+        assert_eq!(stats.events[0].text, "Fix the login bug");
+        assert_eq!(stats.last_activity, parse_timestamp("2026-12-05T10:00:00Z"));
+        assert!(
+            !stats
+                .events
+                .iter()
+                .any(|event| event.text.contains("secret") || event.text.contains("hidden"))
+        );
+    }
+
+    #[test]
+    fn subagent_usage_counts_without_touching_the_timeline() {
+        let mut stats = Stats::default();
+        stats.ingest(
+            assistant("a1", "claude-haiku-5-5", 7, r#"{"type":"text","text":"sub reply"}"#).as_bytes(),
+            false,
+        );
+        assert_eq!(stats.usage().output, 7);
+        assert!(stats.events.is_empty());
+        assert_eq!(stats.model, None);
+    }
+
+    #[test]
+    fn unknown_models_make_the_cost_partial() {
+        let mut stats = Stats::default();
+        stats.ingest(
+            assistant("x", "some-future-model", 5, r#"{"type":"text","text":"hi"}"#).as_bytes(),
+            true,
+        );
+        assert_eq!(stats.cost(), (None, true));
+        stats.ingest(
+            assistant("y", "claude-sonnet-5-5", 5, r#"{"type":"text","text":"hi"}"#).as_bytes(),
+            true,
+        );
+        let (cost, partial) = stats.cost();
+        assert!(cost.is_some() && partial);
+    }
+
+    #[test]
+    fn clips_long_text() {
+        let long = "word ".repeat(200);
+        let clipped = clip(&long);
+        assert_eq!(clipped.chars().count(), MAX_TEXT);
+        assert!(clipped.ends_with('…'));
+    }
+
+    #[test]
+    fn tails_only_complete_new_lines() {
+        let dir = std::env::temp_dir().join(format!("agent-gui-tail-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        fs::write(&path, "one\ntw").unwrap();
+        let mut tail = Tail::new(path.clone());
+        let mut seen = Vec::new();
+        tail.read_new(|line| seen.push(String::from_utf8_lossy(line).trim().to_string()))
+            .unwrap();
+        assert_eq!(seen, vec!["one"]);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"o\nthree\n")
+            .unwrap();
+        tail.read_new(|line| seen.push(String::from_utf8_lossy(line).trim().to_string()))
+            .unwrap();
+        assert_eq!(seen, vec!["one", "two", "three"]);
+        fs::write(&path, "new\n").unwrap();
+        assert!(
+            tail.read_new(|line| seen.push(String::from_utf8_lossy(line).trim().to_string()))
+                .unwrap()
+        );
+        assert_eq!(seen.last().map(String::as_str), Some("new"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

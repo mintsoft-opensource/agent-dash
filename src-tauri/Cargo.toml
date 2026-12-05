@@ -1,0 +1,19 @@
+[package]
+name = "agent-gui"
+description = "Desktop dashboard for local Claude Code sessions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "agent_gui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+agent-gui-core = { path = "../crates/core" }
+serde = { version = "1.0.229", features = ["derive"] }
+tauri = { version = "2", features = [] }

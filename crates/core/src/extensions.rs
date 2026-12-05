@@ -1,0 +1,475 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+const TRASH: &str = "agent-gui-trash";
+const MAX_DESCRIPTION: usize = 400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    Skill,
+    Agent,
+}
+
+impl Kind {
+    fn folder(self) -> &'static str {
+        match self {
+            Kind::Skill => "skills",
+            Kind::Agent => "agents",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Scope {
+    User,
+    Project,
+    Plugin,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Extension {
+    pub id: String,
+    pub kind: Kind,
+    pub name: String,
+    pub description: Option<String>,
+    pub scope: Scope,
+    pub owner: String,
+    pub path: String,
+    pub link_target: Option<String>,
+    pub removable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashItem {
+    pub id: String,
+    pub kind: Kind,
+    pub name: String,
+    pub owner: String,
+    pub deleted_at: u64,
+    pub restore_to: String,
+    pub restorable: bool,
+}
+
+/// A `.claude` folder whose `skills/` and `agents/` can be edited: the user's config folder or a project's.
+#[derive(Debug, Clone)]
+pub struct Root {
+    pub base: PathBuf,
+    pub scope: Scope,
+    pub owner: String,
+}
+
+pub fn roots(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<Root> {
+    let mut seen = HashSet::new();
+    let mut roots = Vec::new();
+    let mut push = |base: PathBuf, scope: Scope, owner: String| {
+        let key = fs::canonicalize(&base).unwrap_or_else(|_| base.clone());
+        if seen.insert(key) {
+            roots.push(Root { base, scope, owner });
+        }
+    };
+    push(config_dir.to_path_buf(), Scope::User, "user".into());
+    for project in project_dirs {
+        let owner = project.file_name().map_or_else(
+            || project.to_string_lossy().into_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        push(project.join(".claude"), Scope::Project, owner);
+    }
+    roots
+}
+
+pub fn list(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<Extension> {
+    let mut items = Vec::new();
+    for root in roots(config_dir, project_dirs) {
+        collect(&root.base, &root, true, &mut items);
+    }
+    for (plugin, path) in plugins(config_dir) {
+        let root = Root {
+            base: path.clone(),
+            scope: Scope::Plugin,
+            owner: plugin,
+        };
+        collect(&path, &root, false, &mut items);
+    }
+    items.sort_by(|a, b| (a.kind as u8, a.name.to_lowercase()).cmp(&(b.kind as u8, b.name.to_lowercase())));
+    items
+}
+
+fn collect(base: &Path, root: &Root, removable: bool, items: &mut Vec<Extension>) {
+    if let Ok(entries) = fs::read_dir(base.join("skills")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            if file_name.starts_with('.') || !path.join("SKILL.md").is_file() {
+                continue;
+            }
+            let meta = fs::read_to_string(path.join("SKILL.md"))
+                .map(|text| frontmatter(&text))
+                .unwrap_or_default();
+            items.push(extension(
+                Kind::Skill,
+                &path,
+                meta.name.unwrap_or(file_name),
+                meta.description,
+                root,
+                removable,
+            ));
+        }
+    }
+    let agents = base.join("agents");
+    for path in markdown_files(&agents, 2) {
+        let fallback = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let meta = fs::read_to_string(&path).map(|text| frontmatter(&text)).unwrap_or_default();
+        items.push(extension(
+            Kind::Agent,
+            &path,
+            meta.name.unwrap_or(fallback),
+            meta.description,
+            root,
+            removable,
+        ));
+    }
+}
+
+fn extension(kind: Kind, path: &Path, name: String, description: Option<String>, root: &Root, removable: bool) -> Extension {
+    let link_target = fs::read_link(path).ok().map(|target| target.to_string_lossy().into_owned());
+    let path_text = path.to_string_lossy().into_owned();
+    Extension {
+        id: path_text.clone(),
+        kind,
+        name,
+        description,
+        scope: root.scope,
+        owner: root.owner.clone(),
+        path: path_text,
+        link_target,
+        removable,
+    }
+}
+
+fn markdown_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            if depth > 1 {
+                files.extend(markdown_files(&path, depth - 1));
+            }
+        } else if path.extension().is_some_and(|ext| ext == "md") {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[derive(Deserialize)]
+struct Installed {
+    plugins: std::collections::HashMap<String, Vec<Install>>,
+}
+
+#[derive(Deserialize)]
+struct Install {
+    #[serde(rename = "installPath")]
+    install_path: Option<PathBuf>,
+}
+
+fn plugins(config_dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(bytes) = fs::read(config_dir.join("plugins").join("installed_plugins.json")) else {
+        return Vec::new();
+    };
+    let Ok(installed) = serde_json::from_slice::<Installed>(&bytes) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, PathBuf)> = installed
+        .plugins
+        .into_iter()
+        .filter_map(|(name, installs)| Some((name, installs.into_iter().rev().find_map(|install| install.install_path)?)))
+        .filter(|(_, path)| path.is_dir())
+        .collect();
+    found.sort();
+    found
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub(crate) struct Meta {
+    pub name: Option<String>,
+    pub description: Option<String>,
+}
+
+pub(crate) fn frontmatter(text: &str) -> Meta {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return Meta::default();
+    }
+    let body: Vec<&str> = lines.take_while(|line| line.trim() != "---").collect();
+    let value = |key: &str| -> Option<String> {
+        let index = body
+            .iter()
+            .position(|line| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')))?;
+        let inline = body[index][key.len() + 1..].trim();
+        let text = if matches!(inline, "|" | ">" | "|-" | ">-" | "") {
+            body[index + 1..]
+                .iter()
+                .take_while(|line| line.starts_with([' ', '\t']) || line.trim().is_empty())
+                .map(|line| line.trim())
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            inline.trim_matches(|c| c == '"' || c == '\'').to_string()
+        };
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!text.is_empty()).then(|| {
+            if text.chars().count() > MAX_DESCRIPTION {
+                text.chars().take(MAX_DESCRIPTION - 1).chain(['…']).collect()
+            } else {
+                text
+            }
+        })
+    };
+    Meta {
+        name: value("name"),
+        description: value("description"),
+    }
+}
+
+/// Moves a skill or agent into `<root>/agent-gui-trash/<millis>/…`. A symlinked skill moves as a link; its target stays.
+pub fn remove(config_dir: &Path, project_dirs: &[PathBuf], id: &str) -> Result<TrashItem, String> {
+    let item = list(config_dir, project_dirs)
+        .into_iter()
+        .find(|item| item.id == id)
+        .ok_or("this skill or agent is no longer installed")?;
+    if !item.removable {
+        return Err("plugin items are managed by the plugin; uninstall the plugin instead".into());
+    }
+    let root = roots(config_dir, project_dirs)
+        .into_iter()
+        .find(|root| Path::new(&item.path).starts_with(&root.base))
+        .ok_or("unknown location")?;
+    let relative = Path::new(&item.path)
+        .strip_prefix(&root.base)
+        .map_err(|error| error.to_string())?
+        .to_path_buf();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64);
+    let target = root.base.join(TRASH).join(stamp.to_string()).join(&relative);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    fs::rename(&item.path, &target).map_err(|error| format!("could not move {}: {error}", item.path))?;
+    Ok(trash_item(&root, stamp, &relative, item.kind, item.name))
+}
+
+pub fn trash(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<TrashItem> {
+    let mut items = Vec::new();
+    for root in roots(config_dir, project_dirs) {
+        let Ok(stamps) = fs::read_dir(root.base.join(TRASH)) else {
+            continue;
+        };
+        for stamp_dir in stamps.flatten() {
+            let Some(stamp) = stamp_dir.file_name().to_str().and_then(|name| name.parse::<u64>().ok()) else {
+                continue;
+            };
+            for kind in [Kind::Skill, Kind::Agent] {
+                let folder = stamp_dir.path().join(kind.folder());
+                let entries = match kind {
+                    Kind::Skill => fs::read_dir(&folder)
+                        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+                        .unwrap_or_default(),
+                    Kind::Agent => markdown_files(&folder, 2),
+                };
+                for path in entries {
+                    let Ok(relative) = path.strip_prefix(stamp_dir.path()) else {
+                        continue;
+                    };
+                    let base = if kind == Kind::Skill { path.file_name() } else { path.file_stem() };
+                    let name = base.map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                    items.push(trash_item(&root, stamp, relative, kind, name));
+                }
+            }
+        }
+    }
+    items.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at).then_with(|| a.name.cmp(&b.name)));
+    items
+}
+
+fn trash_item(root: &Root, stamp: u64, relative: &Path, kind: Kind, name: String) -> TrashItem {
+    let trashed = root.base.join(TRASH).join(stamp.to_string()).join(relative);
+    let restore_to = root.base.join(relative);
+    TrashItem {
+        id: trashed.to_string_lossy().into_owned(),
+        kind,
+        name,
+        owner: root.owner.clone(),
+        deleted_at: stamp,
+        restorable: fs::symlink_metadata(&restore_to).is_err(),
+        restore_to: restore_to.to_string_lossy().into_owned(),
+    }
+}
+
+pub fn restore(config_dir: &Path, project_dirs: &[PathBuf], id: &str) -> Result<(), String> {
+    let item = trash(config_dir, project_dirs)
+        .into_iter()
+        .find(|item| item.id == id)
+        .ok_or("this item is no longer in the trash")?;
+    if !item.restorable {
+        return Err(format!("{} already exists; remove it first", item.restore_to));
+    }
+    let restore_to = PathBuf::from(&item.restore_to);
+    if restore_to.components().any(|part| matches!(part, Component::ParentDir)) {
+        return Err("invalid restore path".into());
+    }
+    if let Some(parent) = restore_to.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    fs::rename(&item.id, &restore_to).map_err(|error| error.to_string())?;
+    let stamp_dir = Path::new(&item.id)
+        .ancestors()
+        .find(|dir| dir.parent().is_some_and(|parent| parent.ends_with(TRASH)));
+    if let Some(stamp_dir) = stamp_dir {
+        remove_empty(stamp_dir);
+    }
+    Ok(())
+}
+
+fn remove_empty(dir: &Path) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir() && fs::read_link(entry.path()).is_err())
+        {
+            remove_empty(&entry.path());
+        }
+    }
+    let _ = fs::remove_dir(dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("agent-gui-ext-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn reads_frontmatter() {
+        let meta = frontmatter("---\nname: pdf\ndescription: \"Read and fill PDF forms\"\n---\n# body");
+        assert_eq!(
+            meta,
+            Meta {
+                name: Some("pdf".into()),
+                description: Some("Read and fill PDF forms".into())
+            }
+        );
+        let folded = frontmatter("---\nname: x\ndescription: >\n  first line\n  second line\nother: y\n---\n");
+        assert_eq!(folded.description.as_deref(), Some("first line second line"));
+        assert_eq!(frontmatter("# no frontmatter"), Meta::default());
+        assert_eq!(frontmatter("---\nname_other: a\n---").name, None);
+    }
+
+    #[test]
+    fn lists_removes_and_restores() {
+        let config = temp("config");
+        let project = temp("project");
+        fs::create_dir_all(config.join("skills").join("pdf")).unwrap();
+        fs::write(
+            config.join("skills").join("pdf").join("SKILL.md"),
+            "---\nname: pdf\ndescription: PDF tools\n---\n",
+        )
+        .unwrap();
+        fs::create_dir_all(config.join("skills").join(".trash").join("old")).unwrap();
+        fs::create_dir_all(config.join("skills").join("no-skill-file")).unwrap();
+        fs::create_dir_all(project.join(".claude").join("agents").join("team")).unwrap();
+        fs::write(
+            project.join(".claude").join("agents").join("reviewer.md"),
+            "---\nname: reviewer\ndescription: Reviews code\n---\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join(".claude").join("agents").join("team").join("lead.md"),
+            "no frontmatter",
+        )
+        .unwrap();
+        let plugin = config.join("plugins").join("cache").join("demo");
+        fs::create_dir_all(plugin.join("skills").join("plug")).unwrap();
+        fs::write(plugin.join("skills").join("plug").join("SKILL.md"), "---\nname: plug\n---\n").unwrap();
+        fs::write(
+            config.join("plugins").join("installed_plugins.json"),
+            serde_json::json!({"version": 2, "plugins": {"demo@market": [{"scope": "user", "installPath": plugin}]}}).to_string(),
+        )
+        .unwrap();
+
+        let projects = vec![project.clone()];
+        let items = list(&config, &projects);
+        let names: Vec<_> = items.iter().map(|item| (item.name.as_str(), item.scope, item.removable)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("pdf", Scope::User, true),
+                ("plug", Scope::Plugin, false),
+                ("lead", Scope::Project, true),
+                ("reviewer", Scope::Project, true)
+            ]
+        );
+        assert_eq!(items[0].description.as_deref(), Some("PDF tools"));
+
+        let plug = items.iter().find(|item| item.name == "plug").unwrap();
+        assert!(remove(&config, &projects, &plug.id).is_err());
+        assert!(remove(&config, &projects, "/etc/passwd").is_err());
+
+        let pdf = items.iter().find(|item| item.name == "pdf").unwrap();
+        let trashed = remove(&config, &projects, &pdf.id).unwrap();
+        assert!(!config.join("skills").join("pdf").exists());
+        let lead = items.iter().find(|item| item.name == "lead").unwrap();
+        remove(&config, &projects, &lead.id).unwrap();
+        assert_eq!(list(&config, &projects).len(), 2);
+
+        let in_trash = trash(&config, &projects);
+        assert_eq!(in_trash.len(), 2);
+        assert!(in_trash.iter().all(|item| item.restorable));
+        restore(&config, &projects, &trashed.id).unwrap();
+        assert!(config.join("skills").join("pdf").join("SKILL.md").is_file());
+        let lead_trash = trash(&config, &projects).into_iter().find(|item| item.name == "lead").unwrap();
+        restore(&config, &projects, &lead_trash.id).unwrap();
+        assert!(project.join(".claude").join("agents").join("team").join("lead.md").is_file());
+        assert!(trash(&config, &projects).is_empty());
+        assert!(fs::read_dir(config.join(TRASH)).unwrap().next().is_none());
+
+        fs::remove_dir_all(&config).unwrap();
+        fs::remove_dir_all(&project).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn moves_only_the_link_of_a_linked_skill() {
+        let config = temp("link");
+        let shared = temp("shared");
+        fs::create_dir_all(shared.join("tool")).unwrap();
+        fs::write(shared.join("tool").join("SKILL.md"), "---\nname: tool\n---\n").unwrap();
+        fs::create_dir_all(config.join("skills")).unwrap();
+        std::os::unix::fs::symlink(shared.join("tool"), config.join("skills").join("tool")).unwrap();
+        let item = list(&config, &[]).into_iter().next().unwrap();
+        assert!(item.link_target.is_some());
+        remove(&config, &[], &item.id).unwrap();
+        assert!(shared.join("tool").join("SKILL.md").is_file());
+        assert!(fs::symlink_metadata(config.join("skills").join("tool")).is_err());
+        fs::remove_dir_all(&config).unwrap();
+        fs::remove_dir_all(&shared).unwrap();
+    }
+}
