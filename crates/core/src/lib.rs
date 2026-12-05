@@ -9,7 +9,7 @@ mod transcript;
 
 pub use config::{config_dir, validate_config_dir};
 pub use extensions::{Extension, Kind, Scope, TrashItem};
-pub use monitor::{Monitor, Session, Snapshot};
+pub use monitor::{ExtensionSources, Monitor, Session, Snapshot};
 pub use open::{Target, is_web_link, open, open_link};
 pub use pricing::{CostParts, LONG_TIER, PriceRow, Usage, base_model, cost_usd, price_row, price_table};
 pub use providers::{ProviderInfo, Subagent, SubagentState};

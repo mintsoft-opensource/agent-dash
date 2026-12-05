@@ -141,9 +141,13 @@ async fn blocking<T: Send + 'static>(
 #[tauri::command]
 async fn list_extensions(state: State<'_, AppState>) -> Result<Vec<Extension>, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || lock(&state).extensions())
-        .await
-        .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        // Listed after the monitor is released: the snapshot loop must not wait for hundreds of skill files.
+        let sources = lock(&state).extension_sources();
+        sources.list()
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

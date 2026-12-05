@@ -253,12 +253,38 @@ impl Monitor {
     /// The skills and agents of every provider that is on and found. Something several tools load (a skill in the
     /// shared `~/.agents/skills`, or links to it) is listed once, with every tool that uses it.
     pub fn extensions(&self) -> Vec<Extension> {
-        let projects = self.project_dirs();
-        let lists = self
-            .providers
+        self.extension_sources().list()
+    }
+
+    /// What the list of skills and agents is read from. Reading hundreds of skill files takes a while, so a caller
+    /// that shares the monitor takes this and lists after it let go of the monitor.
+    pub fn extension_sources(&self) -> ExtensionSources {
+        ExtensionSources {
+            claude_dir: self.dir.clone(),
+            agents: self
+                .providers
+                .iter()
+                .map(|provider| provider.id())
+                .filter(|id| !self.disabled.contains(*id))
+                .collect(),
+            projects: self.project_dirs(),
+        }
+    }
+}
+
+/// The folders the skills and agents of every tool that is on are read from. See [`Monitor::extension_sources`].
+pub struct ExtensionSources {
+    claude_dir: Option<PathBuf>,
+    agents: Vec<&'static str>,
+    projects: Vec<PathBuf>,
+}
+
+impl ExtensionSources {
+    pub fn list(&self) -> Vec<Extension> {
+        let lists = providers::all(self.claude_dir.clone())
             .iter()
-            .filter(|provider| !self.disabled.contains(provider.id()) && provider.found())
-            .map(|provider| (provider.id(), provider.extensions(&projects)))
+            .filter(|provider| self.agents.contains(&provider.id()) && provider.found())
+            .map(|provider| (provider.id(), provider.extensions(&self.projects)))
             .collect();
         extensions::merge(lists)
     }
