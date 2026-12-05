@@ -37,6 +37,13 @@ export function contextTitle(gauge: ContextGauge): string {
   return `Context window estimate: ${tokens(gauge.tokens)} of ${tokens(gauge.window)} tokens (${Math.round(gauge.percent)}%)`;
 }
 
+export const ERROR_STREAK = 3;
+
+/** A warning once the latest three or more tool results in a row came back as errors. */
+export function errorWarning(session: Pick<Session, 'errorStreak'>): string | null {
+  return session.errorStreak >= ERROR_STREAK ? `The last ${session.errorStreak} tool results failed` : null;
+}
+
 export function statusTone(status: string): Tone {
   if (status === 'waiting') return 'waiting';
   if (status === 'busy') return 'busy';

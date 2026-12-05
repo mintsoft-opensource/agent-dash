@@ -6,16 +6,17 @@ import { clockTime, duration, resumeCommand, shortModel, shortPath, since, token
 import { trackSessions } from './history';
 import { shortcutKey } from './keys';
 import { enabledNotices, watchSessions } from './notify';
-import { arrange, contextGauge, contextTitle, matches, statusLabel, statusTone, summarize } from './sessions';
+import { arrange, contextGauge, contextTitle, errorWarning, matches, statusLabel, statusTone, summarize } from './sessions';
 import { DEFAULT_SETTINGS, sanitize } from './settings';
-import type { Extension, Session, Subagent } from './types';
+import { groupTurns, matchesChips, splitMiddle, turnSummary, type Chip } from './timeline';
+import type { Extension, Session, Subagent, TimelineEvent } from './types';
 
 const usage = (output = 0) => ({ input: 0, output, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 });
 
 const session = (id: string, patch: Partial<Session> = {}): Session => ({
   pid: 100, sessionId: id, name: id, title: null, cwd: `/home/u/${id}`, branch: null, status: 'idle', statusSince: null,
   startedAt: 0, version: '2.1.0', kind: 'interactive', entrypoint: 'cli', model: 'claude-opus-5-5', usage: usage(), cost: null,
-  costPartial: false, contextTokens: null, contextWindow: 200_000, lastActivity: null, prompts: 0, tools: 0, subagents: 0, subagentUsage: usage(), subagentCost: null, subagentCostPartial: false,
+  costPartial: false, contextTokens: null, contextWindow: 200_000, lastActivity: null, prompts: 0, tools: 0, toolErrors: 0, errorStreak: 0, subagents: 0, subagentUsage: usage(), subagentCost: null, subagentCostPartial: false,
   permissionMode: null, effort: null, awaySummary: null, lastPrompt: null, transcript: true, ...patch,
 });
 
@@ -132,6 +133,62 @@ describe('session detail', () => {
     expect(totals.usage).toEqual({ input: 1, output: 30, cacheRead: 300, cacheWrite5m: 4, cacheWrite1h: 5 });
     expect(totals).toMatchObject({ tokens: 340, cost: 0.75, costPartial: true, running: 1 });
     expect(subagentTotals([])).toMatchObject({ tokens: 0, cost: null, costPartial: false, running: 0 });
+  });
+});
+
+describe('timeline', () => {
+  const event = (kind: TimelineEvent['kind'], turn: number, at: number | null, patch: Partial<TimelineEvent> = {}): TimelineEvent => ({
+    at, kind, text: kind, turn, error: false, durationMs: null, ...patch,
+  });
+  const events = [
+    event('tool', 0, 500),
+    event('prompt', 1, 1_000, { text: 'build it' }),
+    event('tool', 1, 2_000),
+    event('tool', 1, 3_000, { error: true }),
+    event('reply', 1, 4_000),
+    event('done', 1, 191_000, { durationMs: 190_000 }),
+    event('prompt', 2, 200_000, { text: 'again' }),
+    event('tool', 2, 212_000),
+  ];
+
+  it('groups events into turns with tool, error and duration totals', () => {
+    const turns = groupTurns(events);
+    expect(turns.map((turn) => [turn.index, turn.prompt?.text ?? null, turn.events.length, turn.tools, turn.errors, turn.durationMs])).toEqual([
+      [0, null, 1, 1, 0, null],
+      [1, 'build it', 3, 2, 1, 190_000],
+      [2, 'again', 1, 1, 0, 12_000],
+    ]);
+    expect(turns[1].startedAt).toBe(1_000);
+    expect(groupTurns([])).toEqual([]);
+  });
+
+  it('summarizes a turn in one line', () => {
+    expect(turnSummary({ tools: 12, errors: 2, durationMs: 190_000 })).toBe('12 tools · 2 errors · 3m 10s');
+    expect(turnSummary({ tools: 1, errors: 1, durationMs: null })).toBe('1 tool · 1 error');
+    expect(turnSummary({ tools: 0, errors: 0, durationMs: 4_000 })).toBe('no tools · 4s');
+  });
+
+  it('filters by chips, where none selected shows everything', () => {
+    const chips = (...list: Chip[]) => new Set(list);
+    expect(events.filter((item) => matchesChips(item, chips())).length).toBe(events.length);
+    expect(events.filter((item) => matchesChips(item, chips('you'))).map((item) => item.text)).toEqual(['build it', 'again']);
+    expect(events.filter((item) => matchesChips(item, chips('err'))).length).toBe(1);
+    expect(events.filter((item) => matchesChips(item, chips('ai', 'err'))).map((item) => item.kind)).toEqual(['tool', 'reply']);
+    expect(events.filter((item) => matchesChips(item, chips('tool'))).length).toBe(4);
+  });
+
+  it('keeps the end of a long path when the middle is cut', () => {
+    expect(splitMiddle('Read · C:\\Users\\me\\AppData\\Local\\Temp\\claude\\scratchpad\\agent-gui.png')).toEqual(['Read · C:\\Users\\me\\AppData\\Local\\Temp\\claude', '\\scratchpad\\agent-gui.png']);
+    expect(splitMiddle('Read · /home/me/projects/agent-gui/crates/core/src/a-long-file-name-for-a-module.rs')).toEqual(['Read · /home/me/projects/agent-gui/crates/core/src', '/a-long-file-name-for-a-module.rs']);
+    expect(splitMiddle('Bash · short one')).toEqual(['Bash · short one', '']);
+    expect(splitMiddle('Bash · a long description without any path separator in the text at all')).toEqual(['Bash · a long description without any path separator in the text at all', '']);
+    const [head, tail] = splitMiddle('Edit · /a/b/' + 'x'.repeat(80));
+    expect([head, tail]).toEqual(['Edit · /a/b/' + 'x'.repeat(80), '']);
+  });
+
+  it('warns after three failed tool results in a row', () => {
+    expect(errorWarning(session('a', { errorStreak: 2 }))).toBeNull();
+    expect(errorWarning(session('a', { errorStreak: 3 }))).toBe('The last 3 tool results failed');
   });
 });
 

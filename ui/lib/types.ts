@@ -28,6 +28,8 @@ export interface Session {
   lastActivity: number | null;
   prompts: number;
   tools: number;
+  toolErrors: number;
+  errorStreak: number;
   subagents: number;
   subagentUsage: Usage;
   subagentCost: number | null;
@@ -60,12 +62,15 @@ export interface Snapshot {
   sessions: Session[];
 }
 
-export type TimelineKind = 'prompt' | 'reply' | 'tool' | 'compact';
+export type TimelineKind = 'prompt' | 'reply' | 'tool' | 'compact' | 'done';
 
 export interface TimelineEvent {
   at: number | null;
   kind: TimelineKind;
   text: string;
+  turn: number;
+  error: boolean;
+  durationMs: number | null;
 }
 
 export type OpenTarget = 'terminal' | 'folder';

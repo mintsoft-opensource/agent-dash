@@ -10,7 +10,7 @@ export function EventLog({ events, className }: { events: SessionEvent[]; classN
       {events.length === 0 ? (
         <p className="text-muted">No events since start. Sessions starting, finishing a turn and exiting appear here.</p>
       ) : (
-        <ol className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]">
+        <ol className="fade-y -my-2 min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]">
           {events.map((event, index) => (
             <li key={`${event.at}-${event.id}-${index}`} className="grid grid-cols-[8ch_8px_minmax(0,1fr)] items-center gap-2 border-b border-line/50 py-1 text-[11px]">
               <span className="text-muted tabular-nums">{new Date(event.at).toTimeString().slice(0, 8)}</span>

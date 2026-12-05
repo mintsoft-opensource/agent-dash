@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,12 @@ pub const CONTEXT_WINDOW: u64 = 200_000;
 pub const CONTEXT_WINDOW_1M: u64 = 1_000_000;
 /// Owner number of the session's own transcript. Subagent transcripts get 1, 2, … from the monitor.
 pub const MAIN: u32 = 0;
+/// Width of one bucket of the activity chart.
+pub const ACTIVITY_BUCKET_MS: u64 = 5 * 60 * 1000;
+/// Tools whose `file_path` (or `notebook_path`) names a file the session changed.
+const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
+/// Distinct files remembered per session; a session that edits more keeps counting the ones it already has.
+const MAX_FILES: usize = 5000;
 const MAX_TEXT: usize = 280;
 const SUMMARY_KEYS: &[&str] = &[
     "description",
@@ -34,6 +40,8 @@ pub enum EventKind {
     Reply,
     Tool,
     Compact,
+    /// End of a turn, as Claude Code recorded it (`turn_duration`).
+    Done,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -42,6 +50,12 @@ pub struct Event {
     pub at: Option<u64>,
     pub kind: EventKind,
     pub text: String,
+    /// Number of the turn this belongs to: 0 before the first prompt, then one more with every prompt.
+    pub turn: u32,
+    /// A tool call whose result came back with `is_error`.
+    pub error: bool,
+    /// Only on `Done`: how long the turn took.
+    pub duration_ms: Option<u64>,
 }
 
 pub struct Tail {
@@ -134,6 +148,8 @@ struct Line {
     content: Option<String>,
     #[serde(default, rename = "lastPrompt", deserialize_with = "lenient")]
     last_prompt: Option<String>,
+    #[serde(default, rename = "durationMs", deserialize_with = "lenient")]
+    duration_ms: Option<u64>,
     message: Option<Message>,
 }
 
@@ -165,6 +181,14 @@ struct Block {
     text: Option<String>,
     name: Option<String>,
     input: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Of a `tool_use` block.
+    #[serde(default, deserialize_with = "lenient")]
+    id: Option<String>,
+    /// Of a `tool_result` block: the `id` of the call it answers.
+    #[serde(default, deserialize_with = "lenient")]
+    tool_use_id: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    is_error: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -219,12 +243,29 @@ struct Counted {
     owner: u32,
     model: String,
     usage: Usage,
+    /// Start of the activity bucket the usage was added to.
+    bucket: Option<u64>,
+}
+
+/// How often the session called a tool and how many of those calls failed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ToolCount {
+    pub calls: u32,
+    pub errors: u32,
+}
+
+/// Turn lengths as Claude Code recorded them (`turn_duration`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TurnTime {
+    pub timed: u32,
+    pub total_ms: u64,
+    pub longest_ms: u64,
 }
 
 /// Usage of one transcript file of the session.
 #[derive(Default)]
-struct Account {
-    by_model: HashMap<String, Usage>,
+pub(crate) struct Account {
+    pub(crate) by_model: HashMap<String, Usage>,
     model: Option<String>,
     last_activity: Option<u64>,
 }
@@ -254,7 +295,14 @@ fn price(by_model: &HashMap<String, Usage>, total: &mut Option<f64>, partial: &m
 #[derive(Default)]
 pub struct Stats {
     messages: HashMap<String, Counted>,
-    accounts: HashMap<u32, Account>,
+    pub(crate) accounts: HashMap<u32, Account>,
+    /// Main-chain tool calls by tool name.
+    pub(crate) tool_use: HashMap<String, ToolCount>,
+    /// Files named by the session's edit tools, with how often.
+    pub(crate) files: HashMap<String, u32>,
+    pub(crate) turn_time: TurnTime,
+    /// Usage of the whole session (subagents included) per 5-minute bucket, keyed by the bucket's start.
+    pub(crate) activity: BTreeMap<u64, Usage>,
     pub model: Option<String>,
     pub title: Option<String>,
     pub branch: Option<String>,
@@ -269,6 +317,15 @@ pub struct Stats {
     /// The latest "while you were away" recap Claude Code wrote into the transcript.
     pub away_summary: Option<String>,
     pub last_prompt: Option<String>,
+    /// Turns so far: one per prompt.
+    pub turns: u32,
+    /// Tool results that came back as errors, and how many of the latest ones in a row did.
+    pub tool_errors: u32,
+    pub error_streak: u32,
+    /// Events pushed so far, including the ones that already left `events`.
+    pushed: u64,
+    /// Tool calls still waiting for their result: call id → position among all pushed events and the tool's name.
+    open_tools: HashMap<String, (u64, String)>,
     pub events: VecDeque<Event>,
 }
 
@@ -322,7 +379,15 @@ impl Stats {
 
     /// Drops what one file added, before it is read again from the start.
     pub fn forget(&mut self, owner: u32) {
-        self.messages.retain(|_, counted| counted.owner != owner);
+        let activity = &mut self.activity;
+        self.messages.retain(|_, counted| {
+            if counted.owner == owner
+                && let Some(usage) = counted.bucket.and_then(|bucket| activity.get_mut(&bucket))
+            {
+                usage.sub(&counted.usage);
+            }
+            counted.owner != owner
+        });
         self.accounts.remove(&owner);
     }
 
@@ -366,9 +431,7 @@ impl Stats {
                 if line.permission_mode.is_some() {
                     self.permission_mode = line.permission_mode;
                 }
-                if line.is_meta != Some(true) {
-                    self.user(line.message, at)
-                }
+                self.user(line.message, at, line.is_meta == Some(true))
             }
             "permission-mode" if main && line.permission_mode.is_some() => self.permission_mode = line.permission_mode,
             "last-prompt" if main => {
@@ -384,11 +447,18 @@ impl Stats {
             "ai-title" if main => self.title = line.ai_title.filter(|title| !title.trim().is_empty()),
             "system" if main && line.subtype.as_deref() == Some("compact_boundary") => {
                 self.context_tokens = line.compact_metadata.and_then(|meta| meta.post_tokens);
-                self.push(Event {
-                    at,
-                    kind: EventKind::Compact,
-                    text: "Conversation compacted".into(),
-                })
+                self.push(at, EventKind::Compact, "Conversation compacted".into());
+            }
+            "system" if main && line.subtype.as_deref() == Some("turn_duration") && line.is_sidechain != Some(true) => {
+                if let Some(duration) = line.duration_ms {
+                    let seq = self.push(at, EventKind::Done, "Turn finished".into());
+                    if let Some(event) = self.event_mut(seq) {
+                        event.duration_ms = Some(duration);
+                    }
+                    self.turn_time.timed += 1;
+                    self.turn_time.total_ms += duration;
+                    self.turn_time.longest_ms = self.turn_time.longest_ms.max(duration);
+                }
             }
             _ => {}
         }
@@ -403,17 +473,25 @@ impl Stats {
         {
             let usage = raw.usage();
             if self.messages.get(&id).is_none_or(|counted| counted.owner == owner) {
+                let bucket = at.map(|at| at - at % ACTIVITY_BUCKET_MS);
                 let counted = Counted {
                     owner,
                     model: model.clone(),
                     usage,
+                    bucket,
                 };
                 let account = self.accounts.entry(owner).or_default();
                 if let Some(old) = self.messages.insert(id, counted) {
                     account.by_model.entry(old.model).or_default().sub(&old.usage);
+                    if let Some(slot) = old.bucket.and_then(|bucket| self.activity.get_mut(&bucket)) {
+                        slot.sub(&old.usage);
+                    }
                 }
                 account.by_model.entry(model.clone()).or_default().add(&usage);
                 account.model = Some(model.clone());
+                if let Some(bucket) = bucket {
+                    self.activity.entry(bucket).or_default().add(&usage);
+                }
             }
             if timeline {
                 let context = raw.context();
@@ -430,11 +508,7 @@ impl Stats {
             match block.kind.as_deref() {
                 Some("text") => {
                     if let Some(text) = block.text.as_deref().map(clip).filter(|text| !text.is_empty()) {
-                        self.push(Event {
-                            at,
-                            kind: EventKind::Reply,
-                            text,
-                        });
+                        self.push(at, EventKind::Reply, text);
                     }
                 }
                 Some("tool_use") => {
@@ -442,22 +516,33 @@ impl Stats {
                     let name = block.name.unwrap_or_else(|| "tool".into());
                     let detail = block.input.as_ref().and_then(summarize_input);
                     let text = detail.map_or_else(|| name.clone(), |detail| clip(&format!("{name} · {detail}")));
-                    self.push(Event {
-                        at,
-                        kind: EventKind::Tool,
-                        text,
-                    });
+                    let seq = self.push(at, EventKind::Tool, text);
+                    self.tool_use.entry(name.clone()).or_default().calls += 1;
+                    if EDIT_TOOLS.contains(&name.as_str())
+                        && let Some(path) = block.input.as_ref().and_then(edited_file)
+                        && (self.files.len() < MAX_FILES || self.files.contains_key(path))
+                    {
+                        *self.files.entry(path.to_string()).or_default() += 1;
+                    }
+                    if let Some(id) = block.id {
+                        self.open_tools.insert(id, (seq, name));
+                    }
                 }
                 _ => {}
             }
         }
     }
 
-    fn user(&mut self, message: Option<Message>, at: Option<u64>) {
+    fn user(&mut self, message: Option<Message>, at: Option<u64>, meta: bool) {
         let text = match message.and_then(|message| message.content) {
             Some(Content::Text(text)) => text,
             Some(Content::Blocks(blocks)) => {
-                if blocks.iter().any(|block| block.kind.as_deref() == Some("tool_result")) {
+                let mut results = false;
+                for block in blocks.iter().filter(|block| block.kind.as_deref() == Some("tool_result")) {
+                    results = true;
+                    self.tool_result(block.tool_use_id.as_deref(), block.is_error == Some(true));
+                }
+                if results {
                     return;
                 }
                 blocks.into_iter().filter_map(|block| block.text).collect::<Vec<_>>().join(" ")
@@ -465,24 +550,63 @@ impl Stats {
             None => return,
         };
         let text = clip(&text);
-        if text.is_empty() {
+        if meta || text.is_empty() {
             return;
         }
         self.prompts += 1;
+        self.turns += 1;
         self.last_prompt = Some(text.clone());
-        self.push(Event {
-            at,
-            kind: EventKind::Prompt,
-            text,
-        });
+        self.push(at, EventKind::Prompt, text);
     }
 
-    fn push(&mut self, event: Event) {
+    /// Marks the call a result answers as failed, and keeps the run of failed results that ends at the latest one.
+    fn tool_result(&mut self, call: Option<&str>, failed: bool) {
+        let call = call.and_then(|id| self.open_tools.remove(id));
+        if !failed {
+            self.error_streak = 0;
+            return;
+        }
+        self.tool_errors += 1;
+        self.error_streak += 1;
+        let Some((seq, name)) = call else { return };
+        self.tool_use.entry(name).or_default().errors += 1;
+        if let Some(event) = self.event_mut(seq) {
+            event.error = true;
+        }
+    }
+
+    /// The event pushed as number `seq`, if it is still among the latest [`MAX_EVENTS`].
+    fn event_mut(&mut self, seq: u64) -> Option<&mut Event> {
+        let first = self.pushed - self.events.len() as u64;
+        self.events.get_mut(usize::try_from(seq.checked_sub(first)?).ok()?)
+    }
+
+    /// Appends to the timeline and returns the event's position among all events pushed so far.
+    fn push(&mut self, at: Option<u64>, kind: EventKind, text: String) -> u64 {
         if self.events.len() == MAX_EVENTS {
             self.events.pop_front();
         }
-        self.events.push_back(event);
+        self.events.push_back(Event {
+            at,
+            kind,
+            text,
+            turn: self.turns,
+            error: false,
+            duration_ms: None,
+        });
+        self.pushed += 1;
+        if self.open_tools.len() > 4 * MAX_EVENTS {
+            let first = self.pushed - self.events.len() as u64;
+            self.open_tools.retain(|_, (seq, _)| *seq >= first);
+        }
+        self.pushed - 1
     }
+}
+
+fn edited_file(input: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    ["file_path", "notebook_path"]
+        .iter()
+        .find_map(|key| input.get(*key)?.as_str().map(str::trim).filter(|path| !path.is_empty()))
 }
 
 fn is_1m_model(model: &str) -> bool {
@@ -697,6 +821,93 @@ mod tests {
         let mut odd = Stats::default();
         odd.ingest(main_reply("m1", 10, 5_000, 0, r#","requestedModel":{"id":7}"#).as_bytes(), MAIN);
         assert_eq!(odd.context_tokens, Some(5_010), "an unexpected field type does not drop the record");
+    }
+
+    #[test]
+    fn numbers_turns_and_flags_failed_tool_calls() {
+        let mut stats = Stats::default();
+        let tool = |id: &str, call: &str| {
+            assistant(
+                id,
+                "claude-opus-5-5",
+                1,
+                &format!(r#"{{"type":"tool_use","id":"{call}","name":"Bash","input":{{"command":"make"}}}}"#),
+            )
+        };
+        let result = |call: &str, failed: &str| {
+            format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{call}","content":"out"{failed}}}]}}}}"#
+            )
+        };
+        let lines = [
+            tool("m0", "t0"),
+            r#"{"type":"user","timestamp":"2026-12-05T09:00:00Z","message":{"content":"build it"}}"#.to_string(),
+            tool("m1", "t1"),
+            tool("m2", "t2"),
+            result("t2", r#","is_error":true"#),
+            result("t1", r#","is_error":false"#),
+            r#"{"type":"system","subtype":"turn_duration","durationMs":190000,"timestamp":"2026-12-05T09:03:10Z"}"#.to_string(),
+            r#"{"type":"user","message":{"content":"again"}}"#.to_string(),
+            tool("m3", "t3"),
+            result("t3", r#","is_error":"odd""#),
+        ];
+        lines.iter().for_each(|line| stats.ingest(line.as_bytes(), MAIN));
+        let seen: Vec<_> = stats.events.iter().map(|event| (event.kind, event.turn, event.error)).collect();
+        assert_eq!(
+            seen,
+            vec![
+                (EventKind::Tool, 0, false),
+                (EventKind::Prompt, 1, false),
+                (EventKind::Tool, 1, false),
+                (EventKind::Tool, 1, true),
+                (EventKind::Done, 1, false),
+                (EventKind::Prompt, 2, false),
+                (EventKind::Tool, 2, false),
+            ]
+        );
+        assert_eq!(stats.events[4].duration_ms, Some(190_000));
+        assert_eq!(
+            (stats.turns, stats.tool_errors, stats.error_streak),
+            (2, 1, 0),
+            "a good result ends the streak"
+        );
+        for n in 0..3 {
+            stats.ingest(tool(&format!("e{n}"), &format!("x{n}")).as_bytes(), MAIN);
+            stats.ingest(result(&format!("x{n}"), r#","is_error":true"#).as_bytes(), MAIN);
+        }
+        assert_eq!((stats.tool_errors, stats.error_streak), (4, 3));
+        assert!(stats.events.iter().rev().take(3).all(|event| event.error));
+        stats.ingest(result("never-called", r#","is_error":true"#).as_bytes(), MAIN);
+        assert_eq!(stats.error_streak, 4, "a result without a known call still counts");
+        assert_eq!(stats.open_tools.len(), 1, "only the call that never got a result stays open");
+    }
+
+    #[test]
+    fn flags_only_calls_that_are_still_in_the_timeline() {
+        let mut stats = Stats::default();
+        stats.ingest(
+            assistant(
+                "m0",
+                "claude-opus-5-5",
+                1,
+                r#"{"type":"tool_use","id":"old","name":"Bash","input":{}}"#,
+            )
+            .as_bytes(),
+            MAIN,
+        );
+        for n in 0..MAX_EVENTS {
+            stats.ingest(
+                assistant(&format!("m{n}"), "claude-opus-5-5", 1, r#"{"type":"text","text":"x"}"#).as_bytes(),
+                MAIN,
+            );
+        }
+        assert_eq!(stats.events.len(), MAX_EVENTS);
+        stats.ingest(
+            br#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"old","is_error":true}]}}"#,
+            MAIN,
+        );
+        assert_eq!(stats.tool_errors, 1);
+        assert!(stats.events.iter().all(|event| !event.error));
     }
 
     #[test]

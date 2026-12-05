@@ -4,7 +4,7 @@ import { forwardRef, useEffect, useRef } from 'react';
 import { shortModel, since, tokens, totalTokens, usd } from '@/lib/format';
 import type { Trends } from '@/lib/history';
 import { TREND_LENGTH } from '@/lib/history';
-import { statusLabel, statusTone, type SortKey } from '@/lib/sessions';
+import { errorWarning, statusLabel, statusTone, type SortKey } from '@/lib/sessions';
 import type { Session } from '@/lib/types';
 import { ContextGauge } from './ContextGauge';
 import { Sparkline } from './Sparkline';
@@ -80,6 +80,7 @@ export const SessionTable = forwardRef<HTMLInputElement, Props>(function Session
             {sessions.map((session) => {
               const tone = statusTone(session.status);
               const active = session.sessionId === selected;
+              const warning = errorWarning(session);
               return (
                 <tr
                   key={session.sessionId}
@@ -89,6 +90,7 @@ export const SessionTable = forwardRef<HTMLInputElement, Props>(function Session
                 >
                   <td className="pl-1.5"><i className={cx('block size-[7px] rounded-full', LAMP[tone])} /></td>
                   <td className={CELL} title={`${session.cwd}${session.title ? `\n${session.title}` : ''}`}>
+                    {warning && <span className="mr-1.5 text-red" title={warning} aria-label={warning}>⚠</span>}
                     {session.name}
                     {session.title && <span className="ml-2 text-[10.5px] text-muted">{session.title}</span>}
                   </td>

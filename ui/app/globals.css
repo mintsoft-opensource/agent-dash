@@ -190,6 +190,11 @@
       linear-gradient(color-mix(in srgb, var(--phosphor) 3%, transparent) 1px, transparent 1px) 0 0 / 44px 44px,
       linear-gradient(90deg, color-mix(in srgb, var(--phosphor) 3%, transparent) 1px, transparent 1px) 0 0 / 44px 44px;
   }
+  /* Scrolling lists: a row cut by the edge fades out instead of ending in a hard line. */
+  .fade-y {
+    padding-block: 8px;
+    mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%);
+  }
   .radar {
     background: repeating-radial-gradient(circle, transparent 0 7px, var(--line) 7px 8px);
   }

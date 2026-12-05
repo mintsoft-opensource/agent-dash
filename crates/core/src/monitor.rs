@@ -9,9 +9,11 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use crate::config::config_dir;
 use crate::pricing::Usage;
 use crate::registry::{Entry, read_registry, started_in_time};
+use crate::stats::{SessionStats, session_stats};
 use crate::subagents::{AgentMeta, Subagent, SubagentState, parse_meta, subagent_state};
 use crate::transcript::{Event, MAIN, Stats, Tail};
 
+pub const AGENT_CLAUDE: &str = "claude";
 const LOOKUP_EVERY: Duration = Duration::from_secs(10);
 /// Bytes read per transcript per refresh, so a huge first read does not hold the monitor for long.
 const READ_BUDGET: u64 = 32 << 20;
@@ -19,6 +21,8 @@ const READ_BUDGET: u64 = 32 << 20;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    /// The agent CLI the session belongs to. Only Claude Code is read for now.
+    pub agent: &'static str,
     pub pid: u32,
     pub session_id: String,
     pub name: String,
@@ -41,6 +45,9 @@ pub struct Session {
     pub last_activity: Option<u64>,
     pub prompts: u32,
     pub tools: u32,
+    pub tool_errors: u32,
+    /// How many of the latest tool results in a row were errors.
+    pub error_streak: u32,
     pub subagents: usize,
     /// Part of `usage` and `cost` that came from subagent transcripts.
     pub subagent_usage: Usage,
@@ -274,6 +281,11 @@ impl Monitor {
         Some(self.trackers.get(session_id)?.subagents(now_ms()))
     }
 
+    /// Token, model, tool, file, turn and activity breakdown for the detail page.
+    pub fn stats(&self, session_id: &str) -> Option<SessionStats> {
+        Some(session_stats(&self.trackers.get(session_id)?.stats, now_ms()))
+    }
+
     pub fn config_dir(&self) -> Option<&Path> {
         self.dir.as_deref()
     }
@@ -312,6 +324,7 @@ fn session_view(entry: Entry, tracker: &Tracker) -> Session {
     let subagents = stats.subagents_share();
     let name = entry.name.clone().unwrap_or_else(|| folder_name(&entry.cwd));
     Session {
+        agent: AGENT_CLAUDE,
         pid: entry.pid,
         name,
         title: stats.title.clone(),
@@ -331,6 +344,8 @@ fn session_view(entry: Entry, tracker: &Tracker) -> Session {
         last_activity: stats.last_activity,
         prompts: stats.prompts,
         tools: stats.tools,
+        tool_errors: stats.tool_errors,
+        error_streak: stats.error_streak,
         subagents: tracker.subagents.len(),
         subagent_usage: subagents.usage,
         subagent_cost: subagents.cost,

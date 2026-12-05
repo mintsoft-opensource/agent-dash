@@ -30,6 +30,10 @@ impl Usage {
     pub fn is_empty(&self) -> bool {
         *self == Usage::default()
     }
+
+    pub fn total(&self) -> u64 {
+        self.input + self.output + self.cache_read + self.cache_write_5m + self.cache_write_1h
+    }
 }
 
 struct Price {
@@ -177,17 +181,43 @@ pub(crate) fn normalize_model(model: &str) -> &str {
     }
 }
 
-pub fn cost_usd(model: &str, usage: &Usage) -> Option<f64> {
+/// Estimated cost split by what was paid for. Cache writes of both lifetimes are one part.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostParts {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+}
+
+impl CostParts {
+    pub fn total(&self) -> f64 {
+        self.input + self.output + self.cache_read + self.cache_write
+    }
+
+    pub fn add(&mut self, other: &CostParts) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_read += other.cache_read;
+        self.cache_write += other.cache_write;
+    }
+}
+
+pub fn cost_parts(model: &str, usage: &Usage) -> Option<CostParts> {
     let model = normalize_model(model);
     let (_, price) = PRICES.iter().find(|(id, _)| *id == model)?;
     let per_token = |tokens: u64, per_million: f64| tokens as f64 * per_million / 1_000_000.0;
-    Some(
-        per_token(usage.input, price.input)
-            + per_token(usage.output, price.output)
-            + per_token(usage.cache_read, price.cache_read)
-            + per_token(usage.cache_write_5m, price.input * 1.25)
-            + per_token(usage.cache_write_1h, price.input * 2.0),
-    )
+    Some(CostParts {
+        input: per_token(usage.input, price.input),
+        output: per_token(usage.output, price.output),
+        cache_read: per_token(usage.cache_read, price.cache_read),
+        cache_write: per_token(usage.cache_write_5m, price.input * 1.25) + per_token(usage.cache_write_1h, price.input * 2.0),
+    })
+}
+
+pub fn cost_usd(model: &str, usage: &Usage) -> Option<f64> {
+    cost_parts(model, usage).map(|parts| parts.total())
 }
 
 #[cfg(test)]
@@ -226,6 +256,26 @@ mod tests {
                 .abs()
                 < 1e-9
         );
+    }
+
+    #[test]
+    fn splits_the_cost_by_token_kind() {
+        let usage = Usage {
+            input: 1_000_000,
+            output: 2_000_000,
+            cache_read: 3_000_000,
+            cache_write_5m: 1_000_000,
+            cache_write_1h: 1_000_000,
+        };
+        let parts = cost_parts("claude-opus-5-5", &usage).unwrap();
+        assert!((parts.input - 4.0).abs() < 1e-9 && (parts.output - 40.0).abs() < 1e-9);
+        assert!((parts.cache_read - 0.60).abs() < 1e-9 && (parts.cache_write - 13.0).abs() < 1e-9);
+        assert!((parts.total() - cost_usd("claude-opus-5-5", &usage).unwrap()).abs() < 1e-9);
+        let mut sum = CostParts::default();
+        sum.add(&parts);
+        sum.add(&parts);
+        assert!((sum.total() - 2.0 * parts.total()).abs() < 1e-9);
+        assert_eq!(cost_parts("gpt-x", &usage), None);
     }
 
     #[test]
