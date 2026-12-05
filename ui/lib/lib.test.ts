@@ -4,6 +4,7 @@ import { counts, filterExtensions, scopeLabel, uninstallHint } from './extension
 import { clockTime, duration, resumeCommand, shortModel, shortPath, since, tokens, totalTokens, usd } from './format';
 import { trackSessions } from './history';
 import { shortcutKey } from './keys';
+import { enabledNotices, watchSessions } from './notify';
 import { arrange, matches, statusLabel, statusTone, summarize } from './sessions';
 import { DEFAULT_SETTINGS, sanitize } from './settings';
 import type { Extension, Session } from './types';
@@ -90,6 +91,50 @@ describe('events', () => {
   });
 });
 
+describe('notifications', () => {
+  const at = 1_000_000;
+
+  it('stays quiet on the first snapshot', () => {
+    const first = watchSessions(null, [session('a', { status: 'waiting' }), session('b', { status: 'busy', statusSince: at - 90_000 })], at);
+    expect(first.notices).toEqual([]);
+    expect(first.watches.get('b')).toEqual({ tone: 'busy', busySince: at - 90_000 });
+  });
+
+  it('notifies once when a session starts waiting', () => {
+    const first = watchSessions(null, [session('a', { status: 'busy', title: 'Fix login' })], at);
+    const second = watchSessions(first.watches, [session('a', { status: 'waiting', title: 'Fix login' })], at + 2000);
+    expect(second.notices).toEqual([{ kind: 'waiting', sessionId: 'a', title: 'a needs your input', body: 'Fix login' }]);
+    const third = watchSessions(second.watches, [session('a', { status: 'waiting', title: 'Fix login' })], at + 4000);
+    expect(third.notices).toEqual([]);
+  });
+
+  it('notifies a finished turn only after 30 seconds of work', () => {
+    const start = watchSessions(null, [session('long'), session('short')], at);
+    const working = watchSessions(start.watches, [session('long', { status: 'busy' }), session('short', { status: 'busy' })], at + 1000);
+    const paused = watchSessions(working.watches, [session('long', { status: 'waiting' }), session('short', { status: 'idle' })], at + 11_000);
+    expect(paused.notices.map((notice) => notice.kind)).toEqual(['waiting']);
+    const resumed = watchSessions(paused.watches, [session('long', { status: 'busy' }), session('short')], at + 20_000);
+    const done = watchSessions(resumed.watches, [session('long', { status: 'idle' }), session('short')], at + 66_000);
+    expect(done.notices).toEqual([{ kind: 'finished', sessionId: 'long', title: 'long finished', body: '~/long · worked 1m 5s' }]);
+    expect(done.watches.get('long')).toEqual({ tone: 'idle', busySince: null });
+  });
+
+  it('treats a session that appears later like any other transition', () => {
+    const first = watchSessions(null, [], at);
+    const second = watchSessions(first.watches, [session('new', { status: 'waiting' })], at + 2000);
+    expect(second.notices.map((notice) => notice.sessionId)).toEqual(['new']);
+  });
+
+  it('honours the per-kind toggles', () => {
+    const notices = [
+      { kind: 'waiting' as const, sessionId: 'a', title: '', body: '' },
+      { kind: 'finished' as const, sessionId: 'b', title: '', body: '' },
+    ];
+    expect(enabledNotices(notices, { notifyWaiting: true, notifyFinished: false }).map((notice) => notice.sessionId)).toEqual(['a']);
+    expect(enabledNotices(notices, { notifyWaiting: false, notifyFinished: true }).map((notice) => notice.sessionId)).toEqual(['b']);
+  });
+});
+
 describe('history', () => {
   it('tracks token deltas per session', () => {
     let trends = trackSessions(new Map(), [session('a', { usage: usage(100) })]);
@@ -124,6 +169,7 @@ describe('settings and keys', () => {
   it('sanitizes stored settings', () => {
     expect(sanitize(null)).toEqual(DEFAULT_SETTINGS);
     expect(sanitize({ intervalMs: 5000, theme: 'matrix', appearance: 'nope', scanlines: false })).toEqual({ ...DEFAULT_SETTINGS, intervalMs: 5000, theme: 'matrix', scanlines: false });
+    expect(sanitize({ notifyWaiting: false, notifyFinished: 'yes' })).toEqual({ ...DEFAULT_SETTINGS, notifyWaiting: false });
   });
 
   it('reads physical keys', () => {

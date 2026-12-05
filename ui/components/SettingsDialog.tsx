@@ -53,6 +53,16 @@ export function SettingsDialog({ settings, configDir, onChange, onClose }: Props
         <Row label="SCANLINES">
           <Choice value={settings.scanlines} options={[true, false]} label={(on) => (on ? 'ON' : 'OFF')} onPick={(scanlines) => onChange({ scanlines })} />
         </Row>
+        <Row label="NOTIFY">
+          <div className="flex flex-wrap gap-1.5">
+            <button type="button" className={button(settings.notifyWaiting ? 'on' : 'plain')} aria-pressed={settings.notifyWaiting} onClick={() => onChange({ notifyWaiting: !settings.notifyWaiting })} title="Desktop notification when a session starts waiting for your input or approval">
+              NEEDS INPUT
+            </button>
+            <button type="button" className={button(settings.notifyFinished ? 'on' : 'plain')} aria-pressed={settings.notifyFinished} onClick={() => onChange({ notifyFinished: !settings.notifyFinished })} title="Desktop notification when a session goes idle after working 30 seconds or longer">
+              FINISHED
+            </button>
+          </div>
+        </Row>
         <Row label="REFRESH">
           <Choice value={settings.intervalMs} options={INTERVALS} label={(ms) => `${ms / 1000}s`} onPick={(intervalMs) => onChange({ intervalMs })} />
         </Row>

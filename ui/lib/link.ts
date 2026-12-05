@@ -1,5 +1,7 @@
 import { MAX_EVENTS, diffSessions, type SessionEvent } from './events';
 import { trackSessions, type Trends } from './history';
+import { enabledNotices, watchSessions, type Notice, type Watches } from './notify';
+import { getSettings } from './settings';
 import type { Extension, LinkStatus, OpenTarget, Snapshot, TimelineEvent, TrashItem } from './types';
 
 export interface LinkState {
@@ -17,6 +19,7 @@ export class AgentLink {
   private state: LinkState = initialState;
   private unlisten: (() => void) | null = null;
   private closed = false;
+  private watches: Watches | null = null;
 
   constructor() {
     void this.start();
@@ -37,6 +40,9 @@ export class AgentLink {
   private receive(snapshot: Snapshot) {
     const previous = this.state.snapshot;
     const fresh = diffSessions(previous?.sessions ?? null, snapshot.sessions, snapshot.at);
+    const watched = watchSessions(this.watches, snapshot.sessions, snapshot.at);
+    this.watches = watched.watches;
+    enabledNotices(watched.notices, getSettings()).forEach((notice) => void sendNotice(notice));
     this.update({
       snapshot,
       trends: trackSessions(this.state.trends, snapshot.sessions),
@@ -96,6 +102,15 @@ export class AgentLink {
     this.closed = true;
     this.unlisten?.();
   }
+}
+
+async function sendNotice(notice: Notice): Promise<void> {
+  try {
+    const api = await import('@tauri-apps/plugin-notification');
+    let granted = await api.isPermissionGranted();
+    if (!granted) granted = (await api.requestPermission()) === 'granted';
+    if (granted) api.sendNotification({ title: notice.title, body: notice.body });
+  } catch {}
 }
 
 export function isTauri(): boolean {

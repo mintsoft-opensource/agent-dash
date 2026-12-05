@@ -16,4 +16,5 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 agent-gui-core = { path = "../crates/core" }
 serde = { version = "1.0.229", features = ["derive"] }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
