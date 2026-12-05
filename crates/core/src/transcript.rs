@@ -9,6 +9,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::pricing::{Usage, cost_usd};
 
 pub const MAX_EVENTS: usize = 400;
+/// Compactions and failed tool calls kept for the detail page: the latest ones.
+pub const MAX_COMPACTIONS: usize = 30;
+pub const MAX_FAILURES: usize = 50;
 /// Context window of a model without the 1M-token option.
 pub const CONTEXT_WINDOW: u64 = 200_000;
 pub const CONTEXT_WINDOW_1M: u64 = 1_000_000;
@@ -155,6 +158,8 @@ struct Line {
 
 #[derive(Deserialize)]
 struct CompactMetadata {
+    #[serde(default, rename = "preTokens", deserialize_with = "lenient")]
+    pre_tokens: Option<u64>,
     #[serde(default, rename = "postTokens", deserialize_with = "lenient")]
     post_tokens: Option<u64>,
 }
@@ -192,7 +197,7 @@ struct Block {
 }
 
 #[derive(Deserialize)]
-struct RawUsage {
+pub(crate) struct RawUsage {
     #[serde(default)]
     input_tokens: u64,
     #[serde(default)]
@@ -222,7 +227,7 @@ impl RawUsage {
         self.input_tokens + self.cache_read_input_tokens + self.cache_creation_input_tokens.max(split)
     }
 
-    fn usage(&self) -> Usage {
+    pub(crate) fn usage(&self) -> Usage {
         let (write_5m, write_1h) = match &self.cache_creation {
             Some(split) if split.ephemeral_5m_input_tokens + split.ephemeral_1h_input_tokens > 0 => {
                 (split.ephemeral_5m_input_tokens, split.ephemeral_1h_input_tokens)
@@ -289,6 +294,63 @@ fn price(by_model: &HashMap<String, Usage>, total: &mut Option<f64>, partial: &m
     }
 }
 
+/// The latest tool call of a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCall {
+    pub name: String,
+    /// What the call works on: the command, file or pattern from its input.
+    pub target: Option<String>,
+    pub at: Option<u64>,
+    pub failed: bool,
+    /// Position of the call among all pushed events.
+    #[serde(skip)]
+    seq: u64,
+}
+
+/// The turn that is running, or the last one when the session is idle.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TurnLog {
+    pub(crate) started_at: Option<u64>,
+    /// Position of the turn's prompt among all pushed events.
+    first_seq: u64,
+    pub(crate) tools: u32,
+    pub(crate) last_tool: Option<ToolCall>,
+    /// When Claude Code recorded the end of the turn, and how long it took.
+    pub(crate) finished_at: Option<u64>,
+    pub(crate) duration_ms: Option<u64>,
+}
+
+/// The context size within one 5-minute bucket.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ContextMark {
+    /// Size after the bucket's last reply or compaction.
+    pub(crate) tokens: u64,
+    pub(crate) peak: u64,
+    pub(crate) compactions: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Compaction {
+    pub at: Option<u64>,
+    /// Context size right before and right after, as far as the transcript says.
+    pub before: Option<u64>,
+    pub after: Option<u64>,
+}
+
+/// A tool call whose result came back as an error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Failure {
+    /// When the failed result came back.
+    pub at: Option<u64>,
+    pub turn: u32,
+    pub tool: String,
+    /// The call as the timeline shows it.
+    pub text: String,
+}
+
 /// Aggregates one session's transcripts. Claude Code writes one record per content block and repeats the
 /// message's usage on each, so usage is keyed by message id and the last copy wins. A message that shows up in
 /// two files (a forked subagent repeats its parent's) stays with the file that reported it first.
@@ -301,8 +363,8 @@ pub struct Stats {
     /// Files named by the session's edit tools, with how often.
     pub(crate) files: HashMap<String, u32>,
     pub(crate) turn_time: TurnTime,
-    /// Usage of the whole session (subagents included) per 5-minute bucket, keyed by the bucket's start.
-    pub(crate) activity: BTreeMap<u64, Usage>,
+    /// Usage of the whole session (subagents included) per 5-minute bucket and model, keyed by the bucket's start.
+    pub(crate) activity: BTreeMap<u64, HashMap<String, Usage>>,
     pub model: Option<String>,
     pub title: Option<String>,
     pub branch: Option<String>,
@@ -327,6 +389,14 @@ pub struct Stats {
     /// Tool calls still waiting for their result: call id → position among all pushed events and the tool's name.
     open_tools: HashMap<String, (u64, String)>,
     pub events: VecDeque<Event>,
+    pub(crate) turn_log: TurnLog,
+    /// Context size per 5-minute bucket, keyed by the bucket's start.
+    pub(crate) context_log: BTreeMap<u64, ContextMark>,
+    /// The latest [`MAX_COMPACTIONS`] compactions, oldest first, and how many there were in all.
+    pub(crate) compactions: VecDeque<Compaction>,
+    pub(crate) compaction_count: u32,
+    /// The latest [`MAX_FAILURES`] failed tool calls, oldest first.
+    pub(crate) failures: VecDeque<Failure>,
 }
 
 impl Stats {
@@ -382,7 +452,10 @@ impl Stats {
         let activity = &mut self.activity;
         self.messages.retain(|_, counted| {
             if counted.owner == owner
-                && let Some(usage) = counted.bucket.and_then(|bucket| activity.get_mut(&bucket))
+                && let Some(usage) = counted
+                    .bucket
+                    .and_then(|bucket| activity.get_mut(&bucket))
+                    .and_then(|models| models.get_mut(&counted.model))
             {
                 usage.sub(&counted.usage);
             }
@@ -446,7 +519,14 @@ impl Stats {
             }
             "ai-title" if main => self.title = line.ai_title.filter(|title| !title.trim().is_empty()),
             "system" if main && line.subtype.as_deref() == Some("compact_boundary") => {
-                self.context_tokens = line.compact_metadata.and_then(|meta| meta.post_tokens);
+                let before = line
+                    .compact_metadata
+                    .as_ref()
+                    .and_then(|meta| meta.pre_tokens)
+                    .or(self.context_tokens);
+                let after = line.compact_metadata.and_then(|meta| meta.post_tokens);
+                self.context_tokens = after;
+                self.note_compaction(at, before, after);
                 self.push(at, EventKind::Compact, "Conversation compacted".into());
             }
             "system" if main && line.subtype.as_deref() == Some("turn_duration") && line.is_sidechain != Some(true) => {
@@ -458,6 +538,8 @@ impl Stats {
                     self.turn_time.timed += 1;
                     self.turn_time.total_ms += duration;
                     self.turn_time.longest_ms = self.turn_time.longest_ms.max(duration);
+                    self.turn_log.finished_at = at;
+                    self.turn_log.duration_ms = Some(duration);
                 }
             }
             _ => {}
@@ -482,20 +564,30 @@ impl Stats {
                 };
                 let account = self.accounts.entry(owner).or_default();
                 if let Some(old) = self.messages.insert(id, counted) {
-                    account.by_model.entry(old.model).or_default().sub(&old.usage);
-                    if let Some(slot) = old.bucket.and_then(|bucket| self.activity.get_mut(&bucket)) {
+                    if let Some(slot) = old
+                        .bucket
+                        .and_then(|bucket| self.activity.get_mut(&bucket))
+                        .and_then(|models| models.get_mut(&old.model))
+                    {
                         slot.sub(&old.usage);
                     }
+                    account.by_model.entry(old.model).or_default().sub(&old.usage);
                 }
                 account.by_model.entry(model.clone()).or_default().add(&usage);
                 account.model = Some(model.clone());
                 if let Some(bucket) = bucket {
-                    self.activity.entry(bucket).or_default().add(&usage);
+                    self.activity
+                        .entry(bucket)
+                        .or_default()
+                        .entry(model.clone())
+                        .or_default()
+                        .add(&usage);
                 }
             }
             if timeline {
                 let context = raw.context();
                 self.context_tokens = Some(context);
+                self.mark_context(at, context);
                 self.extended_context |= context > CONTEXT_WINDOW || is_1m_model(&model);
                 self.model = Some(model);
             }
@@ -515,8 +607,20 @@ impl Stats {
                     self.tools += 1;
                     let name = block.name.unwrap_or_else(|| "tool".into());
                     let detail = block.input.as_ref().and_then(summarize_input);
-                    let text = detail.map_or_else(|| name.clone(), |detail| clip(&format!("{name} · {detail}")));
+                    let text = detail
+                        .as_ref()
+                        .map_or_else(|| name.clone(), |detail| clip(&format!("{name} · {detail}")));
                     let seq = self.push(at, EventKind::Tool, text);
+                    self.turn_log.tools += 1;
+                    self.turn_log.finished_at = None;
+                    self.turn_log.duration_ms = None;
+                    self.turn_log.last_tool = Some(ToolCall {
+                        name: name.clone(),
+                        target: detail.as_deref().map(clip),
+                        at,
+                        failed: false,
+                        seq,
+                    });
                     self.tool_use.entry(name.clone()).or_default().calls += 1;
                     if EDIT_TOOLS.contains(&name.as_str())
                         && let Some(path) = block.input.as_ref().and_then(edited_file)
@@ -540,7 +644,7 @@ impl Stats {
                 let mut results = false;
                 for block in blocks.iter().filter(|block| block.kind.as_deref() == Some("tool_result")) {
                     results = true;
-                    self.tool_result(block.tool_use_id.as_deref(), block.is_error == Some(true));
+                    self.tool_result(block.tool_use_id.as_deref(), block.is_error == Some(true), at);
                 }
                 if results {
                     return;
@@ -556,11 +660,16 @@ impl Stats {
         self.prompts += 1;
         self.turns += 1;
         self.last_prompt = Some(text.clone());
+        self.turn_log = TurnLog {
+            started_at: at,
+            first_seq: self.pushed,
+            ..TurnLog::default()
+        };
         self.push(at, EventKind::Prompt, text);
     }
 
     /// Marks the call a result answers as failed, and keeps the run of failed results that ends at the latest one.
-    fn tool_result(&mut self, call: Option<&str>, failed: bool) {
+    fn tool_result(&mut self, call: Option<&str>, failed: bool, at: Option<u64>) {
         let call = call.and_then(|id| self.open_tools.remove(id));
         if !failed {
             self.error_streak = 0;
@@ -569,10 +678,64 @@ impl Stats {
         self.tool_errors += 1;
         self.error_streak += 1;
         let Some((seq, name)) = call else { return };
-        self.tool_use.entry(name).or_default().errors += 1;
-        if let Some(event) = self.event_mut(seq) {
-            event.error = true;
+        self.tool_use.entry(name.clone()).or_default().errors += 1;
+        let text = match self.event_mut(seq) {
+            Some(event) => {
+                event.error = true;
+                event.text.clone()
+            }
+            None => name.clone(),
+        };
+        if let Some(last) = self.turn_log.last_tool.as_mut().filter(|last| last.seq == seq) {
+            last.failed = true;
         }
+        if self.failures.len() == MAX_FAILURES {
+            self.failures.pop_front();
+        }
+        self.failures.push_back(Failure {
+            at,
+            turn: self.turns,
+            tool: name,
+            text,
+        });
+    }
+
+    /// Names of the tools the latest turn is still waiting for, oldest call first. Empty once the turn has ended;
+    /// calls of earlier turns that never got a result do not count.
+    pub(crate) fn running_tools(&self) -> Vec<String> {
+        if self.turn_log.duration_ms.is_some() {
+            return Vec::new();
+        }
+        let mut open: Vec<(u64, &str)> = self
+            .open_tools
+            .values()
+            .filter(|(seq, _)| *seq >= self.turn_log.first_seq)
+            .map(|(seq, name)| (*seq, name.as_str()))
+            .collect();
+        open.sort_unstable();
+        open.into_iter().map(|(_, name)| name.to_string()).collect()
+    }
+
+    /// Records the context size a main-chain reply reported, in the reply's 5-minute bucket.
+    fn mark_context(&mut self, at: Option<u64>, tokens: u64) {
+        let Some(at) = at else { return };
+        let mark = self.context_log.entry(at - at % ACTIVITY_BUCKET_MS).or_default();
+        mark.tokens = tokens;
+        mark.peak = mark.peak.max(tokens);
+    }
+
+    fn note_compaction(&mut self, at: Option<u64>, before: Option<u64>, after: Option<u64>) {
+        self.compaction_count += 1;
+        if self.compactions.len() == MAX_COMPACTIONS {
+            self.compactions.pop_front();
+        }
+        self.compactions.push_back(Compaction { at, before, after });
+        let Some(at) = at else { return };
+        let mark = self.context_log.entry(at - at % ACTIVITY_BUCKET_MS).or_default();
+        mark.compactions += 1;
+        mark.peak = mark.peak.max(before.unwrap_or(0));
+        // Without a reported size the bucket keeps what was known, and the next reply corrects it.
+        mark.tokens = after.or(before).unwrap_or(mark.tokens);
     }
 
     /// The event pushed as number `seq`, if it is still among the latest [`MAX_EVENTS`].
@@ -821,6 +984,159 @@ mod tests {
         let mut odd = Stats::default();
         odd.ingest(main_reply("m1", 10, 5_000, 0, r#","requestedModel":{"id":7}"#).as_bytes(), MAIN);
         assert_eq!(odd.context_tokens, Some(5_010), "an unexpected field type does not drop the record");
+    }
+
+    #[test]
+    fn follows_the_latest_turn_and_keeps_failed_calls() {
+        let mut stats = Stats::default();
+        let at = |time: &str| parse_timestamp(&format!("2026-12-05T{time}Z"));
+        let prompt = |time: &str| format!(r#"{{"type":"user","timestamp":"2026-12-05T{time}Z","message":{{"content":"go"}}}}"#);
+        let calls = |id: &str, time: &str, blocks: &str| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"2026-12-05T{time}Z","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":1,"output_tokens":1}},"content":[{blocks}]}}}}"#
+            )
+        };
+        let result = |call: &str, time: &str, failed: bool| {
+            format!(
+                r#"{{"type":"user","timestamp":"2026-12-05T{time}Z","message":{{"content":[{{"type":"tool_result","tool_use_id":"{call}","is_error":{failed}}}]}}}}"#
+            )
+        };
+        let feed = |stats: &mut Stats, line: String| stats.ingest(line.as_bytes(), MAIN);
+
+        feed(&mut stats, prompt("09:00:00"));
+        feed(
+            &mut stats,
+            calls(
+                "m1",
+                "09:00:10",
+                r#"{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}},{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/repo/a.rs"}}"#,
+            ),
+        );
+        assert_eq!((stats.turn_log.started_at, stats.turn_log.tools), (at("09:00:00"), 2));
+        assert_eq!(stats.running_tools(), ["Bash", "Read"]);
+        let last = stats.turn_log.last_tool.clone().unwrap();
+        assert_eq!(
+            (last.name.as_str(), last.target.as_deref(), last.at, last.failed),
+            ("Read", Some("/repo/a.rs"), at("09:00:10"), false)
+        );
+
+        feed(&mut stats, result("t1", "09:00:20", true));
+        assert_eq!(stats.running_tools(), ["Read"]);
+        assert!(
+            !stats.turn_log.last_tool.as_ref().unwrap().failed,
+            "the failed call was not the last one"
+        );
+        assert_eq!(
+            stats.failures,
+            [Failure {
+                at: at("09:00:20"),
+                turn: 1,
+                tool: "Bash".into(),
+                text: "Bash · make".into(),
+            }]
+        );
+        feed(&mut stats, result("t2", "09:00:25", true));
+        assert!(stats.turn_log.last_tool.as_ref().unwrap().failed);
+        assert!(stats.running_tools().is_empty());
+
+        feed(
+            &mut stats,
+            calls(
+                "m2",
+                "09:00:30",
+                r#"{"type":"tool_use","id":"t3","name":"Agent","input":{"description":"look"}}"#,
+            ),
+        );
+        stats.ingest(
+            br#"{"type":"system","subtype":"turn_duration","durationMs":40000,"timestamp":"2026-12-05T09:00:40Z"}"#,
+            MAIN,
+        );
+        assert_eq!(
+            (stats.turn_log.finished_at, stats.turn_log.duration_ms),
+            (at("09:00:40"), Some(40_000))
+        );
+        assert!(stats.running_tools().is_empty(), "a finished turn waits for nothing");
+
+        feed(&mut stats, prompt("09:10:00"));
+        assert_eq!(
+            (stats.turn_log.started_at, stats.turn_log.tools, stats.turn_log.duration_ms),
+            (at("09:10:00"), 0, None)
+        );
+        assert!(stats.turn_log.last_tool.is_none());
+        assert!(
+            stats.running_tools().is_empty(),
+            "the call an earlier turn left open is not running now"
+        );
+
+        for index in 0..MAX_FAILURES + 5 {
+            let call = format!("x{index}");
+            feed(
+                &mut stats,
+                calls(
+                    &format!("f{index}"),
+                    "09:11:00",
+                    &format!(r#"{{"type":"tool_use","id":"{call}","name":"Bash","input":{{"command":"run {index}"}}}}"#),
+                ),
+            );
+            feed(&mut stats, result(&call, "09:11:01", true));
+        }
+        assert_eq!(stats.failures.len(), MAX_FAILURES);
+        assert_eq!(stats.failures.back().unwrap().text, format!("Bash · run {}", MAX_FAILURES + 4));
+        assert_eq!(stats.failures.front().unwrap().text, "Bash · run 5");
+    }
+
+    #[test]
+    fn logs_the_context_size_and_compactions_per_bucket() {
+        let mut stats = Stats::default();
+        let bucket = |time: &str| {
+            let at = parse_timestamp(&format!("2026-12-05T{time}Z")).unwrap();
+            at - at % ACTIVITY_BUCKET_MS
+        };
+        stats.ingest(main_reply("m1", 10, 150_000, 8_000, "").as_bytes(), MAIN);
+        stats.ingest(main_reply("m2", 10, 90_000, 0, "").as_bytes(), MAIN);
+        assert_eq!(
+            stats.context_log.get(&bucket("09:25:00")),
+            Some(&ContextMark {
+                tokens: 90_010,
+                peak: 158_010,
+                compactions: 0,
+            })
+        );
+        stats.ingest(
+            br#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-05T10:00:00Z","compactMetadata":{"trigger":"auto","preTokens":160000,"postTokens":21000}}"#,
+            MAIN,
+        );
+        stats.ingest(
+            br#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-05T10:01:00Z","compactMetadata":{"trigger":"manual"}}"#,
+            MAIN,
+        );
+        assert_eq!(
+            stats.context_log.get(&bucket("10:00:00")),
+            Some(&ContextMark {
+                tokens: 21_000,
+                peak: 160_000,
+                compactions: 2,
+            })
+        );
+        let at = |time: &str| parse_timestamp(&format!("2026-12-05T{time}Z"));
+        assert_eq!(
+            stats.compactions,
+            [
+                Compaction {
+                    at: at("10:00:00"),
+                    before: Some(160_000),
+                    after: Some(21_000),
+                },
+                Compaction {
+                    at: at("10:01:00"),
+                    before: Some(21_000),
+                    after: None,
+                },
+            ]
+        );
+        assert_eq!(stats.compaction_count, 2);
+        stats.ingest(main_reply("side", 5, 900_000, 0, r#","isSidechain":true"#).as_bytes(), MAIN);
+        assert_eq!(stats.context_log.len(), 2, "sidechain replies leave the log alone");
     }
 
     #[test]

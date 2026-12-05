@@ -199,7 +199,7 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-fn find_transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
     let file = format!("{session_id}.jsonl");
     fs::read_dir(projects)
         .ok()?
@@ -283,7 +283,17 @@ impl Monitor {
 
     /// Token, model, tool, file, turn and activity breakdown for the detail page.
     pub fn stats(&self, session_id: &str) -> Option<SessionStats> {
-        Some(session_stats(&self.trackers.get(session_id)?.stats, now_ms()))
+        let now = now_ms();
+        Some(session_stats(
+            &self.trackers.get(session_id)?.stats,
+            now,
+            crate::usage::local_day_start(now),
+        ))
+    }
+
+    /// Ids of the sessions of the latest snapshot.
+    pub fn session_ids(&self) -> HashSet<String> {
+        self.trackers.keys().cloned().collect()
     }
 
     pub fn config_dir(&self) -> Option<&Path> {

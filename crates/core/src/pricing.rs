@@ -216,6 +216,43 @@ pub fn cost_parts(model: &str, usage: &Usage) -> Option<CostParts> {
     })
 }
 
+/// One line of the price list the estimates use, in US dollars per million tokens.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceRow {
+    pub model: &'static str,
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write_5m: f64,
+    pub cache_write_1h: f64,
+}
+
+fn price_line(model: &'static str, price: &Price) -> PriceRow {
+    PriceRow {
+        model,
+        input: price.input,
+        output: price.output,
+        cache_read: price.cache_read,
+        cache_write_5m: price.input * 1.25,
+        cache_write_1h: price.input * 2.0,
+    }
+}
+
+/// The whole price list, for showing which prices an estimate was made with.
+pub fn price_table() -> Vec<PriceRow> {
+    PRICES.iter().map(|&(model, ref price)| price_line(model, price)).collect()
+}
+
+/// The line of the price list a model's estimate is made with; `None` for a model without a known price.
+pub fn price_row(model: &str) -> Option<PriceRow> {
+    let model = normalize_model(model);
+    PRICES
+        .iter()
+        .find(|(id, _)| *id == model)
+        .map(|&(id, ref price)| price_line(id, price))
+}
+
 pub fn cost_usd(model: &str, usage: &Usage) -> Option<f64> {
     cost_parts(model, usage).map(|parts| parts.total())
 }
@@ -223,6 +260,15 @@ pub fn cost_usd(model: &str, usage: &Usage) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_price_line_of_a_model() {
+        let row = price_row("claude-haiku-4-5-20251001").unwrap();
+        assert_eq!(row.model, "claude-haiku-4-5");
+        assert_eq!(Some(&row), price_table().iter().find(|line| line.model == "claude-haiku-4-5"));
+        assert_eq!(price_row("claude-opus-5-5[1m]").map(|row| row.model), Some("claude-opus-5-5"));
+        assert_eq!(price_row("mystery-1"), None);
+    }
 
     #[test]
     fn normalizes_model_ids() {
@@ -276,6 +322,15 @@ mod tests {
         sum.add(&parts);
         assert!((sum.total() - 2.0 * parts.total()).abs() < 1e-9);
         assert_eq!(cost_parts("gpt-x", &usage), None);
+    }
+
+    #[test]
+    fn lists_every_price_with_the_cache_write_multipliers() {
+        let table = price_table();
+        assert_eq!(table.len(), PRICES.len());
+        let opus = table.iter().find(|row| row.model == "claude-opus-5-5").unwrap();
+        assert_eq!((opus.input, opus.output, opus.cache_read), (4.0, 20.0, 0.20));
+        assert_eq!((opus.cache_write_5m, opus.cache_write_1h), (5.0, 8.0));
     }
 
     #[test]
