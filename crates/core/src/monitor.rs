@@ -34,6 +34,9 @@ pub struct Session {
     pub usage: Usage,
     pub cost: Option<f64>,
     pub cost_partial: bool,
+    /// Estimated tokens in the context window after the latest reply; `None` until one was read.
+    pub context_tokens: Option<u64>,
+    pub context_window: u64,
     pub last_activity: Option<u64>,
     pub prompts: u32,
     pub tools: u32,
@@ -237,6 +240,8 @@ fn session_view(entry: Entry, tracker: &Tracker) -> Session {
         usage: stats.usage(),
         cost,
         cost_partial,
+        context_tokens: stats.context_tokens,
+        context_window: stats.context_window(),
         last_activity: stats.last_activity,
         prompts: stats.prompts,
         tools: stats.tools,
@@ -322,6 +327,7 @@ mod tests {
         assert_eq!(session.prompts, 1);
         assert_eq!(session.subagents, 1);
         assert!(session.transcript && session.cost.is_some());
+        assert_eq!((session.context_tokens, session.context_window), (Some(10), 200_000));
         assert_eq!(monitor.timeline("s-1").unwrap().len(), 2);
         assert_eq!(monitor.cwd("s-1"), Some(Path::new("/tmp/demo")));
 

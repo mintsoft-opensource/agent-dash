@@ -3,11 +3,15 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::pricing::{Usage, cost_usd};
 
 pub const MAX_EVENTS: usize = 400;
+/// Context window of a model without the 1M-token option.
+pub const CONTEXT_WINDOW: u64 = 200_000;
+pub const CONTEXT_WINDOW_1M: u64 = 1_000_000;
 const MAX_TEXT: usize = 280;
 const SUMMARY_KEYS: &[&str] = &[
     "description",
@@ -96,6 +100,12 @@ impl Tail {
     }
 }
 
+/// Reads an optional field without failing the whole record when its type is not the expected one.
+pub(crate) fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 #[derive(Deserialize)]
 struct Line {
     #[serde(rename = "type")]
@@ -110,7 +120,17 @@ struct Line {
     #[serde(rename = "isSidechain")]
     is_sidechain: Option<bool>,
     subtype: Option<String>,
+    #[serde(default, rename = "requestedModel", deserialize_with = "lenient")]
+    requested_model: Option<String>,
+    #[serde(default, rename = "compactMetadata", deserialize_with = "lenient")]
+    compact_metadata: Option<CompactMetadata>,
     message: Option<Message>,
+}
+
+#[derive(Deserialize)]
+struct CompactMetadata {
+    #[serde(default, rename = "postTokens", deserialize_with = "lenient")]
+    post_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -159,6 +179,15 @@ struct CacheCreation {
 }
 
 impl RawUsage {
+    /// Tokens the model read for this message: what the conversation occupies in the context window.
+    fn context(&self) -> u64 {
+        let split = self
+            .cache_creation
+            .as_ref()
+            .map_or(0, |split| split.ephemeral_5m_input_tokens + split.ephemeral_1h_input_tokens);
+        self.input_tokens + self.cache_read_input_tokens + self.cache_creation_input_tokens.max(split)
+    }
+
     fn usage(&self) -> Usage {
         let (write_5m, write_1h) = match &self.cache_creation {
             Some(split) if split.ephemeral_5m_input_tokens + split.ephemeral_1h_input_tokens > 0 => {
@@ -188,6 +217,9 @@ pub struct Stats {
     pub last_activity: Option<u64>,
     pub prompts: u32,
     pub tools: u32,
+    /// Context size after the latest main-chain reply, or right after a compaction. An estimate from reported usage.
+    pub context_tokens: Option<u64>,
+    extended_context: bool,
     pub events: VecDeque<Event>,
 }
 
@@ -211,6 +243,11 @@ impl Stats {
         (total, partial)
     }
 
+    /// 200k tokens, or 1M once the session asked for a `[1m]` model or was seen above 200k.
+    pub fn context_window(&self) -> u64 {
+        context_window(self.context_tokens.unwrap_or(0), self.extended_context)
+    }
+
     pub fn ingest(&mut self, raw: &[u8], main: bool) {
         let Ok(line) = serde_json::from_slice::<Line>(raw) else {
             return;
@@ -226,14 +263,23 @@ impl Stats {
             }
         }
         match kind {
-            "assistant" => self.assistant(line.message, at, main && line.is_sidechain != Some(true)),
+            "assistant" => {
+                let timeline = main && line.is_sidechain != Some(true);
+                if timeline && line.requested_model.as_deref().is_some_and(is_1m_model) {
+                    self.extended_context = true;
+                }
+                self.assistant(line.message, at, timeline)
+            }
             "user" if main && line.is_meta != Some(true) && line.is_sidechain != Some(true) => self.user(line.message, at),
             "ai-title" if main => self.title = line.ai_title.filter(|title| !title.trim().is_empty()),
-            "system" if main && line.subtype.as_deref() == Some("compact_boundary") => self.push(Event {
-                at,
-                kind: EventKind::Compact,
-                text: "Conversation compacted".into(),
-            }),
+            "system" if main && line.subtype.as_deref() == Some("compact_boundary") => {
+                self.context_tokens = line.compact_metadata.and_then(|meta| meta.post_tokens);
+                self.push(Event {
+                    at,
+                    kind: EventKind::Compact,
+                    text: "Conversation compacted".into(),
+                })
+            }
             _ => {}
         }
     }
@@ -251,6 +297,9 @@ impl Stats {
             }
             self.by_model.entry(model.clone()).or_default().add(&usage);
             if timeline {
+                let context = raw.context();
+                self.context_tokens = Some(context);
+                self.extended_context |= context > CONTEXT_WINDOW || is_1m_model(&model);
                 self.model = Some(model);
             }
         }
@@ -313,6 +362,18 @@ impl Stats {
             self.events.pop_front();
         }
         self.events.push_back(event);
+    }
+}
+
+fn is_1m_model(model: &str) -> bool {
+    model.contains("[1m]")
+}
+
+pub(crate) fn context_window(tokens: u64, extended: bool) -> u64 {
+    if extended || tokens > CONTEXT_WINDOW {
+        CONTEXT_WINDOW_1M
+    } else {
+        CONTEXT_WINDOW
     }
 }
 
@@ -453,6 +514,70 @@ mod tests {
                 .iter()
                 .any(|event| event.text.contains("secret") || event.text.contains("hidden"))
         );
+    }
+
+    fn main_reply(id: &str, input: u64, cache_read: u64, cache_write: u64, extra: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-05T09:25:39Z"{extra},"message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":{input},"output_tokens":900,"cache_read_input_tokens":{cache_read},"cache_creation_input_tokens":{cache_write}}},"content":[{{"type":"text","text":"ok"}}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn tracks_the_context_size_across_a_compaction() {
+        let mut stats = Stats::default();
+        assert_eq!((stats.context_tokens, stats.context_window()), (None, CONTEXT_WINDOW));
+        stats.ingest(main_reply("m1", 10, 40_000, 2_000, "").as_bytes(), true);
+        assert_eq!(stats.context_tokens, Some(42_010));
+        stats.ingest(main_reply("m2", 12, 150_000, 8_000, "").as_bytes(), true);
+        stats.ingest(main_reply("m2", 12, 150_000, 8_000, "").as_bytes(), true);
+        assert_eq!(
+            stats.context_tokens,
+            Some(158_012),
+            "a repeated record of the same message changes nothing"
+        );
+        assert_eq!(stats.context_window(), CONTEXT_WINDOW);
+        stats.ingest(main_reply("side", 5, 900_000, 0, r#","isSidechain":true"#).as_bytes(), true);
+        stats.ingest(main_reply("sub", 5, 900_000, 0, "").as_bytes(), false);
+        assert_eq!(stats.context_tokens, Some(158_012), "sidechain and subagent replies do not count");
+        stats.ingest(
+            br#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-05T10:00:00Z","compactMetadata":{"trigger":"auto","preTokens":158012,"postTokens":21000}}"#,
+            true,
+        );
+        assert_eq!(stats.context_tokens, Some(21_000), "a compaction resets the gauge to what was kept");
+        stats.ingest(main_reply("m3", 8, 20_000, 3_500, "").as_bytes(), true);
+        assert_eq!(stats.context_tokens, Some(23_508));
+        assert_eq!(stats.context_window(), CONTEXT_WINDOW);
+        stats.ingest(
+            br#"{"type":"system","subtype":"compact_boundary","compactMetadata":"unreadable"}"#,
+            true,
+        );
+        assert_eq!(
+            stats.context_tokens, None,
+            "without postTokens the size is unknown until the next reply"
+        );
+    }
+
+    #[test]
+    fn widens_the_context_window_for_1m_sessions() {
+        assert_eq!(context_window(150_000, false), CONTEXT_WINDOW);
+        assert_eq!(context_window(200_001, false), CONTEXT_WINDOW_1M);
+        assert_eq!(context_window(10, true), CONTEXT_WINDOW_1M);
+        let mut asked = Stats::default();
+        asked.ingest(
+            main_reply("m1", 10, 5_000, 0, r#","requestedModel":"claude-opus-5-5[1m]""#).as_bytes(),
+            true,
+        );
+        assert_eq!(asked.context_window(), CONTEXT_WINDOW_1M);
+        let mut grew = Stats::default();
+        grew.ingest(main_reply("m1", 10, 320_000, 0, "").as_bytes(), true);
+        grew.ingest(
+            br#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"postTokens":30000}}"#,
+            true,
+        );
+        assert_eq!((grew.context_tokens, grew.context_window()), (Some(30_000), CONTEXT_WINDOW_1M));
+        let mut odd = Stats::default();
+        odd.ingest(main_reply("m1", 10, 5_000, 0, r#","requestedModel":{"id":7}"#).as_bytes(), true);
+        assert_eq!(odd.context_tokens, Some(5_010), "an unexpected field type does not drop the record");
     }
 
     #[test]

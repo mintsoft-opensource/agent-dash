@@ -5,6 +5,7 @@ import { clockTime, shortModel, shortPath, since, tokens, usd } from '@/lib/form
 import type { AgentLink } from '@/lib/link';
 import { statusLabel, statusTone } from '@/lib/sessions';
 import type { OpenTarget, Session, TimelineEvent, TimelineKind } from '@/lib/types';
+import { ContextGauge } from './ContextGauge';
 import { STATUS_TEXT } from './status';
 import { Panel, Stats, button, cx } from './ui';
 
@@ -69,6 +70,7 @@ export function SessionDetail({ link, session, now, intervalMs, onCopyResume, on
           ['FOLDER', shortPath(session.cwd)],
           ['BRANCH', session.branch ?? '—'],
           ['MODEL', shortModel(session.model)],
+          ['CONTEXT', <ContextGauge key="context" session={session} className="h-[19.5px] w-[120px]" />],
           ['PID', String(session.pid)],
           ['STARTED', clockTime(session.startedAt)],
           ['VERSION', session.version ?? '—'],

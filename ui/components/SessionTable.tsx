@@ -6,14 +6,16 @@ import type { Trends } from '@/lib/history';
 import { TREND_LENGTH } from '@/lib/history';
 import { statusLabel, statusTone, type SortKey } from '@/lib/sessions';
 import type { Session } from '@/lib/types';
+import { ContextGauge } from './ContextGauge';
 import { Sparkline } from './Sparkline';
 import { LAMP, STATUS_TEXT } from './status';
 import { Panel, cx, fieldInput } from './ui';
 
 const COLUMNS: { key: SortKey | null; label: string; cell: string }[] = [
   { key: 'name', label: 'SESSION', cell: '' },
-  { key: 'status', label: 'STATUS', cell: 'w-[19ch]' },
-  { key: null, label: 'MODEL', cell: 'w-[11ch] @max-[600px]:hidden' },
+  { key: 'status', label: 'STATUS', cell: 'w-[18ch]' },
+  { key: null, label: 'MODEL', cell: 'w-[11ch] @max-[900px]:hidden' },
+  { key: 'context', label: 'CONTEXT', cell: 'w-[12ch] @max-[560px]:hidden' },
   { key: 'activity', label: 'LAST', cell: 'w-[9ch] text-right' },
   { key: null, label: 'ACTIVITY', cell: 'w-[72px] @max-[680px]:hidden' },
   { key: 'tokens', label: 'TOKENS', cell: 'w-[10ch] text-right' },
@@ -93,7 +95,8 @@ export const SessionTable = forwardRef<HTMLInputElement, Props>(function Session
                   <td className={cx(CELL, STATUS_TEXT[tone])}>
                     {statusLabel(session.status)} <span className="text-muted">{since(session.statusSince, now)}</span>
                   </td>
-                  <td className={cx(CELL, 'text-muted @max-[600px]:hidden')}>{shortModel(session.model)}</td>
+                  <td className={cx(CELL, 'text-muted @max-[900px]:hidden')}>{shortModel(session.model)}</td>
+                  <td className="px-1.5 @max-[560px]:hidden"><ContextGauge session={session} /></td>
                   <td className={cx(CELL, 'text-right')}>{since(session.lastActivity, now)}</td>
                   <td className="px-1.5 text-phosphor @max-[680px]:hidden">
                     <Sparkline values={trends.get(session.sessionId)?.deltas ?? []} floor={1000} width={64} height={14} capacity={TREND_LENGTH} />

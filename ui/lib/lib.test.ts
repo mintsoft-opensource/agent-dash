@@ -5,7 +5,7 @@ import { clockTime, duration, resumeCommand, shortModel, shortPath, since, token
 import { trackSessions } from './history';
 import { shortcutKey } from './keys';
 import { enabledNotices, watchSessions } from './notify';
-import { arrange, matches, statusLabel, statusTone, summarize } from './sessions';
+import { arrange, contextGauge, contextTitle, matches, statusLabel, statusTone, summarize } from './sessions';
 import { DEFAULT_SETTINGS, sanitize } from './settings';
 import type { Extension, Session } from './types';
 
@@ -14,7 +14,7 @@ const usage = (output = 0) => ({ input: 0, output, cacheRead: 0, cacheWrite5m: 0
 const session = (id: string, patch: Partial<Session> = {}): Session => ({
   pid: 100, sessionId: id, name: id, title: null, cwd: `/home/u/${id}`, branch: null, status: 'idle', statusSince: null,
   startedAt: 0, version: '2.1.0', kind: 'interactive', entrypoint: 'cli', model: 'claude-opus-5-5', usage: usage(), cost: null,
-  costPartial: false, lastActivity: null, prompts: 0, tools: 0, subagents: 0, transcript: true, ...patch,
+  costPartial: false, contextTokens: null, contextWindow: 200_000, lastActivity: null, prompts: 0, tools: 0, subagents: 0, transcript: true, ...patch,
 });
 
 const ext = (name: string, patch: Partial<Extension> = {}): Extension => ({
@@ -68,6 +68,19 @@ describe('sessions', () => {
     ]);
     expect(summary).toEqual({ total: 3, waiting: 0, busy: 1, idle: 2, tokens: 16, cost: 1.5, costPartial: true });
     expect(summarize([]).cost).toBeNull();
+  });
+
+  it('gauges the context window with amber from 70% and red from 90%', () => {
+    expect(contextGauge(session('a'))).toBeNull();
+    expect(contextGauge(session('a', { contextTokens: 50_000 }))).toEqual({ tokens: 50_000, window: 200_000, percent: 25, level: 'ok' });
+    expect(contextGauge(session('a', { contextTokens: 140_000 }))?.level).toBe('warn');
+    expect(contextGauge(session('a', { contextTokens: 139_999 }))?.level).toBe('ok');
+    expect(contextGauge(session('a', { contextTokens: 180_000 }))?.level).toBe('crit');
+    expect(contextGauge(session('a', { contextTokens: 950_000, contextWindow: 1_000_000 }))?.percent).toBe(95);
+    expect(contextGauge(session('a', { contextTokens: 400_000 }))?.percent).toBe(100);
+    expect(contextTitle(contextGauge(session('a', { contextTokens: 158_000 }))!)).toBe('Context window estimate: 158K of 200K tokens (79%)');
+    const byContext = arrange([session('low', { contextTokens: 10 }), session('none'), session('high', { contextTokens: 150_000 })], '', 'context', false);
+    expect(byContext.map((s) => s.name)).toEqual(['high', 'low', 'none']);
   });
 
   it('filters and sorts', () => {

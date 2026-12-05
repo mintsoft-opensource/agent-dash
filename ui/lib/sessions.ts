@@ -1,8 +1,8 @@
-import { totalTokens } from './format';
+import { tokens, totalTokens } from './format';
 import type { Session } from './types';
 
 export type Tone = 'waiting' | 'busy' | 'idle' | 'other';
-export type SortKey = 'name' | 'status' | 'started' | 'activity' | 'tokens' | 'cost';
+export type SortKey = 'name' | 'status' | 'started' | 'activity' | 'context' | 'tokens' | 'cost';
 
 export interface Summary {
   total: number;
@@ -12,6 +12,29 @@ export interface Summary {
   tokens: number;
   cost: number | null;
   costPartial: boolean;
+}
+
+export type Level = 'ok' | 'warn' | 'crit';
+
+export interface ContextGauge {
+  tokens: number;
+  window: number;
+  percent: number;
+  level: Level;
+}
+
+export const CONTEXT_WARN = 70;
+export const CONTEXT_CRIT = 90;
+
+/** How full the context window is, from the usage of the latest reply. `null` until a reply was read. */
+export function contextGauge(session: Pick<Session, 'contextTokens' | 'contextWindow'>): ContextGauge | null {
+  if (session.contextTokens === null || !(session.contextWindow > 0)) return null;
+  const percent = Math.max(0, Math.min(100, (session.contextTokens / session.contextWindow) * 100));
+  return { tokens: session.contextTokens, window: session.contextWindow, percent, level: percent >= CONTEXT_CRIT ? 'crit' : percent >= CONTEXT_WARN ? 'warn' : 'ok' };
+}
+
+export function contextTitle(gauge: ContextGauge): string {
+  return `Context window estimate: ${tokens(gauge.tokens)} of ${tokens(gauge.window)} tokens (${Math.round(gauge.percent)}%)`;
 }
 
 export function statusTone(status: string): Tone {
@@ -65,6 +88,8 @@ function compare(a: Session, b: Session, key: SortKey): number {
       return (a.startedAt ?? 0) - (b.startedAt ?? 0);
     case 'activity':
       return (b.lastActivity ?? 0) - (a.lastActivity ?? 0);
+    case 'context':
+      return (contextGauge(b)?.percent ?? -1) - (contextGauge(a)?.percent ?? -1);
     case 'tokens':
       return totalTokens(b.usage) - totalTokens(a.usage);
     case 'cost':

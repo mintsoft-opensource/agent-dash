@@ -23,6 +23,8 @@ export interface Session {
   usage: Usage;
   cost: number | null;
   costPartial: boolean;
+  contextTokens: number | null;
+  contextWindow: number;
   lastActivity: number | null;
   prompts: number;
   tools: number;
