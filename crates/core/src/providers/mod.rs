@@ -10,6 +10,7 @@ use crate::extensions::Extension;
 use crate::transcript::Stats;
 
 pub mod claude;
+pub mod cline;
 pub mod codex;
 mod common;
 pub mod gemini;
@@ -162,6 +163,7 @@ pub fn others() -> Vec<Box<dyn Provider>> {
         Box::new(codex::Codex::new()),
         Box::new(qwen::Qwen::new()),
         Box::new(gemini::Gemini::new()),
+        Box::new(cline::Cline::new()),
     ]
 }
 
