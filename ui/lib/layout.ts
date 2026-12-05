@@ -1,0 +1,92 @@
+import type { SortKey } from './sessions';
+
+/** What the window looked like last time: remembered between runs, separate from the user's settings. */
+export type Tab = 'sessions' | 'extensions' | 'usage' | 'system';
+export const TABS: Tab[] = ['sessions', 'extensions', 'usage', 'system'];
+export const TAB_LABEL: Record<Tab, string> = { sessions: 'SESSIONS', extensions: 'SKILLS & AGENTS', usage: 'USAGE', system: 'SYSTEM' };
+export const SORT_KEYS: SortKey[] = ['started', 'status', 'activity', 'name', 'context', 'tokens', 'cost'];
+
+/** Tabs of the session detail. The open one is remembered for the app, not per session. */
+export type DetailTab = 'activity' | 'tokens' | 'cost' | 'agents' | 'tools' | 'system';
+export const DETAIL_TABS: DetailTab[] = ['activity', 'tokens', 'cost', 'agents', 'tools', 'system'];
+export const DETAIL_TAB_LABEL: Record<DetailTab, string> = { activity: 'ACTIVITY', tokens: 'TOKENS', cost: 'COST', agents: 'AGENTS', tools: 'TOOLS & FILES', system: 'SYSTEM' };
+
+/** The detail tab `delta` steps away, wrapping around at both ends. */
+export function stepDetailTab(current: DetailTab, delta: number): DetailTab {
+  const count = DETAIL_TABS.length;
+  return DETAIL_TABS[(((DETAIL_TABS.indexOf(current) + delta) % count) + count) % count];
+}
+
+export const LIST_MIN = 248;
+export const LIST_MAX = 560;
+export const LIST_DEFAULT = 320;
+
+export interface Layout {
+  tab: Tab;
+  /** Width of the session list in CSS pixels. */
+  listWidth: number;
+  /** Session shown in the detail area; kept so the same one is selected again after a restart. */
+  selected: string | null;
+  sort: SortKey;
+  reverse: boolean;
+  /** Ids of the panels and sections the user folded away. */
+  collapsed: string[];
+  detailTab: DetailTab;
+}
+
+export const DEFAULT_LAYOUT: Layout = { tab: 'sessions', listWidth: LIST_DEFAULT, selected: null, sort: 'started', reverse: false, collapsed: ['events'], detailTab: 'activity' };
+
+export function clampListWidth(width: number): number {
+  return Number.isFinite(width) ? Math.round(Math.max(LIST_MIN, Math.min(LIST_MAX, width))) : LIST_DEFAULT;
+}
+
+export function sanitizeLayout(input: unknown): Layout {
+  const raw = (input && typeof input === 'object' ? input : {}) as Partial<Record<keyof Layout, unknown>>;
+  return {
+    tab: TABS.includes(raw.tab as Tab) ? (raw.tab as Tab) : DEFAULT_LAYOUT.tab,
+    listWidth: typeof raw.listWidth === 'number' ? clampListWidth(raw.listWidth) : LIST_DEFAULT,
+    selected: typeof raw.selected === 'string' && raw.selected.length <= 128 ? raw.selected : null,
+    sort: SORT_KEYS.includes(raw.sort as SortKey) ? (raw.sort as SortKey) : DEFAULT_LAYOUT.sort,
+    reverse: raw.reverse === true,
+    collapsed: Array.isArray(raw.collapsed) ? [...new Set(raw.collapsed.filter((id): id is string => typeof id === 'string' && id.length <= 64))].slice(0, 64) : DEFAULT_LAYOUT.collapsed,
+    detailTab: DETAIL_TABS.includes(raw.detailTab as DetailTab) ? (raw.detailTab as DetailTab) : DEFAULT_LAYOUT.detailTab,
+  };
+}
+
+export function toggleCollapsed(collapsed: string[], id: string): string[] {
+  return collapsed.includes(id) ? collapsed.filter((item) => item !== id) : [...collapsed, id];
+}
+
+const STORAGE_KEY = 'agent-gui.layout';
+let current: Layout = DEFAULT_LAYOUT;
+let loaded = false;
+const listeners = new Set<() => void>();
+
+export function getLayout(): Layout {
+  if (!loaded && typeof window !== 'undefined') {
+    loaded = true;
+    try {
+      current = sanitizeLayout(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}'));
+    } catch {
+      current = DEFAULT_LAYOUT;
+    }
+  }
+  return current;
+}
+
+export function getServerLayout(): Layout {
+  return DEFAULT_LAYOUT;
+}
+
+export function updateLayout(patch: Partial<Layout>): void {
+  current = sanitizeLayout({ ...getLayout(), ...patch });
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
+  } catch {}
+  listeners.forEach((listener) => listener());
+}
+
+export function subscribeLayout(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}

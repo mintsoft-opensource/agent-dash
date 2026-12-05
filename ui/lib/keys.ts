@@ -1,4 +1,4 @@
-const CODE_KEYS: Record<string, string> = { Slash: '/', Comma: ',' };
+const CODE_KEYS: Record<string, string> = { Slash: '/', Comma: ',', BracketLeft: '[', BracketRight: ']' };
 
 export function shortcutKey(event: Pick<KeyboardEvent, 'key' | 'code'>): string {
   const letter = /^Key([A-Z])$/.exec(event.code);

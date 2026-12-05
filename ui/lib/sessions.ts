@@ -44,6 +44,19 @@ export function errorWarning(session: Pick<Session, 'errorStreak'>): string | nu
   return session.errorStreak >= ERROR_STREAK ? `The last ${session.errorStreak} tool results failed` : null;
 }
 
+/**
+ * The session to show when none is selected: the first one that needs input, else the one that was active last.
+ * `sessions` is in display order.
+ */
+export function pickSession(sessions: Pick<Session, 'sessionId' | 'status' | 'lastActivity' | 'statusSince' | 'startedAt'>[]): string | null {
+  const waiting = sessions.find((session) => session.status === 'waiting');
+  if (waiting) return waiting.sessionId;
+  let best: (typeof sessions)[number] | null = null;
+  const seen = (session: (typeof sessions)[number]) => session.lastActivity ?? session.statusSince ?? session.startedAt ?? 0;
+  for (const session of sessions) if (!best || seen(session) > seen(best)) best = session;
+  return best?.sessionId ?? null;
+}
+
 export function statusTone(status: string): Tone {
   if (status === 'waiting') return 'waiting';
   if (status === 'busy') return 'busy';

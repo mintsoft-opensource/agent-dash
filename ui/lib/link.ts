@@ -1,18 +1,33 @@
 import { MAX_EVENTS, diffSessions, type SessionEvent } from './events';
-import { trackSessions, type Trends } from './history';
-import { enabledNotices, watchSessions, type Notice, type Watches } from './notify';
-import { getSettings } from './settings';
-import type { Extension, LinkStatus, OpenTarget, Snapshot, Subagent, TimelineEvent, TrashItem } from './types';
+import type { ExtensionUse } from './extensions';
+import { enabledNotices, mutedReason, watchSessions, type Notice, type Watches } from './notify';
+import { enabledSessions, getSettings } from './settings';
+import { pushSample, type SystemSample } from './system';
+import { trackTapes, type Tapes } from './tape';
+import type { AppInfo, AppLinkId, Extension, LinkStatus, OpenTarget, PriceRow, RecentSession, SessionDetailData, Snapshot, TrashItem, WindowPrefs } from './types';
+import type { ExportFormat, UsageApi, UsageOverview, UsageProgress, UsageQuery, UsageReport } from './usage';
 
 export interface LinkState {
   status: LinkStatus;
   error: string | null;
   snapshot: Snapshot | null;
-  trends: Trends;
+  /** Status history of the last hour per session, for the turn tape. */
+  tapes: Tapes;
   events: SessionEvent[];
+  /** The last ten minutes of system samples; empty while sampling is off. */
+  system: SystemSample[];
+  /** Unix ms until which notifications are paused; 0 when they are not. */
+  pausedUntil: number;
+  /** A session picked outside the page (the tray menu), with the time it was picked. */
+  focus: { sessionId: string; at: number } | null;
 }
 
-const initialState: LinkState = { status: 'connecting', error: null, snapshot: null, trends: new Map(), events: [] };
+const initialState: LinkState = { status: 'connecting', error: null, snapshot: null, tapes: new Map(), events: [], system: [], pausedUntil: 0, focus: null };
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<T>(command, args);
+}
 
 export class AgentLink {
   private listeners = new Set<() => void>();
@@ -37,71 +52,96 @@ export class AgentLink {
     this.listeners.forEach((listener) => listener());
   }
 
-  private receive(snapshot: Snapshot) {
+  private receive(raw: Snapshot) {
+    const settings = getSettings();
+    const snapshot = { ...raw, sessions: enabledSessions(raw.sessions, settings) };
     const previous = this.state.snapshot;
     const fresh = diffSessions(previous?.sessions ?? null, snapshot.sessions, snapshot.at);
-    const watched = watchSessions(this.watches, snapshot.sessions, snapshot.at);
+    const watched = watchSessions(this.watches, snapshot.sessions, snapshot.at, {
+      minBusyMs: settings.minBusySec * 1000,
+      errorStreak: settings.errorStreak,
+      costThreshold: settings.notifyCost ? settings.costThreshold : 0,
+    });
     this.watches = watched.watches;
-    enabledNotices(watched.notices, getSettings()).forEach((notice) => void sendNotice(notice));
+    this.announce(watched.notices);
     this.update({
       snapshot,
-      trends: trackSessions(this.state.trends, snapshot.sessions),
+      tapes: trackTapes(this.state.tapes, snapshot.sessions, snapshot.at),
       events: fresh.length ? [...fresh.reverse(), ...this.state.events].slice(0, MAX_EVENTS) : this.state.events,
       status: 'online',
       error: null,
     });
   }
 
+  /** Sends the notices whose kind is switched on, unless notifications are paused or it is quiet hours. */
+  announce(notices: Notice[]) {
+    const settings = getSettings();
+    const wanted = enabledNotices(notices, settings);
+    if (wanted.length === 0 || mutedReason(settings, new Date(), this.state.pausedUntil)) return;
+    wanted.forEach((notice) => void sendNotice(notice));
+    if (settings.chime) playChime();
+  }
+
   private async start() {
     try {
       const { listen } = await import('@tauri-apps/api/event');
-      const unlisten = await listen<Snapshot>('snapshot', ({ payload }) => this.receive(payload));
+      const stops = await Promise.all([
+        listen<Snapshot>('snapshot', ({ payload }) => this.receive(payload)),
+        listen<SystemSample | null>('system', ({ payload }) => this.update({ system: payload ? pushSample(this.state.system, payload) : [] })),
+        listen<number>('notifications-paused', ({ payload }) => this.update({ pausedUntil: payload })),
+        listen<string>('select-session', ({ payload }) => this.update({ focus: { sessionId: payload, at: Date.now() } })),
+      ]);
+      const unlisten = () => stops.forEach((stop) => stop());
       if (this.closed) unlisten();
       else this.unlisten = unlisten;
+      void this.info().then((info) => this.update({ pausedUntil: info.pausedUntil }), () => {});
     } catch (error) {
       this.update({ status: 'offline', error: String(error) });
     }
   }
 
-  async setInterval(ms: number): Promise<void> {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('set_interval', { ms });
-  }
+  setInterval = (ms: number) => call<number>('set_interval', { ms });
+  /** Turns the system and process sampling on the refresh loop on or off. */
+  setSystemSampling = (enabled: boolean) => call<void>('set_system_sampling', { enabled });
+  /** Scales the whole page (the font size setting); Rust checks the range. */
+  setZoom = (scale: number) => call<number>('set_zoom', { scale });
+  /** Stats, subagents and the latest timeline events of one running session. */
+  detail = (sessionId: string) => call<SessionDetailData>('session_detail', { sessionId });
+  open = (sessionId: string, target: OpenTarget) => call<void>('open_in', { sessionId, target });
+  extensions = () => call<Extension[]>('list_extensions');
+  removeExtension = (id: string) => call<TrashItem>('remove_extension', { id });
+  trash = () => call<TrashItem[]>('list_trash');
+  restoreExtension = (id: string) => call<void>('restore_extension', { id });
+  /** Ended sessions from the prompt history; the query is matched in Rust. */
+  recent = (query: string) => call<RecentSession[]>('recent_sessions', { query });
+  openRecent = (sessionId: string) => call<void>('open_recent', { sessionId });
+  /** Skill and subagent calls of the last 30 days, from the usage index. */
+  toolUses = () => call<ExtensionUse[]>('usage_tool_uses');
 
-  async timeline(sessionId: string): Promise<TimelineEvent[]> {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<TimelineEvent[]>('timeline', { sessionId });
-  }
+  /** Version, folders and the preferences that Rust keeps. */
+  info = () => call<AppInfo>('app_info');
+  setPrefs = (prefs: Partial<Pick<WindowPrefs, 'startMinimized' | 'closeToTray' | 'alwaysOnTop'>>) => call<WindowPrefs>('set_prefs', prefs);
+  setAutostart = (enabled: boolean) => call<boolean>('set_autostart', { enabled });
+  /** Rust opens the folder picker and checks the folder; null when it was cancelled. */
+  chooseConfigDir = () => call<string | null>('choose_config_dir');
+  resetConfigDir = () => call<string | null>('reset_config_dir');
+  openTrash = () => call<void>('open_trash');
+  prices = () => call<PriceRow[]>('prices');
+  /** Opens one of the app's own web pages in the browser; the address is fixed in Rust. */
+  openLink = (link: AppLinkId) => call<void>('open_app_link', { link });
+  /** Pauses notifications for some minutes; 0 resumes them. */
+  pauseNotifications = (minutes: number) => call<number>('pause_notifications', { minutes });
+  /** Throws the usage index away and reads every transcript again in the background. */
+  rebuildUsage = () => call<void>('usage_rebuild');
 
-  async subagents(sessionId: string): Promise<Subagent[]> {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<Subagent[]>('subagents', { sessionId });
-  }
-
-  async open(sessionId: string, target: OpenTarget): Promise<void> {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('open_in', { sessionId, target });
-  }
-
-  async extensions(): Promise<Extension[]> {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<Extension[]>('list_extensions');
-  }
-
-  async removeExtension(id: string): Promise<TrashItem> {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<TrashItem>('remove_extension', { id });
-  }
-
-  async trash(): Promise<TrashItem[]> {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<TrashItem[]>('list_trash');
-  }
-
-  async restoreExtension(id: string): Promise<void> {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('restore_extension', { id });
-  }
+  readonly usage: UsageApi = {
+    progress: () => call<UsageProgress>('usage_progress'),
+    overview: () => call<UsageOverview>('usage_overview'),
+    report: (query: UsageQuery) => call<UsageReport>('usage_report', { query }),
+    exportText: (query: UsageQuery, format: ExportFormat) => call<string>('usage_export', { query, format }),
+    exportSave: (query: UsageQuery, format: ExportFormat) => call<boolean>('usage_export_save', { query, format }),
+    refresh: () => call<void>('usage_refresh'),
+  };
 
   close() {
     this.closed = true;
@@ -115,6 +155,28 @@ async function sendNotice(notice: Notice): Promise<void> {
     let granted = await api.isPermissionGranted();
     if (!granted) granted = (await api.requestPermission()) === 'granted';
     if (granted) api.sendNotification({ title: notice.title, body: notice.body });
+  } catch {}
+}
+
+/** Two short notes from the page itself. The system's own notification sound is the operating system's setting. */
+export function playChime(): void {
+  try {
+    const audio = new AudioContext();
+    const gain = audio.createGain();
+    gain.connect(audio.destination);
+    gain.gain.setValueAtTime(0.0001, audio.currentTime);
+    [880, 1320].forEach((frequency, index) => {
+      const start = audio.currentTime + index * 0.13;
+      const tone = audio.createOscillator();
+      tone.type = 'sine';
+      tone.frequency.value = frequency;
+      tone.connect(gain);
+      gain.gain.exponentialRampToValueAtTime(0.12, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.12);
+      tone.start(start);
+      tone.stop(start + 0.13);
+    });
+    setTimeout(() => void audio.close().catch(() => {}), 600);
   } catch {}
 }
 

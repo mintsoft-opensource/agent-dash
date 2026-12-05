@@ -1,20 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { modeLabel, recap, subagentName, subagentTotals } from './detail';
+import { cacheHitRatio, countNames, cumulative, modeLabel, percentOf, recap, shareOfToday, subagentName, subagentTotals, tokenKinds, tokenRows, turnView } from './detail';
 import { diffSessions } from './events';
 import { counts, filterExtensions, scopeLabel, uninstallHint } from './extensions';
 import { clockTime, duration, resumeCommand, shortModel, shortPath, since, tokens, totalTokens, usd } from './format';
-import { trackSessions } from './history';
 import { shortcutKey } from './keys';
+import { DEFAULT_LAYOUT, LIST_DEFAULT, LIST_MAX, LIST_MIN, clampListWidth, sanitizeLayout, stepDetailTab, toggleCollapsed } from './layout';
 import { enabledNotices, watchSessions } from './notify';
-import { arrange, contextGauge, contextTitle, errorWarning, matches, statusLabel, statusTone, summarize } from './sessions';
+import { filterCommands, step } from './palette';
+import { arrange, contextGauge, contextTitle, errorWarning, matches, pickSession, statusLabel, statusTone, summarize } from './sessions';
 import { DEFAULT_SETTINGS, sanitize } from './settings';
+import { TAPE_WINDOW_MS, tapeSegments, tapeSummary, trackTapes, type Tapes } from './tape';
 import { groupTurns, matchesChips, splitMiddle, turnSummary, type Chip } from './timeline';
 import type { Extension, Session, Subagent, TimelineEvent } from './types';
 
 const usage = (output = 0) => ({ input: 0, output, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 });
 
 const session = (id: string, patch: Partial<Session> = {}): Session => ({
-  pid: 100, sessionId: id, name: id, title: null, cwd: `/home/u/${id}`, branch: null, status: 'idle', statusSince: null,
+  agent: 'claude', pid: 100, sessionId: id, name: id, title: null, cwd: `/home/u/${id}`, branch: null, status: 'idle', statusSince: null,
   startedAt: 0, version: '2.1.0', kind: 'interactive', entrypoint: 'cli', model: 'claude-opus-5-5', usage: usage(), cost: null,
   costPartial: false, contextTokens: null, contextWindow: 200_000, lastActivity: null, prompts: 0, tools: 0, toolErrors: 0, errorStreak: 0, subagents: 0, subagentUsage: usage(), subagentCost: null, subagentCostPartial: false,
   permissionMode: null, effort: null, awaySummary: null, lastPrompt: null, transcript: true, ...patch,
@@ -192,6 +194,55 @@ describe('timeline', () => {
   });
 });
 
+describe('session stats', () => {
+  const stats = { usage: { input: 100, output: 300, cacheRead: 9_000, cacheWrite5m: 400, cacheWrite1h: 200 }, cost: { input: 1, output: 3, cacheRead: 2, cacheWrite: 4 } };
+
+  it('splits tokens and estimated cost by kind', () => {
+    const rows = tokenRows(stats);
+    expect(rows.map((row) => [row.key, row.tokens, row.cost])).toEqual([['input', 100, 1], ['output', 300, 3], ['cacheRead', 9_000, 2], ['cacheWrite', 600, 4]]);
+    expect(rows.map((row) => Math.round(row.share))).toEqual([1, 3, 90, 6]);
+    expect(rows.map((row) => row.costShare)).toEqual([10, 30, 20, 40]);
+    expect(tokenRows({ usage: usage(), cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }).every((row) => row.share === 0 && row.costShare === 0)).toBe(true);
+  });
+
+  it('measures the cache hit ratio over prompt tokens', () => {
+    expect(cacheHitRatio(stats.usage)).toBeCloseTo(9_000 / 9_700);
+    expect(cacheHitRatio(usage(500))).toBeNull();
+    expect(cumulative([1, 0, 2.5])).toEqual([1, 1, 3.5]);
+    expect([percentOf(1, 4), percentOf(9, 4), percentOf(1, 0)]).toEqual([25, 100, 0]);
+  });
+
+  it('splits the tokens into the five reported kinds', () => {
+    const kinds = tokenKinds(stats.usage);
+    expect(kinds.map((kind) => [kind.key, kind.tokens])).toEqual([['input', 100], ['output', 300], ['cacheRead', 9_000], ['cacheWrite5m', 400], ['cacheWrite1h', 200]]);
+    expect(kinds.map((kind) => Math.round(kind.share))).toEqual([1, 3, 90, 4, 2]);
+    expect(tokenKinds(usage()).every((kind) => kind.share === 0)).toBe(true);
+  });
+
+  it('reads what the latest turn is doing', () => {
+    const turn = { number: 3, startedAt: 1_000, durationMs: null, running: ['Bash', 'Agent', 'Agent'] };
+    expect(turnView('busy', turn, 61_000)).toEqual({ state: 'running', elapsedMs: 60_000, running: ['Bash', 'Agent', 'Agent'] });
+    expect(turnView('waiting', { ...turn, startedAt: null }, 61_000)).toEqual({ state: 'running', elapsedMs: null, running: turn.running });
+    expect(turnView('busy', { ...turn, durationMs: 42_000 }, 61_000)).toEqual({ state: 'finished', elapsedMs: 42_000, running: [] });
+    expect(turnView('idle', turn, 61_000)).toEqual({ state: 'stopped', elapsedMs: null, running: [] });
+    expect(turnView('busy', { number: 0, startedAt: null, durationMs: null, running: [] }, 61_000).state).toBe('none');
+    expect(countNames(turn.running)).toBe('Bash, Agent ×2');
+    expect(countNames([])).toBe('');
+  });
+
+  it("gives the session's share of today's estimate", () => {
+    expect(shareOfToday(5, 20)).toBe(25);
+    expect(shareOfToday(30, 20)).toBe(100);
+    expect([shareOfToday(5, 0), shareOfToday(5, null), shareOfToday(5, undefined)]).toEqual([null, null, null]);
+  });
+
+  it('picks the session to show when none is selected', () => {
+    expect(pickSession([])).toBeNull();
+    expect(pickSession([session('a', { lastActivity: 50 }), session('b', { lastActivity: 90 }), session('c', { lastActivity: null, statusSince: 70 })])).toBe('b');
+    expect(pickSession([session('a', { lastActivity: 900 }), session('b', { status: 'waiting' }), session('c', { status: 'waiting', lastActivity: 999 })])).toBe('b');
+  });
+});
+
 describe('events', () => {
   it('reports starts, finished turns and exits', () => {
     const before = [session('a', { status: 'busy' }), session('b'), session('c'), session('e', { status: 'busy' })];
@@ -208,7 +259,7 @@ describe('notifications', () => {
   it('stays quiet on the first snapshot', () => {
     const first = watchSessions(null, [session('a', { status: 'waiting' }), session('b', { status: 'busy', statusSince: at - 90_000 })], at);
     expect(first.notices).toEqual([]);
-    expect(first.watches.get('b')).toEqual({ tone: 'busy', busySince: at - 90_000 });
+    expect(first.watches.get('b')).toEqual({ tone: 'busy', busySince: at - 90_000, errorStreak: 0, cost: 0 });
   });
 
   it('notifies once when a session starts waiting', () => {
@@ -227,7 +278,7 @@ describe('notifications', () => {
     const resumed = watchSessions(paused.watches, [session('long', { status: 'busy' }), session('short')], at + 20_000);
     const done = watchSessions(resumed.watches, [session('long', { status: 'idle' }), session('short')], at + 66_000);
     expect(done.notices).toEqual([{ kind: 'finished', sessionId: 'long', title: 'long finished', body: '~/long · worked 1m 5s' }]);
-    expect(done.watches.get('long')).toEqual({ tone: 'idle', busySince: null });
+    expect(done.watches.get('long')).toEqual({ tone: 'idle', busySince: null, errorStreak: 0, cost: 0 });
   });
 
   it('treats a session that appears later like any other transition', () => {
@@ -246,15 +297,76 @@ describe('notifications', () => {
   });
 });
 
-describe('history', () => {
-  it('tracks token deltas per session', () => {
-    let trends = trackSessions(new Map(), [session('a', { usage: usage(100) })]);
-    expect(trends.get('a')?.deltas).toEqual([]);
-    trends = trackSessions(trends, [session('a', { usage: usage(160) })]);
-    trends = trackSessions(trends, [session('a', { usage: usage(160) }), session('b')]);
-    expect(trends.get('a')?.deltas).toEqual([60, 0]);
-    expect(trends.has('b')).toBe(true);
-    expect(trackSessions(trends, []).size).toBe(0);
+describe('turn tape', () => {
+  const at = 10 * TAPE_WINDOW_MS;
+  const minute = 60_000;
+
+  it('starts a span when the status changes and uses the time the status began', () => {
+    let tapes: Tapes = trackTapes(new Map(), [session('a', { status: 'busy', statusSince: at - 20 * minute })], at);
+    expect(tapes.get('a')).toEqual([{ from: at - 20 * minute, tone: 'busy' }]);
+    tapes = trackTapes(tapes, [session('a', { status: 'busy', statusSince: at - 20 * minute })], at + minute);
+    expect(tapes.get('a')).toHaveLength(1);
+    tapes = trackTapes(tapes, [session('a', { status: 'idle', statusSince: at + 90_000 }), session('b', { status: 'waiting', statusSince: null })], at + 2 * minute);
+    expect(tapes.get('a')).toEqual([{ from: at - 20 * minute, tone: 'busy' }, { from: at + 90_000, tone: 'idle' }]);
+    expect(tapes.get('b')).toEqual([{ from: at + 2 * minute, tone: 'waiting' }]);
+    const stale = trackTapes(tapes, [session('a', { status: 'busy', statusSince: at - 5 * minute })], at + 3 * minute);
+    expect(stale.get('a')?.[2]).toEqual({ from: at + 3 * minute, tone: 'busy' });
+    expect(stale.has('b')).toBe(false);
+  });
+
+  it('drops spans that ended before the window', () => {
+    let tapes: Tapes = new Map([['a', [{ from: at - 3 * TAPE_WINDOW_MS, tone: 'busy' as const }, { from: at - 2 * TAPE_WINDOW_MS, tone: 'idle' as const }, { from: at - 10 * minute, tone: 'busy' as const }]]]);
+    tapes = trackTapes(tapes, [session('a', { status: 'busy' })], at);
+    expect(tapes.get('a')).toEqual([{ from: at - 2 * TAPE_WINDOW_MS, tone: 'idle' }, { from: at - 10 * minute, tone: 'busy' }]);
+  });
+
+  it('lays the spans out across the last hour', () => {
+    const spans = [{ from: at - 2 * TAPE_WINDOW_MS, tone: 'idle' as const }, { from: at - 30 * minute, tone: 'busy' as const }, { from: at - 6 * minute, tone: 'waiting' as const }];
+    expect(tapeSegments(spans, at).map((segment) => [+segment.start.toFixed(6), +segment.end.toFixed(6), segment.tone])).toEqual([[0, 0.5, 'idle'], [0.5, 0.9, 'busy'], [0.9, 1, 'waiting']]);
+    expect(tapeSegments([{ from: at - 15 * minute, tone: 'busy' }], at)).toEqual([{ start: 0.75, end: 1, tone: 'busy' }]);
+    expect(tapeSummary(spans, at)).toBe('Last 60 min: idle 30m 0s · working 24m 0s · needs input 6m 0s');
+    expect(tapeSummary([], at)).toBe('Last 60 min: no status seen yet');
+  });
+});
+
+describe('layout', () => {
+  it('keeps valid values and replaces the rest', () => {
+    expect(sanitizeLayout(null)).toEqual(DEFAULT_LAYOUT);
+    expect(sanitizeLayout({ tab: 'usage', listWidth: 400.4, selected: 's-1', sort: 'cost', reverse: true, collapsed: ['recent', 'recent', 7], detailTab: 'cost' })).toEqual({ tab: 'usage', listWidth: 400, selected: 's-1', sort: 'cost', reverse: true, collapsed: ['recent'], detailTab: 'cost' });
+    expect(sanitizeLayout({ tab: 'nope', listWidth: 'wide', selected: 4, sort: 'x', reverse: 'yes', collapsed: 'all', detailTab: 'files' })).toEqual(DEFAULT_LAYOUT);
+  });
+
+  it('steps through the detail tabs and wraps around', () => {
+    expect(DEFAULT_LAYOUT.detailTab).toBe('activity');
+    expect([stepDetailTab('activity', 1), stepDetailTab('system', 1), stepDetailTab('activity', -1), stepDetailTab('cost', -2)]).toEqual(['tokens', 'activity', 'system', 'activity']);
+  });
+
+  it('clamps the list width and toggles folded panels', () => {
+    expect([clampListWidth(10), clampListWidth(9999), clampListWidth(Number.NaN), clampListWidth(300.6)]).toEqual([LIST_MIN, LIST_MAX, LIST_DEFAULT, 301]);
+    expect(toggleCollapsed(['events'], 'recent')).toEqual(['events', 'recent']);
+    expect(toggleCollapsed(['events', 'recent'], 'events')).toEqual(['recent']);
+  });
+});
+
+describe('command palette', () => {
+  const commands = [
+    { group: 'Session', label: 'agent-gui — Usage tab work', keywords: 'D:\\workspace main' },
+    { group: 'Go to', label: 'Usage' },
+    { group: 'Action', label: 'Open settings', keywords: 'preferences theme' },
+    { group: 'Action', label: 'Copy resume command of agent-gui' },
+  ];
+
+  it('matches every word and ranks label matches first', () => {
+    expect(filterCommands(commands, '')).toBe(commands);
+    expect(filterCommands(commands, 'usage').map((command) => command.label)).toEqual(['Usage', 'agent-gui — Usage tab work']);
+    expect(filterCommands(commands, 'THEME').map((command) => command.label)).toEqual(['Open settings']);
+    expect(filterCommands(commands, 'agent copy').map((command) => command.label)).toEqual(['Copy resume command of agent-gui']);
+    expect(filterCommands(commands, 'action').length).toBe(2);
+    expect(filterCommands(commands, 'nothing here')).toEqual([]);
+  });
+
+  it('wraps the highlighted row', () => {
+    expect([step(0, -1, 3), step(2, 1, 3), step(1, 1, 3), step(0, 1, 0)]).toEqual([2, 0, 2, 0]);
   });
 });
 
@@ -287,5 +399,6 @@ describe('settings and keys', () => {
     expect(shortcutKey({ key: 'ㅊ', code: 'KeyC' })).toBe('c');
     expect(shortcutKey({ key: '/', code: 'Slash' })).toBe('/');
     expect(shortcutKey({ key: '1', code: 'Digit1' })).toBe('1');
+    expect([shortcutKey({ key: '[', code: 'BracketLeft' }), shortcutKey({ key: '}', code: 'BracketRight' })]).toEqual(['[', ']']);
   });
 });
