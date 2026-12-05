@@ -1,21 +1,32 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { budgetLines, budgetNotices, budgetText, worstLevel, type BudgetSeen } from '@/lib/budget';
+import type { ExtensionUse } from '@/lib/extensions';
 import { resumeCommand, shortPath } from '@/lib/format';
 import { shortcutKey } from '@/lib/keys';
+import { DETAIL_TABS, DETAIL_TAB_LABEL, LIST_DEFAULT, LIST_MAX, LIST_MIN, TABS, TAB_LABEL, clampListWidth, getLayout, getServerLayout, stepDetailTab, subscribeLayout, toggleCollapsed, updateLayout, type DetailTab, type Tab } from '@/lib/layout';
 import { AgentLink, copyText, isTauri, type LinkState } from '@/lib/link';
-import { arrange, summarize, type SortKey } from '@/lib/sessions';
+import type { Command } from '@/lib/palette';
+import { arrange, pickSession, statusLabel, summarize, type SortKey } from '@/lib/sessions';
 import { getServerSettings, getSettings, subscribeSettings, updateSettings } from '@/lib/settings';
 import type { OpenTarget } from '@/lib/types';
+import { localDay, type UsageOverview } from '@/lib/usage';
+import { CommandPalette } from './CommandPalette';
+import { ErrorBoundary } from './ErrorBoundary';
 import { EventLog } from './EventLog';
 import { ExtensionsView } from './ExtensionsView';
+import { HelpOverlay } from './HelpOverlay';
+import { Icon, Logo } from './icons';
+import { RecentList } from './RecentList';
 import { SessionDetail } from './SessionDetail';
-import { SessionTable } from './SessionTable';
-import { SettingsDialog } from './SettingsDialog';
+import { SessionList } from './SessionList';
+import { SettingsDialog, type SettingsSection } from './SettingsDialog';
 import { StatusStrip } from './StatusStrip';
-import { button, cx } from './ui';
-
-type Tab = 'sessions' | 'extensions';
+import { SystemView } from './SystemView';
+import { Toasts, useToasts } from './Toasts';
+import { UsageView } from './UsageView';
+import { Kbd, Panel, button, cx } from './ui';
 
 const STATUS_LABEL = { connecting: 'STARTING', online: 'LIVE', offline: 'OFFLINE' } as const;
 const LAMP = {
@@ -24,13 +35,25 @@ const LAMP = {
   offline: 'bg-red shadow-[0_0_12px_var(--color-red)] animate-blink-fast',
 } as const;
 const DARK_QUERY = '(prefers-color-scheme: dark)';
+/** Below this the session list folds to a strip of status lamps. At 900px it still shows at its own width. */
+const NARROW_QUERY = '(max-width: 880px)';
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+const COMPACT_LIST = 66;
 const EMPTY = 'relative z-2 grid flex-1 place-content-center justify-items-center gap-3 text-center text-sm';
 const ICON_BUTTON = cx(button('quiet'), 'px-2 py-[3px] text-sm leading-tight tracking-normal');
+const MAIN = 'relative z-2 flex min-h-0 flex-1 flex-col gap-3 px-[18px] py-3 max-[900px]:px-3';
+const SHORT_TAB: Record<Tab, string> = { sessions: 'SESSIONS', extensions: 'SKILLS', usage: 'USAGE', system: 'SYSTEM' };
 
-function subscribeScheme(listener: () => void) {
-  const query = window.matchMedia(DARK_QUERY);
-  query.addEventListener('change', listener);
-  return () => query.removeEventListener('change', listener);
+function useMedia(query: string, fallback: boolean): boolean {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const media = window.matchMedia(query);
+      media.addEventListener('change', listener);
+      return () => media.removeEventListener('change', listener);
+    },
+    [query],
+  );
+  return useSyncExternalStore(subscribe, () => window.matchMedia(query).matches, () => fallback);
 }
 
 function useLink(link: AgentLink | null): LinkState | null {
@@ -46,27 +69,65 @@ function Clock() {
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, []);
-  return <span className="font-display text-lg tracking-[0.08em] text-ice tabular-nums">{now}</span>;
+  return <span className="font-display text-lg tracking-[0.08em] text-ice tabular-nums max-[1000px]:hidden">{now}</span>;
+}
+
+/** The drag handle between the session list and the detail area. Arrow keys resize it too; a double click resets it. */
+function Splitter({ width, onChange, onCommit }: { width: number; onChange: (width: number) => void; onCommit: (width: number) => void }) {
+  const drag = useRef<{ x: number; width: number } | null>(null);
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize the session list"
+      aria-valuenow={width}
+      aria-valuemin={LIST_MIN}
+      aria-valuemax={LIST_MAX}
+      tabIndex={0}
+      title="Drag to resize · double-click to reset"
+      className="group relative w-3 shrink-0 cursor-col-resize touch-none outline-none"
+      onPointerDown={(event) => {
+        drag.current = { x: event.clientX, width };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        if (drag.current) onChange(clampListWidth(drag.current.width + event.clientX - drag.current.x));
+      }}
+      onPointerUp={() => {
+        if (!drag.current) return;
+        drag.current = null;
+        onCommit(width);
+      }}
+      onDoubleClick={() => onCommit(LIST_DEFAULT)}
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        onCommit(clampListWidth(width + (event.key === 'ArrowRight' ? 16 : -16)));
+      }}
+    >
+      <i className="absolute inset-y-3 left-1/2 w-px -translate-x-1/2 bg-line transition-colors group-hover:w-[2px] group-hover:bg-phosphor group-focus-visible:w-[2px] group-focus-visible:bg-phosphor" />
+    </div>
+  );
 }
 
 export function Dashboard() {
   const [link, setLink] = useState<AgentLink | null>(null);
   const [desktop, setDesktop] = useState<boolean | null>(null);
-  const [macChrome, setMacChrome] = useState(false);
-  const [tab, setTab] = useState<Tab>('sessions');
-  const [showSettings, setShowSettings] = useState(false);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [mac, setMac] = useState(false);
+  const [dialog, setDialog] = useState<'settings' | 'palette' | 'help' | null>(null);
+  const [settingsStart, setSettingsStart] = useState<SettingsSection>('general');
   const [filter, setFilter] = useState('');
-  const [sort, setSort] = useState<SortKey>('started');
-  const [reverse, setReverse] = useState(false);
-  const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const [overview, setOverview] = useState<UsageOverview | null>(null);
+  const [uses, setUses] = useState<ExtensionUse[] | null>(null);
+  const { toasts, push, dismiss } = useToasts();
   const filterRef = useRef<HTMLInputElement>(null);
   const extensionFilterRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const inApp = isTauri();
     setDesktop(inApp);
-    setMacChrome(inApp && /Mac/i.test(navigator.userAgent));
+    setMac(/Mac/i.test(navigator.userAgent));
     if (!inApp) return;
     const local = new AgentLink();
     setLink(local);
@@ -74,19 +135,39 @@ export function Dashboard() {
   }, []);
 
   const settings = useSyncExternalStore(subscribeSettings, getSettings, getServerSettings);
-  const systemDark = useSyncExternalStore(subscribeScheme, () => window.matchMedia(DARK_QUERY).matches, () => true);
+  const layout = useSyncExternalStore(subscribeLayout, getLayout, getServerLayout);
+  const systemDark = useMedia(DARK_QUERY, true);
+  const narrow = useMedia(NARROW_QUERY, false);
+  const systemReducedMotion = useMedia(REDUCED_MOTION_QUERY, false);
+  const budgetSeen = useRef<BudgetSeen>({});
   const colorMode = settings.appearance === 'system' ? (systemDark ? 'dark' : 'light') : settings.appearance;
+  const { tab, selected, sort, reverse, collapsed, detailTab } = layout;
+  const setTab = useCallback((next: Tab) => updateLayout({ tab: next }), []);
+  const setDetailTab = useCallback((next: DetailTab) => updateLayout({ detailTab: next }), []);
+  const select = useCallback((id: string | null) => updateLayout({ selected: id }), []);
+  const toggle = useCallback((id: string) => updateLayout({ collapsed: toggleCollapsed(getLayout().collapsed, id) }), []);
 
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = settings.theme;
     root.dataset.mode = colorMode;
+    root.dataset.density = settings.density;
+    root.dataset.accent = settings.accent;
+    root.dataset.motion = settings.reduceMotion || systemReducedMotion ? 'reduce' : 'full';
     root.classList.toggle('no-scan', !settings.scanlines);
-  }, [settings.theme, settings.scanlines, colorMode]);
+  }, [settings.theme, settings.scanlines, settings.density, settings.accent, settings.reduceMotion, systemReducedMotion, colorMode]);
+
+  useEffect(() => {
+    void link?.setZoom(settings.fontScale).catch(() => {});
+  }, [link, settings.fontScale]);
 
   useEffect(() => {
     void link?.setInterval(settings.intervalMs).catch(() => {});
   }, [link, settings.intervalMs]);
+
+  useEffect(() => {
+    void link?.setSystemSampling(settings.systemSampling).catch(() => {});
+  }, [link, settings.systemSampling]);
 
   const state = useLink(link);
   const snapshot = state?.snapshot ?? null;
@@ -96,21 +177,61 @@ export function Dashboard() {
   const summary = useMemo(() => summarize(all), [all]);
   const current = all.find((session) => session.sessionId === selected) ?? null;
   const projectKey = useMemo(() => [...new Set(all.map((session) => session.cwd))].sort().join('|'), [all]);
+  const runningKey = useMemo(() => all.map((session) => session.sessionId).sort().join('|'), [all]);
+
+  // Nothing selected, or the selected session ended: show the first one that needs input, else the latest active one.
+  useEffect(() => {
+    if (!snapshot || all.some((session) => session.sessionId === selected)) return;
+    const next = pickSession(rows.length ? rows : all);
+    if (next !== selected) select(next);
+  }, [snapshot, all, rows, selected, select]);
+
+  // Today's totals for the strip come from the usage index, which keeps reading in the background.
+  useEffect(() => {
+    if (!link) return;
+    let alive = true;
+    const load = () => link.usage.overview().then((next) => alive && setOverview(next), () => {});
+    void load();
+    const timer = setInterval(load, 15_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [link]);
 
   useEffect(() => {
-    if (selected !== null && snapshot && !all.some((session) => session.sessionId === selected)) setSelected(null);
-  }, [selected, all, snapshot]);
+    if (!link || tab !== 'extensions') return;
+    let alive = true;
+    const load = () => link.toolUses().then((next) => alive && setUses(next), () => {});
+    void load();
+    const timer = setInterval(load, 30_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [link, tab]);
 
+  // A session picked in the tray menu.
+  const focus = state?.focus ?? null;
   useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 4500);
-    return () => clearTimeout(timer);
-  }, [toast]);
+    if (focus) updateLayout({ tab: 'sessions', selected: focus.sessionId });
+  }, [focus]);
 
-  const copy = useCallback(async (text: string, label: string) => {
-    const ok = await copyText(text);
-    setToast(ok ? { ok: true, message: `${label} copied: ${text}` } : { ok: false, message: `Could not copy. ${label}: ${text}` });
-  }, []);
+  const budget = useMemo(() => budgetLines(overview, settings, localDay(new Date(now || Date.now()))), [overview, settings, now]);
+  const budgetTone = worstLevel(budget);
+  useEffect(() => {
+    const next = budgetNotices(budgetSeen.current, budget);
+    budgetSeen.current = next.seen;
+    link?.announce(next.notices);
+  }, [link, budget]);
+
+  const copy = useCallback(
+    async (text: string, label: string) => {
+      const ok = await copyText(text);
+      push(ok ? { ok: true, message: `${label} copied: ${text.length > 160 ? `${text.slice(0, 160)}…` : text}` } : { ok: false, message: `Could not copy. ${label}: ${text}` });
+    },
+    [push],
+  );
 
   const openIn = useCallback(
     async (sessionId: string, target: OpenTarget) => {
@@ -118,83 +239,133 @@ export function Dashboard() {
       try {
         await link.open(sessionId, target);
       } catch (reason) {
-        setToast({ ok: false, message: String(reason) });
+        push({ ok: false, message: String(reason) });
       }
     },
-    [link],
+    [link, push],
   );
 
-  const changeSort = useCallback(
-    (key: SortKey) => {
-      if (key === sort) setReverse((value) => !value);
-      else {
-        setSort(key);
-        setReverse(false);
-      }
-    },
-    [sort],
-  );
+  const pausedUntil = state?.pausedUntil ?? 0;
+  const paused = pausedUntil > (now || Date.now());
+  const commands = useMemo<Command[]>(() => {
+    const list: Command[] = all.map((session) => ({
+      id: `session-${session.sessionId}`,
+      group: 'Session',
+      label: `${session.name}${session.title ? ` — ${session.title}` : ''}`,
+      hint: statusLabel(session.status),
+      keywords: `${session.cwd} ${session.branch ?? ''} ${session.model ?? ''} ${session.agent}`,
+      run: () => updateLayout({ tab: 'sessions', selected: session.sessionId }),
+    }));
+    TABS.forEach((item, index) => list.push({ id: `tab-${item}`, group: 'Go to', label: TAB_LABEL[item].toLowerCase().replace(/^./, (letter) => letter.toUpperCase()), hint: String(index + 1), run: () => setTab(item) }));
+    if (current) {
+      DETAIL_TABS.forEach((item, index) =>
+        list.push({ id: `detail-${item}`, group: 'Go to', label: `Session detail: ${DETAIL_TAB_LABEL[item].toLowerCase()}`, hint: `Ctrl ${index + 1}`, keywords: 'tab', run: () => updateLayout({ tab: 'sessions', detailTab: item }) }),
+      );
+      list.push(
+        { id: 'copy-resume', group: 'Action', label: `Copy resume command of ${current.name}`, hint: 'c', keywords: 'claude --resume', run: () => void copy(resumeCommand(current.sessionId), 'Resume command') },
+        { id: 'open-terminal', group: 'Action', label: `Open a terminal in ${current.name}`, hint: 't', keywords: 'shell folder', run: () => void openIn(current.sessionId, 'terminal') },
+        { id: 'open-folder', group: 'Action', label: `Show the folder of ${current.name}`, hint: 'o', keywords: 'explorer finder files', run: () => void openIn(current.sessionId, 'folder') },
+      );
+    }
+    list.push(
+      { id: 'settings', group: 'Action', label: 'Open settings', hint: ',', keywords: 'preferences theme notifications', run: () => setDialog('settings') },
+      { id: 'mode', group: 'Action', label: `Switch to ${colorMode === 'dark' ? 'light' : 'dark'} mode`, keywords: 'appearance theme', run: () => updateSettings({ appearance: colorMode === 'dark' ? 'light' : 'dark' }) },
+      { id: 'usage-refresh', group: 'Action', label: 'Read new usage into the index now', keywords: 'refresh usage cost tokens', run: () => void link?.usage.refresh().then(() => push({ ok: true, message: 'Usage index is reading new transcript data.' }), (reason) => push({ ok: false, message: String(reason) })) },
+      { id: 'pause', group: 'Action', label: paused ? 'Resume notifications' : 'Pause notifications for 1 hour', keywords: 'mute quiet silence', run: () => void link?.pauseNotifications(paused ? 0 : 60).then((until) => push({ ok: true, message: until ? 'Notifications are paused for an hour.' : 'Notifications are on again.' }), (reason) => push({ ok: false, message: String(reason) })) },
+      { id: 'events', group: 'Action', label: `${collapsed.includes('events') ? 'Show' : 'Fold'} the events log`, keywords: 'log history', run: () => toggle('events') },
+      { id: 'help', group: 'Action', label: 'Show keyboard shortcuts', hint: '?', keywords: 'help keys', run: () => setDialog('help') },
+    );
+    return list;
+  }, [all, current, colorMode, collapsed, paused, link, copy, openIn, push, setTab, toggle]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (showSettings || document.querySelector('[role="dialog"]')) return;
-      const typing = event.target instanceof HTMLInputElement;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && shortcutKey(event) === 'k') {
+        event.preventDefault();
+        setDialog((open) => (open === 'palette' ? null : open === null ? 'palette' : open));
+        return;
+      }
+      if (dialog || document.querySelector('[role="dialog"]')) return;
+      const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement;
       if (event.key === 'Escape') {
-        if (typing) (event.target as HTMLInputElement).blur();
-        else setSelected(null);
+        if (typing) (event.target as HTMLElement).blur();
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && tab === 'sessions' && current) {
+        const at = ['1', '2', '3', '4', '5', '6'].indexOf(shortcutKey(event));
+        if (at >= 0) {
+          event.preventDefault();
+          setDetailTab(DETAIL_TABS[at]);
+        }
         return;
       }
       if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === '?') {
+        setDialog('help');
+        return;
+      }
       const key = shortcutKey(event);
-      if (key === '1') setTab('sessions');
-      else if (key === '2') setTab('extensions');
-      else if (key === ',') setShowSettings(true);
+      const index = ['1', '2', '3', '4'].indexOf(key);
+      if (index >= 0) setTab(TABS[index]);
+      else if (key === ',') setDialog('settings');
       else if (key === '/') {
         event.preventDefault();
-        (tab === 'sessions' ? filterRef : extensionFilterRef).current?.focus();
+        (tab === 'extensions' ? extensionFilterRef : filterRef).current?.focus();
       } else if (tab === 'sessions' && (key === 'ArrowDown' || key === 'ArrowUp')) {
         event.preventDefault();
         if (rows.length === 0) return;
-        const index = rows.findIndex((session) => session.sessionId === selected);
+        const at = rows.findIndex((session) => session.sessionId === selected);
         const delta = key === 'ArrowDown' ? 1 : -1;
-        const next = index < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, index + delta));
-        setSelected(rows[next].sessionId);
-      } else if (tab === 'sessions' && current && key === 'c') {
-        void copy(resumeCommand(current.sessionId), 'Resume command');
-      } else if (tab === 'sessions' && current && key === 't') {
-        void openIn(current.sessionId, 'terminal');
-      } else if (tab === 'sessions' && current && key === 'o') {
-        void openIn(current.sessionId, 'folder');
-      }
+        select(rows[at < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, at + delta))].sessionId);
+      } else if (tab === 'sessions' && current && (key === '[' || key === ']')) setDetailTab(stepDetailTab(getLayout().detailTab, key === ']' ? 1 : -1));
+      else if (tab === 'sessions' && current && key === 'c') void copy(resumeCommand(current.sessionId), 'Resume command');
+      else if (tab === 'sessions' && current && key === 't') void openIn(current.sessionId, 'terminal');
+      else if (tab === 'sessions' && current && key === 'o') void openIn(current.sessionId, 'folder');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [showSettings, tab, rows, selected, current, copy, openIn]);
+  }, [dialog, tab, rows, selected, current, copy, openIn, select, setTab, setDetailTab]);
 
   const status = state?.status ?? 'connecting';
+  const ready = snapshot && snapshot.found && link && state;
+  const listWidth = narrow ? COMPACT_LIST : (dragWidth ?? layout.listWidth);
+  const recentFolded = collapsed.includes('recent');
 
   return (
-    <div className="relative flex h-screen flex-col max-[900px]:h-auto max-[900px]:min-h-screen">
+    <div className="relative flex h-screen flex-col">
       <div className="backdrop" />
       <header
         data-tauri-drag-region
         className={cx(
-          'relative z-2 grid grid-cols-[auto_1fr_auto] items-center gap-5 border-b border-line-strong bg-linear-to-b from-phosphor/6 to-transparent px-[18px] py-2.5 max-[900px]:grid-cols-[1fr_auto]',
-          macChrome && 'pl-[92px] max-[900px]:pt-[34px] max-[900px]:pl-4',
+          'relative z-2 flex items-center gap-4 border-b border-line-strong bg-linear-to-b from-phosphor/6 to-transparent px-[18px] py-2.5 max-[900px]:gap-2.5 max-[900px]:px-3',
+          desktop && mac && 'pl-[92px]',
         )}
       >
-        <div className="flex items-center gap-3" data-tauri-drag-region>
-          <div className="radar relative size-[34px] overflow-hidden rounded-full border border-line-strong" />
-          <div>
-            <h1 className="font-display text-lg tracking-[0.3em] text-phosphor [text-shadow:0_0_12px_var(--glow)]">AGENT-GUI</h1>
-            <small className="block text-[9px] tracking-[0.4em] text-muted">CLAUDE CODE SESSIONS</small>
+        <div className="flex shrink-0 items-center gap-3" data-tauri-drag-region>
+          <Logo className="size-[34px]" />
+          <div className="max-[1000px]:hidden">
+            <h1 className="font-display text-lg tracking-[0.3em] text-phosphor [text-shadow:0_0_12px_var(--glow)]">AGENT-DASH</h1>
+            <small className="block text-[9px] tracking-[0.4em] text-muted">AGENT SESSIONS</small>
           </div>
         </div>
-        <nav className="flex gap-1.5 max-[900px]:hidden" data-tauri-drag-region>
-          <button className={button(tab === 'sessions' ? 'on' : 'quiet')} onClick={() => setTab('sessions')} title="Sessions (1)">SESSIONS</button>
-          <button className={button(tab === 'extensions' ? 'on' : 'quiet')} onClick={() => setTab('extensions')} title="Skills & agents (2)">SKILLS & AGENTS</button>
+        <nav className="flex min-w-0 gap-1.5" data-tauri-drag-region aria-label="Views">
+          {TABS.map((item, index) => (
+            <button key={item} className={cx(button(tab === item ? 'on' : 'quiet'), 'whitespace-nowrap max-[900px]:px-2')} onClick={() => setTab(item)} aria-current={tab === item ? 'page' : undefined} title={`${TAB_LABEL[item]} (${index + 1})`}>
+              <span className="max-[1180px]:hidden">{TAB_LABEL[item]}</span>
+              <span className="hidden max-[1180px]:inline">{SHORT_TAB[item]}</span>
+            </button>
+          ))}
         </nav>
-        <div className="flex items-center gap-[18px]" data-tauri-drag-region>
+        <button
+          className="ml-auto flex min-w-0 shrink items-center gap-2 rounded-[5px] border border-line bg-field px-2.5 py-[5px] text-[11px] text-muted hover:border-phosphor hover:text-fg"
+          onClick={() => setDialog('palette')}
+          title="Jump to a session, switch tab or run an action"
+          aria-label="Open the command palette"
+        >
+          <span className="truncate max-[760px]:hidden">Search or run…</span>
+          <span className="flex shrink-0 gap-1"><Kbd>{mac ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd></span>
+        </button>
+        <div className="flex shrink-0 items-center gap-[18px] max-[900px]:gap-2.5" data-tauri-drag-region>
           <span className="inline-flex items-center gap-2 font-display text-[11px] font-semibold tracking-[0.2em]">
             <i className={cx('size-[9px] rounded-full', LAMP[status])} />
             {STATUS_LABEL[status]}
@@ -207,16 +378,17 @@ export function Dashboard() {
               title={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
               aria-label="Toggle light and dark mode"
             >
-              {colorMode === 'dark' ? '☀' : '☾'}
+              <Icon name={colorMode === 'dark' ? 'sun' : 'moon'} />
             </button>
-            <button className={ICON_BUTTON} onClick={() => setShowSettings(true)} title="Settings (,)" aria-label="Settings">⚙</button>
+            <button className={ICON_BUTTON} onClick={() => setDialog('help')} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><Icon name="help" /></button>
+            <button className={ICON_BUTTON} onClick={() => setDialog('settings')} title="Settings (,)" aria-label="Settings"><Icon name="settings" /></button>
           </div>
         </div>
       </header>
 
       {desktop === false && (
         <main className={EMPTY}>
-          <p>agent-gui reads Claude Code sessions through the desktop app.</p>
+          <p>AGENT-DASH reads agent sessions through the desktop app.</p>
           <p className="text-muted">Run <code>npm run dev</code> from the repository root.</p>
         </main>
       )}
@@ -224,73 +396,135 @@ export function Dashboard() {
       {desktop && !snapshot && (
         <main className={EMPTY}>
           <p>{status === 'offline' ? 'Could not start.' : 'Reading Claude Code sessions…'}</p>
-          {state?.error && <p className="text-muted">{state.error}</p>}
+          {state?.error && <p className="text-red">{state.error}</p>}
         </main>
       )}
 
       {snapshot && !snapshot.found && (
         <main className={EMPTY}>
           <p className="font-display text-base tracking-[0.2em] text-amber">CLAUDE CODE NOT FOUND</p>
-          <p className="text-muted">No sessions folder in <code>{snapshot.configDir ?? '~/.claude'}</code>. Start Claude Code once, or set <code>CLAUDE_CONFIG_DIR</code>.</p>
+          <p className="text-muted">No sessions folder in <code>{snapshot.configDir ?? '~/.claude'}</code>. Start Claude Code once, or choose its folder in the settings.</p>
+          <button className={button('plain')} onClick={() => setDialog('settings')}>OPEN SETTINGS</button>
         </main>
       )}
 
-      {snapshot && snapshot.found && link && state && tab === 'sessions' && (
-        <main className="relative z-2 grid min-h-0 flex-1 grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 px-[18px] py-3 max-[1100px]:grid-cols-1 max-[1100px]:grid-rows-none max-[1100px]:px-4">
-          <div className="col-span-full"><StatusStrip summary={summary} /></div>
-          <SessionTable
-            ref={filterRef}
-            sessions={rows}
-            total={all.length}
-            trends={state.trends}
-            now={now}
-            sort={sort}
-            reverse={reverse}
-            filter={filter}
-            selected={selected}
-            onSort={changeSort}
-            onFilter={setFilter}
-            onSelect={setSelected}
-          />
-          <div className={cx('grid min-h-0 gap-3 max-[1100px]:h-[80vh]', current ? 'grid-rows-[minmax(0,1fr)_minmax(90px,150px)]' : 'grid-rows-[minmax(0,1fr)]')}>
-            {current && (
-              <SessionDetail
-                link={link}
-                session={current}
+      {ready && tab === 'sessions' && (
+        <main className={MAIN}>
+          <StatusStrip summary={summary} overview={overview} system={settings.systemSampling && settings.systemStrip ? state.system : null} budgetTone={budgetTone} budgetTitle={budget.length ? `${budget.map(budgetText).join(' · ')}. Estimate at API list prices.` : undefined} muted={paused ? 'paused' : null} />
+          <div className="flex min-h-0 flex-1">
+            <aside className="flex min-h-0 min-w-0 shrink-0 flex-col gap-3 overflow-hidden" style={{ width: listWidth }} aria-label="Sessions">
+              <SessionList
+                ref={filterRef}
+                sessions={rows}
+                total={all.length}
+                tapes={state.tapes}
                 now={now}
-                intervalMs={settings.intervalMs}
-                onCopyResume={() => void copy(resumeCommand(current.sessionId), 'Resume command')}
-                onOpen={(target) => void openIn(current.sessionId, target)}
-                onClose={() => setSelected(null)}
+                sort={sort}
+                reverse={reverse}
+                filter={filter}
+                selected={selected}
+                compact={narrow}
+                fill={narrow || recentFolded}
+                onSort={(key: SortKey) => updateLayout({ sort: key })}
+                onReverse={() => updateLayout({ reverse: !reverse })}
+                onFilter={setFilter}
+                onSelect={select}
+              />
+              {!narrow && (
+                <ErrorBoundary name="The recent list">
+                  <RecentList link={link} filter={filter} runningKey={runningKey} now={now} collapsed={recentFolded} onToggle={() => toggle('recent')} onCopy={(text, label) => void copy(text, label)} onError={(message) => push({ ok: false, message })} />
+                </ErrorBoundary>
+              )}
+            </aside>
+            {narrow ? (
+              <div className="w-2.5 shrink-0" />
+            ) : (
+              <Splitter
+                width={listWidth}
+                onChange={setDragWidth}
+                onCommit={(width) => {
+                  setDragWidth(null);
+                  updateLayout({ listWidth: width });
+                }}
               />
             )}
-            <EventLog events={state.events} />
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+              <ErrorBoundary name="The session detail">
+                {current ? (
+                  <SessionDetail
+                    link={link}
+                    session={current}
+                    now={now}
+                    intervalMs={settings.intervalMs}
+                    spans={state.tapes.get(current.sessionId) ?? []}
+                    system={settings.systemSampling ? state.system : null}
+                    tab={detailTab}
+                    onTab={setDetailTab}
+                    todayCost={overview?.today.cost ?? null}
+                    onShowPrices={() => {
+                      setSettingsStart('data');
+                      setDialog('settings');
+                    }}
+                    onCopyResume={() => void copy(resumeCommand(current.sessionId), 'Resume command')}
+                    onOpen={(target) => void openIn(current.sessionId, target)}
+                  />
+                ) : (
+                  <Panel className="grid min-h-0 flex-1 place-content-center justify-items-center gap-2 text-center">
+                    <p className="font-display text-base tracking-[0.2em] text-muted">NO RUNNING SESSIONS</p>
+                    <p className="max-w-[420px] text-[11.5px] text-muted">
+                      Start one with <code>claude</code> in a terminal and it appears here within a refresh. Sessions that ended are in RECENT on the left: open one and copy its resume command.
+                    </p>
+                  </Panel>
+                )}
+              </ErrorBoundary>
+              <EventLog events={state.events} collapsed={collapsed.includes('events')} onToggle={() => toggle('events')} />
+            </div>
           </div>
         </main>
       )}
 
-      {snapshot && snapshot.found && link && tab === 'extensions' && (
-        <main className="relative z-2 flex min-h-0 flex-1 flex-col px-[18px] py-3 max-[1100px]:px-4">
-          <ExtensionsView ref={extensionFilterRef} link={link} projects={projectKey} onToast={setToast} onCopy={(text, label) => void copy(text, label)} />
+      {ready && tab === 'extensions' && (
+        <main className={MAIN}>
+          <ErrorBoundary name="The skills view">
+            <ExtensionsView ref={extensionFilterRef} link={link} projects={projectKey} uses={uses} onToast={push} onCopy={(text, label) => void copy(text, label)} />
+          </ErrorBoundary>
         </main>
       )}
 
-      <footer className="relative z-2 flex justify-between gap-3 overflow-hidden border-t border-line px-[18px] pt-1.5 pb-2 text-[10px] tracking-[0.08em] whitespace-nowrap text-muted">
+      {ready && tab === 'usage' && (
+        <main className={MAIN}>
+          <ErrorBoundary name="The usage view">
+            <UsageView api={link.usage} onToast={push} onCopy={(text, label) => void copy(text, label)} />
+          </ErrorBoundary>
+        </main>
+      )}
+
+      {ready && tab === 'system' && (
+        <main className={MAIN}>
+          <ErrorBoundary name="The system view">
+            <SystemView history={settings.systemSampling ? state.system : []} sessions={all} intervalMs={settings.intervalMs} />
+          </ErrorBoundary>
+        </main>
+      )}
+
+      <footer className="relative z-2 flex items-center justify-between gap-3 overflow-hidden border-t border-line px-[18px] pt-1.5 pb-2 text-[10px] tracking-[0.06em] whitespace-nowrap text-muted">
         <span className="truncate">{snapshot?.configDir ? shortPath(snapshot.configDir) : ''}</span>
-        <span className="truncate max-[900px]:hidden">1 sessions · 2 skills &amp; agents · ↑↓ select · c copy resume · t terminal · o folder · / filter · , settings</span>
+        <span className="flex shrink-0 items-center gap-3 max-[900px]:hidden">
+          <span><Kbd>1</Kbd>–<Kbd>4</Kbd> views</span>
+          <span><Kbd>↑</Kbd> <Kbd>↓</Kbd> select</span>
+          <span><Kbd>c</Kbd> copy resume</span>
+          <span><Kbd>t</Kbd> terminal</span>
+          <span><Kbd>o</Kbd> folder</span>
+          <span><Kbd>/</Kbd> filter</span>
+          <span><Kbd>{mac ? '⌘' : 'Ctrl'}</Kbd> <Kbd>K</Kbd> commands</span>
+          <span><Kbd>?</Kbd> shortcuts</span>
+        </span>
       </footer>
 
-      {showSettings && <SettingsDialog settings={settings} configDir={snapshot?.configDir ?? null} onChange={updateSettings} onClose={() => setShowSettings(false)} />}
-      {toast && (
-        <div
-          className={cx(
-            'fixed right-[18px] bottom-[34px] z-70 max-w-[min(520px,calc(100vw-36px))] rounded-md border bg-surface px-3.5 py-2.5 break-words shadow-lg select-text',
-            toast.ok ? 'border-phosphor text-phosphor' : 'border-red text-red',
-          )}
-        >
-          {toast.message}
-        </div>
-      )}
+      {dialog === 'settings' && <SettingsDialog link={link} settings={settings} overview={overview} pausedUntil={pausedUntil} onChange={updateSettings} onToast={push} start={settingsStart} onClose={() => { setDialog(null); setSettingsStart('general'); }} />}
+      {dialog === 'palette' && <CommandPalette commands={commands} onClose={() => setDialog(null)} />}
+      {dialog === 'help' && <HelpOverlay onClose={() => setDialog(null)} />}
+      <Toasts toasts={toasts} onDismiss={dismiss} />
     </div>
   );
 }
