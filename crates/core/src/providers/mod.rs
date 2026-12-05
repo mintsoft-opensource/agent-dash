@@ -13,6 +13,7 @@ pub mod amp;
 pub mod claude;
 pub mod codex;
 mod common;
+pub mod cursor;
 pub mod gemini;
 pub mod kiro;
 mod process;
@@ -166,6 +167,7 @@ pub fn others() -> Vec<Box<dyn Provider>> {
         Box::new(gemini::Gemini::new()),
         Box::new(amp::Amp::new()),
         Box::new(kiro::Kiro::new()),
+        Box::new(cursor::Cursor::new()),
     ]
 }
 
