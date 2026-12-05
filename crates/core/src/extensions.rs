@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn keeps_shared_files_behind_a_linked_folder() {
         let config = temp("linked");
-        let shared = temp("shared");
+        let shared = temp("linked-shared");
         fs::create_dir_all(shared.join("team")).unwrap();
         fs::write(
             shared.join("team").join("lead.md"),
