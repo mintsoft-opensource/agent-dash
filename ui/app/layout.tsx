@@ -6,8 +6,8 @@ import './globals.css';
 import type { Metadata } from 'next';
 
 export const metadata: Metadata = {
-  title: 'agent-gui',
-  description: 'Desktop dashboard for local Claude Code sessions',
+  title: 'AGENT-DASH',
+  description: 'Desktop dashboard for local agent sessions',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

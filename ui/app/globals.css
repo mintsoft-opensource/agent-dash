@@ -143,6 +143,45 @@
   --muted: #557a62;
 }
 
+/* Accent presets replace the selection colour only. They come after the themes so they win at equal weight. */
+:root[data-accent='cyan'] {
+  --phosphor: #2fd9f5;
+  --phosphor-dim: #17788a;
+}
+:root[data-accent='magenta'] {
+  --phosphor: #f76fd3;
+  --phosphor-dim: #8f3a79;
+}
+:root[data-accent='silver'] {
+  --phosphor: #d9e6f2;
+  --phosphor-dim: #6f8296;
+}
+:root[data-mode='light'][data-accent='cyan'] {
+  --phosphor: #0a7389;
+  --phosphor-dim: #74b3c0;
+}
+:root[data-mode='light'][data-accent='magenta'] {
+  --phosphor: #ad1f88;
+  --phosphor-dim: #d391c1;
+}
+:root[data-mode='light'][data-accent='silver'] {
+  --phosphor: #33465c;
+  --phosphor-dim: #93a3b5;
+}
+
+/* Compact density: every spacing utility shrinks with the spacing unit. */
+:root[data-density='compact'] {
+  --spacing: 0.2rem;
+}
+
+:root[data-motion='reduce'] *,
+:root[data-motion='reduce'] *::before,
+:root[data-motion='reduce'] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
 @layer base {
   html,
   body {

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Chevron } from './icons';
 
 export type Tone = 'ok' | 'warn' | 'crit';
 
@@ -75,7 +76,7 @@ export function FocusPanel({ title, meta, chart, children }: { title: ReactNode;
     <Panel title={title} meta={meta} className="flex min-h-0 flex-col">
       <div className="grid min-h-0 flex-1 grid-rows-[minmax(140px,1fr)_auto] gap-4">
         <div className="flex min-h-0 min-w-0 flex-col gap-2">{chart}</div>
-        <div className="max-h-[300px] min-h-0 overflow-y-auto [scrollbar-width:thin]">{children}</div>
+        <div className="max-h-[300px] min-h-0 overflow-x-hidden overflow-y-auto [scrollbar-width:thin]">{children}</div>
       </div>
     </Panel>
   );
@@ -98,11 +99,12 @@ export function Stats({ items, column = false }: { items: [string, ReactNode, st
   );
 }
 
-export function Dialog({ title, wide = false, onClose, children }: { title: string; wide?: boolean; onClose: () => void; children: ReactNode }) {
+/** `large` is for a dialog with its own navigation; it grows to 900px and never past the window. */
+export function Dialog({ title, wide = false, large = false, onClose, children }: { title: string; wide?: boolean; large?: boolean; onClose: () => void; children: ReactNode }) {
   return (
     <div className="fixed inset-0 z-60 grid place-items-center bg-black/55 p-4 backdrop-blur-[2px]" onClick={onClose}>
       <div
-        className={cx('grid w-full gap-2.5 rounded-[10px] border border-line-strong bg-surface px-5 py-[18px] shadow-2xl shadow-phosphor/10', wide ? 'max-w-[560px]' : 'max-w-[440px]')}
+        className={cx('grid w-full min-w-0 gap-2.5 rounded-[10px] border border-line-strong bg-surface px-5 py-[18px] shadow-2xl shadow-phosphor/10', large ? 'max-w-[900px]' : wide ? 'max-w-[560px]' : 'max-w-[440px]')}
         role="dialog"
         aria-modal="true"
         onClick={(event) => event.stopPropagation()}
@@ -111,5 +113,49 @@ export function Dialog({ title, wide = false, onClose, children }: { title: stri
         {children}
       </div>
     </div>
+  );
+}
+
+/** A key cap for shortcut hints. */
+export function Kbd({ children }: { children: ReactNode }) {
+  return <kbd className="inline-block min-w-[1.6em] rounded-[3px] border border-line-strong bg-field px-[5px] py-[1.5px] text-center font-mono text-[9.5px] leading-none text-fg">{children}</kbd>;
+}
+
+/** A thin neutral share bar; data bars stay off the blue that marks selection. */
+export function Meter({ value, className, fill = 'bg-fg/50' }: { value: number; className?: string; fill?: string }) {
+  return (
+    <span className={cx('relative block h-[4px] overflow-hidden rounded-[2px] bg-fg/8', className)}>
+      <i className={cx('absolute inset-y-0 left-0', fill)} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
+    </span>
+  );
+}
+
+interface SectionProps {
+  title: string;
+  meta?: ReactNode;
+  className?: string;
+  /** With `onToggle`, the heading folds the section away. */
+  collapsed?: boolean;
+  onToggle?: () => void;
+  children: ReactNode;
+}
+
+/** A titled block inside a panel. */
+export function Section({ title, meta, className, collapsed = false, onToggle, children }: SectionProps) {
+  return (
+    <section className={cx('min-w-0 rounded-md border border-line bg-field/50 px-3 pt-2', collapsed ? 'pb-2' : 'pb-2.5', className)}>
+      <h3 className={cx('flex items-baseline justify-between gap-2', !collapsed && 'mb-1.5')}>
+        {onToggle ? (
+          <button className={cx(caption, 'cursor-pointer hover:text-fg')} onClick={onToggle} aria-expanded={!collapsed}>
+            <Chevron open={!collapsed} className="mr-1.5" />
+            {title}
+          </button>
+        ) : (
+          <span className={caption}>{title}</span>
+        )}
+        {meta && <span className="min-w-0 truncate text-[10px] text-muted tabular-nums">{meta}</span>}
+      </h3>
+      {!collapsed && children}
+    </section>
   );
 }
