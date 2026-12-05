@@ -12,7 +12,8 @@
   "app": {
     "windows": [
       {
-        "title": "agent-gui",
+        "title": "AGENT-DASH",
+        "visible": false,
         "width": 1360,
         "height": 860,
         "minWidth": 720,
@@ -24,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://api.github.com"
     }
   },
   "bundle": {

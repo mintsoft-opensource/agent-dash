@@ -1,106 +1,66 @@
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+mod shell;
+mod usage;
 
-use agent_gui_core::{Event, Extension, Monitor, Snapshot, Subagent, Target, TrashItem, open, skills};
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, Wry};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use agent_gui_core::recent::{Recent, RecentSession};
+use agent_gui_core::system::{Sampler, SystemSample};
+use agent_gui_core::{Event, Extension, Monitor, SessionStats, Subagent, Target, TrashItem, open, skills};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+
+use shell::{Shell, ShellState};
 
 const MIN_INTERVAL_MS: u64 = 1000;
 const MAX_INTERVAL_MS: u64 = 60_000;
-const TRAY_ID: &str = "main";
+const RECENT_LIMIT: usize = 50;
+const MAX_QUERY_CHARS: usize = 200;
 
 static INTERVAL_MS: AtomicU64 = AtomicU64::new(2000);
+static SAMPLING: AtomicBool = AtomicBool::new(true);
 
-type AppState = Arc<Mutex<Monitor>>;
+pub(crate) type AppState = Arc<Mutex<Monitor>>;
+pub(crate) type RecentState = Arc<Mutex<Recent>>;
+/// Id and pid of the sessions in the latest snapshot, handed from the snapshot loop to the system sampler.
+type Roots = Arc<Mutex<Vec<(String, u32)>>>;
 
-/// The tray's first menu line, which repeats the tooltip for desktops that do not show tray tooltips.
-struct TrayStatus {
-    item: MenuItem<Wry>,
-    shown: Mutex<String>,
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-fn lock(state: &AppState) -> MutexGuard<'_, Monitor> {
-    state.lock().unwrap_or_else(|poison| poison.into_inner())
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-fn publish(app: &AppHandle, state: &AppState) -> bool {
+/// One tick of the refresh loop: the session snapshot.
+fn publish(app: &AppHandle, state: &AppState, roots: &Roots) -> bool {
     let snapshot = lock(state).snapshot();
-    update_tray(app, &snapshot);
+    shell::update_tray(app, &snapshot);
+    *lock(roots) = snapshot
+        .sessions
+        .iter()
+        .map(|session| (session.session_id.clone(), session.pid))
+        .collect();
     app.emit("snapshot", &snapshot).is_ok()
 }
 
-/// "2 need input · 1 working" for the tray, from the session statuses of one snapshot.
-fn tray_summary(statuses: &[&str]) -> String {
-    let count = |status: &str| statuses.iter().filter(|value| **value == status).count();
-    let (waiting, working) = (count("waiting"), count("busy"));
-    match (waiting, working) {
-        (0, 0) if statuses.is_empty() => "no sessions".into(),
-        (0, 0) => format!("{} idle", statuses.len()),
-        (0, working) => format!("{working} working"),
-        (waiting, 0) => format!("{waiting} need{} input", if waiting == 1 { "s" } else { "" }),
-        (waiting, working) => format!("{waiting} need{} input · {working} working", if waiting == 1 { "s" } else { "" }),
+/// One tick of the system sampler. It has its own thread, so a slow sample (listing every process on a busy
+/// machine) never holds a snapshot back.
+fn publish_system(app: &AppHandle, roots: &Roots, sampler: &mut Sampler, sampled: &mut bool) -> bool {
+    if SAMPLING.load(Ordering::Relaxed) {
+        let sessions = lock(roots).clone();
+        *sampled = true;
+        app.emit("system", sampler.sample(&sessions)).is_ok()
+    } else if std::mem::take(sampled) {
+        app.emit("system", None::<SystemSample>).is_ok()
+    } else {
+        true
     }
-}
-
-fn update_tray(app: &AppHandle, snapshot: &Snapshot) {
-    let Some(status) = app.try_state::<TrayStatus>() else { return };
-    let statuses: Vec<&str> = snapshot.sessions.iter().map(|session| session.status.as_str()).collect();
-    let summary = tray_summary(&statuses);
-    let mut shown = status.shown.lock().unwrap_or_else(|poison| poison.into_inner());
-    if *shown == summary {
-        return;
-    }
-    let _ = status.item.set_text(&summary);
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_tooltip(Some(format!("agent-gui — {summary}")));
-    }
-    *shown = summary;
-}
-
-fn show_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
-}
-
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let status = MenuItem::with_id(app, "status", "starting…", false, None::<&str>)?;
-    let show = MenuItem::with_id(app, "show", "Show agent-gui", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&status, &show, &quit])?;
-    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("agent-gui")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "show" => show_window(app),
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_window(tray.app_handle());
-            }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
-    app.manage(TrayStatus {
-        item: status,
-        shown: Mutex::new(String::new()),
-    });
-    Ok(())
 }
 
 #[tauri::command]
@@ -113,24 +73,35 @@ fn set_interval(ms: u64) -> Result<u64, String> {
 }
 
 #[tauri::command]
-async fn timeline(state: State<'_, AppState>, session_id: String) -> Result<Vec<Event>, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        lock(&state)
-            .timeline(&session_id)
-            .ok_or_else(|| "session is no longer running".to_string())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+fn set_system_sampling(enabled: bool) {
+    SAMPLING.store(enabled, Ordering::Relaxed);
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionDetail {
+    stats: SessionStats,
+    subagents: Vec<Subagent>,
+    timeline: Vec<Event>,
 }
 
 #[tauri::command]
-async fn subagents(state: State<'_, AppState>, session_id: String) -> Result<Vec<Subagent>, String> {
+async fn session_detail(state: State<'_, AppState>, session_id: String) -> Result<SessionDetail, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        lock(&state)
-            .subagents(&session_id)
-            .ok_or_else(|| "session is no longer running".to_string())
+        let monitor = lock(&state);
+        match (
+            monitor.stats(&session_id),
+            monitor.subagents(&session_id),
+            monitor.timeline(&session_id),
+        ) {
+            (Some(stats), Some(subagents), Some(timeline)) => Ok(SessionDetail {
+                stats,
+                subagents,
+                timeline,
+            }),
+            _ => Err("session is no longer running".to_string()),
+        }
     })
     .await
     .map_err(|error| error.to_string())?
@@ -189,46 +160,116 @@ async fn restore_extension(state: State<'_, AppState>, id: String) -> Result<(),
     blocking(state, move |dir, projects| skills::restore(&dir, &projects, &id)).await
 }
 
+/// Sessions that ended, from the prompt history. The filter text is matched here, not in the UI.
+#[tauri::command]
+async fn recent_sessions(state: State<'_, AppState>, recent: State<'_, RecentState>, query: String) -> Result<Vec<RecentSession>, String> {
+    let (state, recent) = (state.inner().clone(), recent.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let (dir, running) = {
+            let monitor = lock(&state);
+            let dir = monitor.config_dir().ok_or("Claude Code config folder not found")?.to_path_buf();
+            (dir, monitor.session_ids())
+        };
+        let query: String = query.chars().take(MAX_QUERY_CHARS).collect();
+        Ok(lock(&recent).list(&dir, &running, &query, RECENT_LIMIT))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Shows the project folder of an ended session. The id is looked up in the prompt history here.
+#[tauri::command]
+async fn open_recent(state: State<'_, AppState>, recent: State<'_, RecentState>, session_id: String) -> Result<(), String> {
+    let (state, recent) = (state.inner().clone(), recent.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = lock(&state)
+            .config_dir()
+            .ok_or("Claude Code config folder not found")?
+            .to_path_buf();
+        let project = lock(&recent)
+            .project(&dir, &session_id)
+            .ok_or("That session is not in the prompt history any more.")?;
+        if !project.is_dir() {
+            return Err(format!("{} no longer exists.", project.display()));
+        }
+        open(Target::Folder, &project)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::Builder::new().build())
         .manage(AppState::default())
+        .manage(RecentState::default())
         .invoke_handler(tauri::generate_handler![
             set_interval,
-            timeline,
-            subagents,
+            set_system_sampling,
+            session_detail,
             open_in,
             list_extensions,
             remove_extension,
             list_trash,
-            restore_extension
+            restore_extension,
+            recent_sessions,
+            open_recent,
+            usage::usage_progress,
+            usage::usage_overview,
+            usage::usage_report,
+            usage::usage_export,
+            usage::usage_export_save,
+            usage::usage_refresh,
+            usage::usage_rebuild,
+            usage::usage_tool_uses,
+            shell::app_info,
+            shell::set_prefs,
+            shell::set_autostart,
+            shell::choose_config_dir,
+            shell::reset_config_dir,
+            shell::open_trash,
+            shell::prices,
+            shell::open_app_link,
+            shell::set_zoom,
+            shell::pause_notifications
         ])
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                if shell::on_close(window.app_handle()) {
+                    api.prevent_close();
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::Moved(_) => shell::on_move(window.app_handle()),
+            _ => {}
+        })
         .setup(|app| {
             let handle = app.handle().clone();
-            // A desktop without a tray (some Linux sessions) still gets the window.
-            let _ = build_tray(&handle);
+            let data_dir = app.path().app_data_dir().ok();
+            let shell: ShellState = Arc::new(Shell::load(data_dir.as_deref()));
+            let (config, _) = shell.config();
             let state = app.state::<AppState>().inner().clone();
+            *lock(&state) = Monitor::new(config.clone());
+            // A desktop without a tray (some Linux sessions) still gets the window.
+            let _ = shell::build_tray(&handle, &shell);
+            app.manage(shell.clone());
+            app.manage(usage::spawn(data_dir, config));
+            shell::restore_window(&handle, &shell);
+            let roots = Roots::default();
+            let (snapshots, snapshot_roots) = (handle.clone(), roots.clone());
             std::thread::spawn(move || {
-                while publish(&handle, &state) {
+                while publish(&snapshots, &state, &snapshot_roots) {
+                    std::thread::sleep(Duration::from_millis(INTERVAL_MS.load(Ordering::Relaxed)));
+                }
+            });
+            std::thread::spawn(move || {
+                let (mut sampler, mut sampled) = (Sampler::new(), false);
+                while publish_system(&handle, &roots, &mut sampler, &mut sampled) {
                     std::thread::sleep(Duration::from_millis(INTERVAL_MS.load(Ordering::Relaxed)));
                 }
             });
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running agent-gui");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn summarizes_sessions_for_the_tray() {
-        assert_eq!(tray_summary(&[]), "no sessions");
-        assert_eq!(tray_summary(&["idle", "idle"]), "2 idle");
-        assert_eq!(tray_summary(&["busy", "idle"]), "1 working");
-        assert_eq!(tray_summary(&["waiting"]), "1 needs input");
-        assert_eq!(tray_summary(&["waiting", "waiting", "busy", "idle"]), "2 need input · 1 working");
-    }
+        .expect("error while running the app");
 }
