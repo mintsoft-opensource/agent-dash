@@ -95,7 +95,7 @@ export function Dashboard() {
   const rows = useMemo(() => arrange(all, filter, sort, reverse), [all, filter, sort, reverse]);
   const summary = useMemo(() => summarize(all), [all]);
   const current = all.find((session) => session.sessionId === selected) ?? null;
-  const projectCount = useMemo(() => new Set(all.map((session) => session.cwd)).size, [all]);
+  const projectKey = useMemo(() => [...new Set(all.map((session) => session.cwd))].sort().join('|'), [all]);
 
   useEffect(() => {
     if (selected !== null && snapshot && !all.some((session) => session.sessionId === selected)) setSelected(null);
@@ -271,7 +271,7 @@ export function Dashboard() {
 
       {snapshot && snapshot.found && link && tab === 'extensions' && (
         <main className="relative z-2 flex min-h-0 flex-1 flex-col px-[18px] py-3 max-[1100px]:px-4">
-          <ExtensionsView ref={extensionFilterRef} link={link} projects={projectCount} onToast={setToast} onCopy={(text, label) => void copy(text, label)} />
+          <ExtensionsView ref={extensionFilterRef} link={link} projects={projectKey} onToast={setToast} onCopy={(text, label) => void copy(text, label)} />
         </main>
       )}
 

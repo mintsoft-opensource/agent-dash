@@ -12,6 +12,8 @@ use crate::registry::{Entry, read_registry, started_in_time};
 use crate::transcript::{Event, Stats, Tail};
 
 const LOOKUP_EVERY: Duration = Duration::from_secs(10);
+/// Bytes read per transcript per refresh, so a huge first read does not hold the monitor for long.
+const READ_BUDGET: u64 = 32 << 20;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,18 +74,21 @@ impl Tracker {
         }
         let Some(main) = self.main.as_mut() else { return };
         let stats = &mut self.stats;
-        match main.read_new(|line| stats.ingest(line, true)) {
-            Ok(true) => {
-                *stats = Stats::default();
-                self.subagents.clear();
-                let _ = main.read_new(|line| stats.ingest(line, true));
-            }
-            Ok(false) => {}
-            Err(_) => {
-                self.main = None;
-                return;
-            }
+        let mut result = main.read_new(READ_BUDGET, |line| stats.ingest(line, true));
+        if let Ok(true) = result {
+            *stats = Stats::default();
+            self.subagents.clear();
+            result = main.read_new(READ_BUDGET, |line| stats.ingest(line, true));
         }
+        if result.is_err() {
+            *self = Tracker {
+                looked_up: self.looked_up,
+                ..Tracker::new()
+            };
+            return;
+        }
+        let Some(main) = self.main.as_ref() else { return };
+        let stats = &mut self.stats;
         let folder = main.path().with_extension("").join("subagents");
         if let Ok(entries) = fs::read_dir(folder) {
             for path in entries
@@ -95,7 +100,9 @@ impl Tracker {
             }
         }
         for tail in self.subagents.values_mut() {
-            let _ = tail.read_new(|line| stats.ingest(line, false));
+            if let Ok(true) = tail.read_new(READ_BUDGET, |line| stats.ingest(line, false)) {
+                let _ = tail.read_new(READ_BUDGET, |line| stats.ingest(line, false));
+            }
         }
     }
 }
@@ -114,6 +121,8 @@ pub struct Monitor {
     system: System,
     trackers: HashMap<String, Tracker>,
     cwd: HashMap<String, PathBuf>,
+    /// Every project folder seen while the app runs, so its trash stays reachable after the session ends.
+    seen_projects: HashSet<PathBuf>,
 }
 
 impl Default for Monitor {
@@ -129,6 +138,7 @@ impl Monitor {
             system: System::new(),
             trackers: HashMap::new(),
             cwd: HashMap::new(),
+            seen_projects: HashSet::new(),
         }
     }
 
@@ -152,7 +162,9 @@ impl Monitor {
         self.cwd = entries
             .iter()
             .map(|entry| (entry.session_id.clone(), PathBuf::from(&entry.cwd)))
+            .filter(|(_, cwd)| cwd.has_root())
             .collect();
+        self.seen_projects.extend(self.cwd.values().cloned());
         let mut sessions: Vec<Session> = entries
             .into_iter()
             .map(|entry| {
@@ -161,7 +173,7 @@ impl Monitor {
                 session_view(entry, tracker)
             })
             .collect();
-        sessions.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.pid.cmp(&b.pid)));
+        sessions.sort_by_key(|session| (session.started_at, session.pid));
         Snapshot {
             at,
             config_dir: Some(dir.to_string_lossy().into_owned()),
@@ -179,7 +191,7 @@ impl Monitor {
     }
 
     pub fn project_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = self.cwd.values().cloned().collect();
+        let mut dirs: Vec<PathBuf> = self.seen_projects.iter().cloned().collect();
         dirs.sort();
         dirs.dedup();
         dirs

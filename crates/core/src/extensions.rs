@@ -99,7 +99,7 @@ pub fn list(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<Extension> {
         };
         collect(&path, &root, false, &mut items);
     }
-    items.sort_by(|a, b| (a.kind as u8, a.name.to_lowercase()).cmp(&(b.kind as u8, b.name.to_lowercase())));
+    items.sort_by_key(|item| (item.kind as u8, item.name.to_lowercase()));
     items
 }
 
@@ -164,7 +164,7 @@ fn markdown_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
             continue;
         }
         if path.is_dir() {
-            if depth > 1 {
+            if depth > 1 && !entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
                 files.extend(markdown_files(&path, depth - 1));
             }
         } else if path.extension().is_some_and(|ext| ext == "md") {
@@ -261,14 +261,21 @@ pub fn remove(config_dir: &Path, project_dirs: &[PathBuf], id: &str) -> Result<T
         .strip_prefix(&root.base)
         .map_err(|error| error.to_string())?
         .to_path_buf();
+    if !inside(Path::new(&item.path), &root.base) {
+        return Err("this item lives in a linked folder shared with other tools; remove it there".into());
+    }
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64);
-    let target = root.base.join(TRASH).join(stamp.to_string()).join(&relative);
+    let stamp_dir = root.base.join(TRASH).join(stamp.to_string());
+    let target = stamp_dir.join(&relative);
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    fs::rename(&item.path, &target).map_err(|error| format!("could not move {}: {error}", item.path))?;
+    if let Err(error) = fs::rename(&item.path, &target) {
+        remove_empty(&stamp_dir);
+        return Err(format!("could not move {}: {error}", item.path));
+    }
     Ok(trash_item(&root, stamp, &relative, item.kind, item.name))
 }
 
@@ -301,7 +308,7 @@ pub fn trash(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<TrashItem> {
             }
         }
     }
-    items.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at).then_with(|| a.name.cmp(&b.name)));
+    items.sort_by_key(|item| (std::cmp::Reverse(item.deleted_at), item.name.clone()));
     items
 }
 
@@ -344,6 +351,14 @@ pub fn restore(config_dir: &Path, project_dirs: &[PathBuf], id: &str) -> Result<
     Ok(())
 }
 
+/// True if the folder holding `path` really lies under `base` once links are resolved.
+fn inside(path: &Path, base: &Path) -> bool {
+    let (Some(parent), Ok(base)) = (path.parent(), fs::canonicalize(base)) else {
+        return false;
+    };
+    fs::canonicalize(parent).is_ok_and(|parent| parent.starts_with(base))
+}
+
 fn remove_empty(dir: &Path) {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries
@@ -381,6 +396,45 @@ mod tests {
         assert_eq!(folded.description.as_deref(), Some("first line second line"));
         assert_eq!(frontmatter("# no frontmatter"), Meta::default());
         assert_eq!(frontmatter("---\nname_other: a\n---").name, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_shared_files_behind_a_linked_folder() {
+        let config = temp("linked");
+        let shared = temp("shared");
+        fs::create_dir_all(shared.join("team")).unwrap();
+        fs::write(
+            shared.join("team").join("lead.md"),
+            "---
+name: lead
+---
+",
+        )
+        .unwrap();
+        fs::write(
+            shared.join("solo.md"),
+            "---
+name: solo
+---
+",
+        )
+        .unwrap();
+        fs::create_dir_all(config.join("agents")).unwrap();
+        std::os::unix::fs::symlink(shared.join("team"), config.join("agents").join("team")).unwrap();
+        std::os::unix::fs::symlink(&shared, config.join("skills-unused")).unwrap();
+        let names: Vec<String> = list(&config, &[]).into_iter().map(|item| item.name).collect();
+        assert!(!names.contains(&"lead".to_string()), "a linked sub-folder is not walked");
+        fs::remove_dir_all(config.join("agents")).unwrap();
+        std::os::unix::fs::symlink(&shared, config.join("agents")).unwrap();
+        let solo = list(&config, &[]).into_iter().find(|item| item.name == "solo").unwrap();
+        assert!(
+            remove(&config, &[], &solo.id).is_err(),
+            "a file reached through a linked agents/ folder stays put"
+        );
+        assert!(shared.join("solo.md").is_file());
+        fs::remove_dir_all(&config).unwrap();
+        fs::remove_dir_all(&shared).unwrap();
     }
 
     #[test]

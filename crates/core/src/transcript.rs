@@ -57,34 +57,42 @@ impl Tail {
         &self.path
     }
 
-    /// Feeds every complete line written since the last call. Returns `true` if the file shrank and was re-read from the start.
-    pub fn read_new(&mut self, mut on_line: impl FnMut(&[u8])) -> io::Result<bool> {
+    /// Feeds complete lines written since the last call, at most `max_bytes` per call so a huge file is caught up over
+    /// several calls. Returns `true` without reading if the file shrank: the caller must drop what it built and call again.
+    pub fn read_new(&mut self, max_bytes: u64, mut on_line: impl FnMut(&[u8])) -> io::Result<bool> {
         let len = fs::metadata(&self.path)?.len();
-        let reset = len < self.offset;
-        if reset {
+        if len < self.offset {
             self.offset = 0;
             self.pending.clear();
+            return Ok(true);
         }
         if len == self.offset {
-            return Ok(reset);
+            return Ok(false);
         }
         let mut file = File::open(&self.path)?;
         file.seek(SeekFrom::Start(self.offset))?;
-        let mut reader = BufReader::with_capacity(1 << 20, file.take(len - self.offset));
+        let mut reader = BufReader::with_capacity(1 << 20, file.take((len - self.offset).min(max_bytes.max(1))));
         let mut line = std::mem::take(&mut self.pending);
-        loop {
-            let read = reader.read_until(b'\n', &mut line)?;
-            if read == 0 {
-                break;
+        let result = loop {
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) => break Ok(false),
+                Ok(read) => {
+                    self.offset += read as u64;
+                    if line.last() == Some(&b'\n') {
+                        on_line(&line);
+                        line.clear();
+                    }
+                }
+                Err(error) => break Err(error),
             }
-            self.offset += read as u64;
-            if line.last() == Some(&b'\n') {
-                on_line(&line);
-                line.clear();
-            }
-        }
+        };
         self.pending = line;
-        Ok(reset)
+        result
+    }
+
+    #[cfg(test)]
+    fn caught_up(&self) -> bool {
+        fs::metadata(&self.path).is_ok_and(|meta| meta.len() <= self.offset)
     }
 }
 
@@ -490,9 +498,12 @@ mod tests {
         let path = dir.join("t.jsonl");
         fs::write(&path, "one\ntw").unwrap();
         let mut tail = Tail::new(path.clone());
-        let mut seen = Vec::new();
-        tail.read_new(|line| seen.push(String::from_utf8_lossy(line).trim().to_string()))
-            .unwrap();
+        let mut seen: Vec<String> = Vec::new();
+        let read = |tail: &mut Tail, seen: &mut Vec<String>, budget: u64| {
+            tail.read_new(budget, |line| seen.push(String::from_utf8_lossy(line).trim().to_string()))
+                .unwrap()
+        };
+        assert!(!read(&mut tail, &mut seen, u64::MAX));
         assert_eq!(seen, vec!["one"]);
         fs::OpenOptions::new()
             .append(true)
@@ -500,14 +511,19 @@ mod tests {
             .unwrap()
             .write_all(b"o\nthree\n")
             .unwrap();
-        tail.read_new(|line| seen.push(String::from_utf8_lossy(line).trim().to_string()))
-            .unwrap();
+        read(&mut tail, &mut seen, 4);
+        assert_eq!(seen, vec!["one", "two"], "a small budget stops early");
+        assert!(!tail.caught_up());
+        read(&mut tail, &mut seen, u64::MAX);
         assert_eq!(seen, vec!["one", "two", "three"]);
+        assert!(tail.caught_up());
         fs::write(&path, "new\n").unwrap();
         assert!(
-            tail.read_new(|line| seen.push(String::from_utf8_lossy(line).trim().to_string()))
-                .unwrap()
+            read(&mut tail, &mut seen, u64::MAX),
+            "a shrunk file reports a reset without reading"
         );
+        assert_eq!(seen.len(), 3);
+        assert!(!read(&mut tail, &mut seen, u64::MAX));
         assert_eq!(seen.last().map(String::as_str), Some("new"));
         fs::remove_dir_all(&dir).unwrap();
     }

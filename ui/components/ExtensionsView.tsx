@@ -14,7 +14,8 @@ const CELL = 'px-1.5 py-1 align-top';
 
 interface Props {
   link: AgentLink;
-  projects: number;
+  /** Changes whenever the set of running project folders changes. */
+  projects: string;
   onToast: (toast: { ok: boolean; message: string }) => void;
   onCopy: (text: string, label: string) => void;
 }
