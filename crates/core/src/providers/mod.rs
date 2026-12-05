@@ -12,6 +12,7 @@ use crate::transcript::Stats;
 pub mod claude;
 pub mod codex;
 mod common;
+pub mod copilot;
 pub mod gemini;
 mod process;
 pub mod qwen;
@@ -162,6 +163,7 @@ pub fn others() -> Vec<Box<dyn Provider>> {
         Box::new(codex::Codex::new()),
         Box::new(qwen::Qwen::new()),
         Box::new(gemini::Gemini::new()),
+        Box::new(copilot::Copilot::new()),
     ]
 }
 
