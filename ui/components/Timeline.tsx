@@ -5,6 +5,7 @@ import { CHIPS, groupTurns, matchesChips, turnSummary, type Chip, type Turn } fr
 import type { TimelineEvent, TimelineKind } from '@/lib/types';
 import { MiddleEllipsis } from './MiddleEllipsis';
 import { cx } from './ui';
+import { Chevron } from './icons';
 
 const KIND_LABEL: Record<TimelineKind, string> = { prompt: 'YOU', reply: 'AI', tool: 'TOOL', compact: 'SYS', done: 'SYS' };
 const KIND_TEXT: Record<TimelineKind, string> = { prompt: 'text-ice', reply: 'text-fg', tool: 'text-muted', compact: 'text-amber', done: 'text-muted' };
@@ -85,7 +86,7 @@ export function Timeline({ sessionId, events }: Props) {
       </div>
       <div
         ref={scroller}
-        className="fade-y min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin] select-text"
+        className="fade-y min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:thin] select-text"
         onScroll={(event) => {
           const node = event.currentTarget;
           stick.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
@@ -102,7 +103,7 @@ export function Timeline({ sessionId, events }: Props) {
                 onClick={() => setToggled((current) => new Map(current).set(turn.index, !open))}
                 title={turn.prompt?.text}
               >
-                <span className="text-muted">{open ? '▾' : '▸'}</span>
+                <Chevron open={open} className="text-muted" />
                 <span className="text-muted tabular-nums">{clock(turn.startedAt)}</span>
                 <span className={cx('truncate', turn.prompt ? 'text-ice' : 'text-muted')}>{turn.prompt?.text ?? (turn.index === 0 ? 'Before the first prompt' : 'Earlier part of this turn is out of view')}</span>
                 <span className="shrink-0 text-[10.5px] text-muted tabular-nums">
