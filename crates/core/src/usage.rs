@@ -1,0 +1,1838 @@
+//! Usage index over every transcript: incremental, cached outside the Claude Code folder.
+//!
+//! Usage is bucketed by (15-minute UTC slot, session, cwd, model, source), so local days, hours and weeks can be built for any
+//! time zone afterwards. A message is counted once: Claude Code writes one record per content block and repeats the usage on
+//! each (always contiguously), so the last copy wins; a message another file already reported (a forked subagent repeats its
+//! parent's) stays with the file that reported it first. Costs are estimates at API prices.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use chrono::{Datelike, NaiveDate, Offset, TimeZone};
+use memchr::memmem;
+use serde::{Deserialize, Serialize};
+
+use crate::pricing::{Usage, cost_usd};
+use crate::transcript::{RawUsage, lenient, parse_timestamp};
+
+/// Bump when the cache layout or the meaning of its contents changes: an older cache is then dropped and rebuilt.
+const VERSION: u32 = 1;
+const SLOT_MS: u64 = 15 * 60 * 1000;
+const HOUR_MS: u64 = 60 * 60 * 1000;
+const DAY_MS: u64 = 24 * HOUR_MS;
+const BLOCK_MS: u64 = 5 * HOUR_MS;
+/// `NaiveDate::num_days_from_ce` of 1970-01-01.
+const EPOCH_CE: i32 = 719_163;
+/// Longest range a report or export accepts, in days.
+const MAX_RANGE: i32 = 36_600;
+const TOP_SESSIONS: usize = 20;
+/// Bytes `update` reads per call of `ingest`.
+const CHUNK: u64 = 64 << 20;
+const SOURCE: &str = "claude";
+const UNKNOWN: &str = "(unknown)";
+/// Subagent type Claude Code uses when an `Agent` call names none.
+const DEFAULT_AGENT: &str = "general-purpose";
+
+/// A moment on the local clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    /// Days since 1970-01-01 in local time.
+    pub day: i32,
+    /// 0 = Monday.
+    pub weekday: u8,
+    pub hour: u8,
+}
+
+impl LocalTime {
+    /// From milliseconds since 1970-01-01 00:00 of the local clock (UTC milliseconds plus the zone's offset).
+    pub fn from_local_ms(ms: i64) -> LocalTime {
+        let day_ms = DAY_MS as i64;
+        let day = ms.div_euclid(day_ms);
+        LocalTime {
+            day: day as i32,
+            // 1970-01-01 was a Thursday.
+            weekday: (day + 3).rem_euclid(7) as u8,
+            hour: (ms.rem_euclid(day_ms) / HOUR_MS as i64) as u8,
+        }
+    }
+}
+
+/// The local time of a UTC millisecond timestamp, in the system's time zone.
+pub fn local_time(ms: u64) -> LocalTime {
+    let ms = ms as i64;
+    let offset = chrono::Local
+        .timestamp_millis_opt(ms)
+        .earliest()
+        .map_or(0, |at| at.offset().fix().local_minus_utc());
+    LocalTime::from_local_ms(ms + i64::from(offset) * 1000)
+}
+
+/// The UTC millisecond timestamp at which the day of `ms` began on a clock `offset_secs` ahead of UTC.
+pub fn day_start(ms: u64, offset_secs: i32) -> u64 {
+    let offset = i64::from(offset_secs) * 1000;
+    let local = ms as i64 + offset;
+    (local - local.rem_euclid(DAY_MS as i64) - offset).max(0) as u64
+}
+
+/// When the local day of `ms` began, in the system's time zone.
+pub fn local_day_start(ms: u64) -> u64 {
+    let offset = chrono::Local
+        .timestamp_millis_opt(ms as i64)
+        .earliest()
+        .map_or(0, |at| at.offset().fix().local_minus_utc());
+    day_start(ms, offset)
+}
+
+/// Turns a UTC millisecond timestamp into local time. The app passes [`local_time`]; tests pass a fixed offset.
+pub type Zone<'a> = &'a dyn Fn(u64) -> LocalTime;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolKind {
+    Skill,
+    Agent,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Grouping {
+    #[default]
+    Day,
+    Week,
+    Month,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    Csv,
+    Json,
+}
+
+/// Local days, inclusive, as `YYYY-MM-DD`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Query {
+    pub from: String,
+    pub to: String,
+    pub group: Grouping,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Totals {
+    pub usage: Usage,
+    pub cost: Option<f64>,
+    /// Some usage came from a model without a known price.
+    pub cost_partial: bool,
+    pub messages: u64,
+}
+
+/// A 5-hour usage block.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Block {
+    pub start: u64,
+    pub end: u64,
+    pub last_at: u64,
+    pub usage: Usage,
+    pub cost: Option<f64>,
+    pub cost_partial: bool,
+    pub burn_per_hour: Option<f64>,
+    pub projected: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    pub today: Totals,
+    /// The last 7 local days, today included.
+    pub week: Totals,
+    /// The last 30 local days, today included.
+    pub month: Totals,
+    /// Month to date.
+    pub calendar_month: Totals,
+    pub block: Option<Block>,
+    pub first_at: Option<u64>,
+    pub files: usize,
+    pub messages: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Period {
+    /// `2026-12-05`, `2026-W49` (ISO week) or `2026-12`.
+    pub label: String,
+    /// First and last local day of the period inside the range.
+    pub start: i32,
+    pub end: i32,
+    pub usage: Usage,
+    pub cost: Option<f64>,
+    pub cost_partial: bool,
+    pub messages: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    pub name: String,
+    pub usage: Usage,
+    pub cost: Option<f64>,
+    pub cost_partial: bool,
+    pub messages: u64,
+    pub last_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUse {
+    pub session_id: String,
+    /// The cwd of the session's latest message.
+    pub project: String,
+    pub usage: Usage,
+    pub cost: Option<f64>,
+    pub cost_partial: bool,
+    pub messages: u64,
+    pub first_at: u64,
+    pub last_at: u64,
+}
+
+/// Indexed `[weekday 0 = Monday][local hour]`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Heatmap {
+    pub cost: [[f64; 24]; 7],
+    pub tokens: [[u64; 24]; 7],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub from: String,
+    pub to: String,
+    pub group: Grouping,
+    pub total: Totals,
+    pub series: Vec<Period>,
+    /// By cwd.
+    pub projects: Vec<Group>,
+    pub models: Vec<Group>,
+    /// By agent CLI.
+    pub sources: Vec<Group>,
+    pub sessions: Vec<SessionUse>,
+    pub heatmap: Heatmap,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolUses {
+    pub kind: ToolKind,
+    pub name: String,
+    pub count: u32,
+    pub last_used: u64,
+}
+
+/// A transcript with bytes the index has not read yet.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    /// Bytes left to read.
+    pub bytes: u64,
+    path: PathBuf,
+    key: String,
+    session: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ingested {
+    pub bytes: u64,
+    /// The file is read up to its end (a partial last line stays for later).
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Key {
+    slot: u32,
+    session: u32,
+    cwd: u32,
+    model: u32,
+    source: u32,
+}
+
+impl Key {
+    fn at(&self) -> u64 {
+        u64::from(self.slot) * SLOT_MS
+    }
+
+    fn to_disk(self) -> [u32; 5] {
+        [self.slot, self.session, self.cwd, self.model, self.source]
+    }
+
+    fn from_disk([slot, session, cwd, model, source]: [u32; 5]) -> Key {
+        Key {
+            slot,
+            session,
+            cwd,
+            model,
+            source,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Cell {
+    usage: Usage,
+    messages: u32,
+    first: u64,
+    last: u64,
+}
+
+/// The message a file reported last, so a later copy of it (possibly read in the next call) replaces its usage.
+#[derive(Debug, Clone, Copy)]
+struct Last {
+    id: u64,
+    key: Key,
+    usage: Usage,
+}
+
+#[derive(Debug, Clone, Default)]
+struct FileState {
+    /// End of the last complete line read.
+    offset: u64,
+    /// File size when it was last read to its end.
+    size: u64,
+    last: Option<Last>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ToolKey {
+    kind: ToolKind,
+    name: u32,
+    slot: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ToolCell {
+    count: u32,
+    last: u64,
+}
+
+#[derive(Default)]
+struct Strings {
+    list: Vec<String>,
+    ids: HashMap<String, u32>,
+}
+
+impl Strings {
+    fn from_list(list: Vec<String>) -> Strings {
+        let ids = list.iter().enumerate().map(|(id, text)| (text.clone(), id as u32)).collect();
+        Strings { list, ids }
+    }
+
+    fn id(&mut self, text: &str) -> u32 {
+        if let Some(id) = self.ids.get(text) {
+            return *id;
+        }
+        let id = self.list.len() as u32;
+        self.list.push(text.to_string());
+        self.ids.insert(text.to_string(), id);
+        id
+    }
+
+    fn get(&self, id: u32) -> &str {
+        self.list.get(id as usize).map_or("", String::as_str)
+    }
+}
+
+fn usage_to_disk(usage: &Usage) -> [u64; 5] {
+    [
+        usage.input,
+        usage.output,
+        usage.cache_read,
+        usage.cache_write_5m,
+        usage.cache_write_1h,
+    ]
+}
+
+fn usage_from_disk([input, output, cache_read, cache_write_5m, cache_write_1h]: [u64; 5]) -> Usage {
+    Usage {
+        input,
+        output,
+        cache_read,
+        cache_write_5m,
+        cache_write_1h,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Disk {
+    version: u32,
+    root: String,
+    strings: Vec<String>,
+    files: Vec<DiskFile>,
+    cells: Vec<DiskCell>,
+    tools: Vec<DiskTool>,
+    seen: Vec<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DiskFile {
+    path: String,
+    offset: u64,
+    size: u64,
+    last: Option<(u64, [u32; 5], [u64; 5])>,
+}
+
+/// Key, usage, messages, first and last activity.
+#[derive(Serialize, Deserialize)]
+struct DiskCell([u32; 5], [u64; 5], u32, u64, u64);
+
+/// Kind, name, slot, count, last use.
+#[derive(Serialize, Deserialize)]
+struct DiskTool(ToolKind, u32, u32, u32, u64);
+
+#[derive(Deserialize)]
+struct Line {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    timestamp: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    cwd: Option<String>,
+    message: Option<Message>,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    id: Option<String>,
+    model: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    usage: Option<RawUsage>,
+}
+
+#[derive(Deserialize)]
+struct ToolLine {
+    message: Option<ToolMessage>,
+}
+
+#[derive(Deserialize)]
+struct ToolMessage {
+    #[serde(default, deserialize_with = "lenient")]
+    content: Option<Vec<ToolBlock>>,
+}
+
+#[derive(Deserialize)]
+struct ToolBlock {
+    #[serde(rename = "type", default, deserialize_with = "lenient")]
+    kind: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    input: Option<ToolInput>,
+}
+
+#[derive(Default, Deserialize)]
+struct ToolInput {
+    #[serde(default, deserialize_with = "lenient")]
+    skill: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    subagent_type: Option<String>,
+}
+
+/// FNV-1a: stable across builds, so message-id hashes can be persisted.
+fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Usage, message count and activity span of a set of cells, kept per model so it can be priced.
+#[derive(Default)]
+struct Acc {
+    by_model: HashMap<u32, Usage>,
+    messages: u64,
+    first: Option<u64>,
+    last: Option<u64>,
+}
+
+impl Acc {
+    fn add(&mut self, key: &Key, cell: &Cell) {
+        self.by_model.entry(key.model).or_default().add(&cell.usage);
+        self.messages += u64::from(cell.messages);
+        self.first = Some(self.first.map_or(cell.first, |first| first.min(cell.first)));
+        self.last = Some(self.last.map_or(cell.last, |last| last.max(cell.last)));
+    }
+
+    fn priced(&self, strings: &Strings) -> (Usage, Option<f64>, bool) {
+        let (mut usage, mut cost, mut partial) = (Usage::default(), None, false);
+        for (model, part) in &self.by_model {
+            usage.add(part);
+            match cost_usd(strings.get(*model), part) {
+                Some(value) => *cost.get_or_insert(0.0) += value,
+                None => partial |= !part.is_empty(),
+            }
+        }
+        (usage, cost, partial)
+    }
+
+    fn totals(&self, strings: &Strings) -> Totals {
+        let (usage, cost, cost_partial) = self.priced(strings);
+        Totals {
+            usage,
+            cost,
+            cost_partial,
+            messages: self.messages,
+        }
+    }
+
+    fn group(&self, name: String, strings: &Strings) -> Group {
+        let (usage, cost, cost_partial) = self.priced(strings);
+        Group {
+            name,
+            usage,
+            cost,
+            cost_partial,
+            messages: self.messages,
+            last_at: self.last,
+        }
+    }
+}
+
+/// Most expensive first, then most tokens.
+fn by_cost(a: (Option<f64>, &Usage), b: (Option<f64>, &Usage)) -> std::cmp::Ordering {
+    b.0.unwrap_or(-1.0)
+        .total_cmp(&a.0.unwrap_or(-1.0))
+        .then(b.1.total().cmp(&a.1.total()))
+}
+
+fn date_of(day: i32) -> NaiveDate {
+    NaiveDate::from_num_days_from_ce_opt(day + EPOCH_CE).unwrap_or_default()
+}
+
+fn day_of(date: NaiveDate) -> i32 {
+    date.num_days_from_ce() - EPOCH_CE
+}
+
+fn parse_day(text: &str) -> Result<i32, String> {
+    let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| format!("Invalid date: {text}"))?;
+    if !(1970..=9999).contains(&date.year()) {
+        return Err(format!("Date out of range: {text}"));
+    }
+    Ok(day_of(date))
+}
+
+fn range(query: &Query) -> Result<(i32, i32), String> {
+    let (from, to) = (parse_day(&query.from)?, parse_day(&query.to)?);
+    if from > to {
+        return Err(format!("{} is after {}", query.from, query.to));
+    }
+    if to - from > MAX_RANGE {
+        return Err("The range is too long".into());
+    }
+    Ok((from, to))
+}
+
+/// Label, first and last day of every period overlapping `from..=to`, clipped to the range.
+fn periods(from: i32, to: i32, group: Grouping) -> Vec<(String, i32, i32)> {
+    let mut out = Vec::new();
+    let mut day = from;
+    while day <= to {
+        let date = date_of(day);
+        let (label, next) = match group {
+            Grouping::Day => (date.format("%Y-%m-%d").to_string(), day + 1),
+            Grouping::Week => {
+                let week = date.iso_week();
+                let monday = day - date.weekday().num_days_from_monday() as i32;
+                (format!("{:04}-W{:02}", week.year(), week.week()), monday + 7)
+            }
+            Grouping::Month => {
+                let (year, month) = if date.month() == 12 {
+                    (date.year() + 1, 1)
+                } else {
+                    (date.year(), date.month() + 1)
+                };
+                let next = NaiveDate::from_ymd_opt(year, month, 1).map_or(to + 1, day_of);
+                (format!("{:04}-{:02}", date.year(), date.month()), next)
+            }
+        };
+        out.push((label, day, (next - 1).min(to)));
+        day = next;
+    }
+    out
+}
+
+fn csv_field(text: &str) -> String {
+    if text.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text.to_string()
+    }
+}
+
+/// `path` with its longest existing ancestor resolved (links, `..`, letter case), so two spellings compare equal.
+fn resolved(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut base = path.as_path();
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(real) = base.canonicalize() {
+            return rest.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                base = parent;
+            }
+            _ => return path.clone(),
+        }
+    }
+}
+
+fn is_inside(path: &Path, dir: &Path) -> bool {
+    let (path, dir) = (resolved(path), resolved(dir));
+    if cfg!(windows) {
+        let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+        lower(&path).starts_with(lower(&dir))
+    } else {
+        path.starts_with(dir)
+    }
+}
+
+/// Name, path and whether it is a directory, of every entry of `dir`.
+fn entries(dir: &Path) -> Vec<(String, PathBuf, bool)> {
+    let Ok(read) = fs::read_dir(dir) else { return Vec::new() };
+    read.flatten()
+        .filter_map(|entry| {
+            Some((
+                entry.file_name().into_string().ok()?,
+                entry.path(),
+                entry.file_type().ok()?.is_dir(),
+            ))
+        })
+        .collect()
+}
+
+/// Writes an exported report to a path the user picked.
+pub fn write_export(path: &Path, text: &str) -> io::Result<()> {
+    fs::write(path, text)
+}
+
+/// Incremental usage index over every transcript under `<config>/projects`.
+pub struct UsageIndex {
+    root: PathBuf,
+    cache: PathBuf,
+    strings: Strings,
+    cells: HashMap<Key, Cell>,
+    tools: HashMap<ToolKey, ToolCell>,
+    /// Hashes of every message id counted so far.
+    seen: HashSet<u64>,
+    /// Keyed by the path below `<config>/projects`, with `/` separators.
+    files: HashMap<String, FileState>,
+    dirty: bool,
+}
+
+impl UsageIndex {
+    /// Opens the index cached at `cache`, which must lie outside `config_dir`. A missing, corrupt or older cache starts empty.
+    pub fn open(config_dir: &Path, cache: PathBuf) -> Result<UsageIndex, String> {
+        if is_inside(&cache, config_dir) {
+            return Err(format!("The usage cache must not be inside {}", config_dir.display()));
+        }
+        let mut index = UsageIndex {
+            root: config_dir.to_path_buf(),
+            cache,
+            strings: Strings::default(),
+            cells: HashMap::new(),
+            tools: HashMap::new(),
+            seen: HashSet::new(),
+            files: HashMap::new(),
+            dirty: false,
+        };
+        if let Some(disk) = fs::read(&index.cache)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Disk>(&bytes).ok())
+        {
+            index.load(disk);
+        }
+        Ok(index)
+    }
+
+    pub fn cache_path(&self) -> &Path {
+        &self.cache
+    }
+
+    /// Indexed files.
+    pub fn files(&self) -> usize {
+        self.files.len()
+    }
+
+    fn reset(&mut self) {
+        self.strings = Strings::default();
+        self.cells.clear();
+        self.tools.clear();
+        self.seen.clear();
+        self.files.clear();
+    }
+
+    fn load(&mut self, disk: Disk) {
+        let known = |id: u32| (id as usize) < disk.strings.len();
+        let valid = disk.version == VERSION
+            && disk.root == self.root.to_string_lossy()
+            && disk.cells.iter().all(|cell| cell.0.iter().skip(1).all(|id| known(*id)))
+            && disk.tools.iter().all(|tool| known(tool.1))
+            && disk
+                .files
+                .iter()
+                .all(|file| file.last.is_none_or(|last| last.1.iter().skip(1).all(|id| known(*id))));
+        if !valid {
+            return;
+        }
+        self.strings = Strings::from_list(disk.strings);
+        self.cells = disk
+            .cells
+            .into_iter()
+            .map(|DiskCell(key, usage, messages, first, last)| {
+                let cell = Cell {
+                    usage: usage_from_disk(usage),
+                    messages,
+                    first,
+                    last,
+                };
+                (Key::from_disk(key), cell)
+            })
+            .collect();
+        self.tools = disk
+            .tools
+            .into_iter()
+            .map(|DiskTool(kind, name, slot, count, last)| (ToolKey { kind, name, slot }, ToolCell { count, last }))
+            .collect();
+        self.seen = disk.seen.into_iter().collect();
+        self.files = disk
+            .files
+            .into_iter()
+            .map(|file| {
+                let last = file.last.map(|(id, key, usage)| Last {
+                    id,
+                    key: Key::from_disk(key),
+                    usage: usage_from_disk(usage),
+                });
+                let state = FileState {
+                    offset: file.offset,
+                    size: file.size,
+                    last,
+                };
+                (file.path, state)
+            })
+            .collect();
+    }
+
+    fn disk(&self) -> Disk {
+        let mut files: Vec<DiskFile> = self
+            .files
+            .iter()
+            .map(|(path, state)| DiskFile {
+                path: path.clone(),
+                offset: state.offset,
+                size: state.size,
+                last: state.last.map(|last| (last.id, last.key.to_disk(), usage_to_disk(&last.usage))),
+            })
+            .collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Disk {
+            version: VERSION,
+            root: self.root.to_string_lossy().into_owned(),
+            strings: self.strings.list.clone(),
+            files,
+            cells: self
+                .cells
+                .iter()
+                .map(|(key, cell)| DiskCell(key.to_disk(), usage_to_disk(&cell.usage), cell.messages, cell.first, cell.last))
+                .collect(),
+            tools: self
+                .tools
+                .iter()
+                .map(|(key, cell)| DiskTool(key.kind, key.name, key.slot, cell.count, cell.last))
+                .collect(),
+            seen: self.seen.iter().copied().collect(),
+        }
+    }
+
+    /// Every transcript (sessions and their subagents) with its key, session id and size, the session's own file first.
+    fn walk(&self) -> Vec<(String, PathBuf, String, u64)> {
+        let mut found = Vec::new();
+        for (folder, folder_path, is_dir) in entries(&self.root.join("projects")) {
+            if !is_dir {
+                continue;
+            }
+            for (name, path, is_dir) in entries(&folder_path) {
+                if is_dir {
+                    for (file, path, is_dir) in entries(&path.join("subagents")) {
+                        if !is_dir && file.ends_with(".jsonl") {
+                            found.push((format!("{folder}/{name}/subagents/{file}"), path, name.clone()));
+                        }
+                    }
+                } else if let Some(session) = name.strip_suffix(".jsonl") {
+                    found.push((format!("{folder}/{name}"), path, session.to_string()));
+                }
+            }
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        // The directory listing can lag behind a file that is being written, so ask the file itself.
+        found
+            .into_iter()
+            .filter_map(|(key, path, session)| {
+                let len = fs::metadata(&path).ok()?.len();
+                Some((key, path, session, len))
+            })
+            .collect()
+    }
+
+    /// Files whose size changed since they were indexed. Reads no file content.
+    pub fn scan(&self) -> Vec<Pending> {
+        self.walk()
+            .into_iter()
+            .filter_map(|(key, path, session, len)| {
+                let (offset, size) = self.files.get(&key).map_or((0, 0), |state| (state.offset, state.size));
+                (len != size).then(|| Pending {
+                    bytes: if len >= offset { len - offset } else { len },
+                    path,
+                    key,
+                    session,
+                })
+            })
+            .collect()
+    }
+
+    /// Reads about `max_bytes` of the file's new bytes (at least one line). Only complete lines are consumed.
+    pub fn ingest(&mut self, pending: &Pending, max_bytes: u64) -> io::Result<Ingested> {
+        let mut state = self.files.remove(&pending.key).unwrap_or_default();
+        match self.read(pending, &mut state, max_bytes) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.dirty = true;
+                Ok(Ingested { bytes: 0, done: true })
+            }
+            result => {
+                self.files.insert(pending.key.clone(), state);
+                self.dirty |= result.is_ok();
+                result
+            }
+        }
+    }
+
+    fn read(&mut self, pending: &Pending, state: &mut FileState, max_bytes: u64) -> io::Result<Ingested> {
+        let len = fs::metadata(&pending.path)?.len();
+        if len < state.offset {
+            // Rewritten or truncated: read again from the start; messages already counted are skipped.
+            state.offset = 0;
+            state.last = None;
+        }
+        let mut file = File::open(&pending.path)?;
+        file.seek(SeekFrom::Start(state.offset))?;
+        let mut reader = BufReader::with_capacity(1 << 20, file.take(len - state.offset));
+        let session = self.strings.id(&pending.session);
+        let (mut line, mut read, mut done) = (Vec::new(), 0, false);
+        loop {
+            line.clear();
+            let count = reader.read_until(b'\n', &mut line)? as u64;
+            read += count;
+            if count == 0 || line.last() != Some(&b'\n') {
+                done = true;
+                break;
+            }
+            state.offset += count;
+            self.line(&line, session, state);
+            if read >= max_bytes {
+                break;
+            }
+        }
+        done |= state.offset == len;
+        if done {
+            state.size = len;
+        }
+        Ok(Ingested { bytes: read, done })
+    }
+
+    fn line(&mut self, raw: &[u8], session: u32, state: &mut FileState) {
+        if memmem::find(raw, b"\"assistant\"").is_none() {
+            return;
+        }
+        let Ok(line) = serde_json::from_slice::<Line>(raw) else { return };
+        let at = line.timestamp.as_deref().and_then(parse_timestamp);
+        let (Some("assistant"), Some(message), Some(at)) = (line.kind.as_deref(), line.message, at) else {
+            return;
+        };
+        let (Some(id), Some(model), Some(raw_usage)) = (message.id, message.model, message.usage) else {
+            return;
+        };
+        if model.is_empty() || model == "<synthetic>" {
+            return;
+        }
+        let usage = raw_usage.usage();
+        let id = hash(id.as_bytes());
+        match state.last.as_mut() {
+            Some(last) if last.id == id => {
+                let cell = self.cells.entry(last.key).or_default();
+                cell.usage.sub(&last.usage);
+                cell.usage.add(&usage);
+                cell.last = cell.last.max(at);
+                last.usage = usage;
+            }
+            _ => {
+                if !self.seen.insert(id) {
+                    return;
+                }
+                let key = Key {
+                    slot: (at / SLOT_MS) as u32,
+                    session,
+                    cwd: self.strings.id(line.cwd.as_deref().unwrap_or_default()),
+                    model: self.strings.id(&model),
+                    source: self.strings.id(SOURCE),
+                };
+                let cell = self.cells.entry(key).or_insert(Cell {
+                    first: at,
+                    last: at,
+                    ..Cell::default()
+                });
+                cell.usage.add(&usage);
+                cell.messages += 1;
+                cell.first = cell.first.min(at);
+                cell.last = cell.last.max(at);
+                state.last = Some(Last { id, key, usage });
+            }
+        }
+        self.tool_calls(raw, at);
+    }
+
+    /// Counts `Skill` and `Agent` (formerly `Task`) calls of a record already counted.
+    fn tool_calls(&mut self, raw: &[u8], at: u64) {
+        if memmem::find(raw, b"\"tool_use\"").is_none()
+            || ![b"\"Skill\"".as_slice(), b"\"Agent\"", b"\"Task\""]
+                .iter()
+                .any(|name| memmem::find(raw, name).is_some())
+        {
+            return;
+        }
+        let Ok(line) = serde_json::from_slice::<ToolLine>(raw) else {
+            return;
+        };
+        for block in line.message.and_then(|message| message.content).unwrap_or_default() {
+            if block.kind.as_deref() != Some("tool_use") {
+                continue;
+            }
+            let input = block.input.unwrap_or_default();
+            let (kind, name) = match block.name.as_deref() {
+                Some("Skill") => match input.skill.filter(|skill| !skill.is_empty()) {
+                    Some(skill) => (ToolKind::Skill, skill),
+                    None => continue,
+                },
+                Some("Agent" | "Task") => (
+                    ToolKind::Agent,
+                    input
+                        .subagent_type
+                        .filter(|kind| !kind.is_empty())
+                        .unwrap_or_else(|| DEFAULT_AGENT.into()),
+                ),
+                _ => continue,
+            };
+            let key = ToolKey {
+                kind,
+                name: self.strings.id(&name),
+                slot: (at / SLOT_MS) as u32,
+            };
+            let cell = self.tools.entry(key).or_default();
+            cell.count += 1;
+            cell.last = cell.last.max(at);
+        }
+    }
+
+    /// Writes the cache atomically (temp file + rename). Does nothing when nothing changed since the last save.
+    pub fn save(&mut self) -> io::Result<()> {
+        let projects = self.root.join("projects");
+        let before = self.files.len();
+        self.files.retain(|key, _| projects.join(key).exists());
+        self.dirty |= self.files.len() != before;
+        if !self.dirty {
+            return Ok(());
+        }
+        if let Some(parent) = self.cache.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let temp = self.cache.with_extension("tmp");
+        let mut out = BufWriter::new(File::create(&temp)?);
+        serde_json::to_writer(&mut out, &self.disk()).map_err(io::Error::other)?;
+        out.flush()?;
+        out.into_inner().map_err(|error| error.into_error())?.sync_all()?;
+        fs::rename(&temp, &self.cache)?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Scans, reads every new byte and saves. Returns the bytes read. A file that fails to read is skipped and its error
+    /// returned after the rest is indexed and saved.
+    pub fn update(&mut self) -> io::Result<u64> {
+        let (mut total, mut failed) = (0, None);
+        for pending in self.scan() {
+            loop {
+                match self.ingest(&pending, CHUNK) {
+                    Ok(step) => {
+                        total += step.bytes;
+                        if step.done {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                        break;
+                    }
+                }
+            }
+        }
+        self.save()?;
+        failed.map_or(Ok(total), Err)
+    }
+
+    /// Forgets everything and deletes the cache file.
+    pub fn clear(&mut self) -> io::Result<()> {
+        self.reset();
+        self.dirty = false;
+        match fs::remove_file(&self.cache) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn overview(&self, now: u64, zone: Zone) -> Overview {
+        let today = zone(now).day;
+        let today_date = date_of(today);
+        let month_start = today_date.with_day(1).map_or(today, day_of);
+        let (mut day, mut week, mut month, mut calendar, mut all) =
+            (Acc::default(), Acc::default(), Acc::default(), Acc::default(), Acc::default());
+        for (key, cell) in &self.cells {
+            all.add(key, cell);
+            let local = zone(key.at()).day;
+            if local > today {
+                continue;
+            }
+            if local == today {
+                day.add(key, cell);
+            }
+            if local > today - 7 {
+                week.add(key, cell);
+            }
+            if local > today - 30 {
+                month.add(key, cell);
+            }
+            if local >= month_start {
+                calendar.add(key, cell);
+            }
+        }
+        Overview {
+            today: day.totals(&self.strings),
+            week: week.totals(&self.strings),
+            month: month.totals(&self.strings),
+            calendar_month: calendar.totals(&self.strings),
+            block: self.block(now),
+            first_at: all.first,
+            files: self.files.len(),
+            messages: all.messages,
+        }
+    }
+
+    /// The 5-hour block containing `now`: blocks start at the first activity floored to the hour and last 5 hours; the next
+    /// one starts with the first activity after that.
+    fn block(&self, now: u64) -> Option<Block> {
+        let mut cells: Vec<(&Key, &Cell)> = self.cells.iter().filter(|(key, _)| key.at() <= now).collect();
+        cells.sort_by_key(|(key, _)| key.slot);
+        let mut current: Option<(u64, Acc)> = None;
+        for (key, cell) in cells {
+            match current.as_mut() {
+                Some((start, acc)) if key.at() < *start + BLOCK_MS => acc.add(key, cell),
+                _ => {
+                    let mut acc = Acc::default();
+                    acc.add(key, cell);
+                    current = Some((key.at() - key.at() % HOUR_MS, acc));
+                }
+            }
+        }
+        let (start, acc) = current?;
+        let end = start + BLOCK_MS;
+        if now >= end {
+            return None;
+        }
+        let first = acc.first?;
+        let (usage, cost, cost_partial) = acc.priced(&self.strings);
+        let elapsed = now.saturating_sub(first);
+        let burn_per_hour = cost
+            .filter(|_| elapsed >= 60_000)
+            .map(|cost| cost / (elapsed as f64 / HOUR_MS as f64));
+        let projected = burn_per_hour
+            .zip(cost)
+            .map(|(burn, cost)| cost + burn * ((end - now) as f64 / HOUR_MS as f64));
+        Some(Block {
+            start,
+            end,
+            last_at: acc.last.unwrap_or(first),
+            usage,
+            cost,
+            cost_partial,
+            burn_per_hour,
+            projected,
+        })
+    }
+
+    pub fn report(&self, query: &Query, zone: Zone) -> Result<Report, String> {
+        let (from, to) = range(query)?;
+        let periods = periods(from, to, query.group);
+        let mut series: Vec<Acc> = periods.iter().map(|_| Acc::default()).collect();
+        let mut total = Acc::default();
+        let (mut projects, mut models, mut sources) = (HashMap::new(), HashMap::new(), HashMap::new());
+        // Session → usage, and the time and cwd of its latest cell.
+        let mut sessions: HashMap<u32, (Acc, u64, u32)> = HashMap::new();
+        let mut heatmap = Heatmap {
+            cost: [[0.0; 24]; 7],
+            tokens: [[0; 24]; 7],
+        };
+        for (key, cell) in &self.cells {
+            let local = zone(key.at());
+            if !(from..=to).contains(&local.day) {
+                continue;
+            }
+            total.add(key, cell);
+            let period = periods.partition_point(|(_, start, _)| *start <= local.day) - 1;
+            series[period].add(key, cell);
+            projects.entry(key.cwd).or_insert_with(Acc::default).add(key, cell);
+            models.entry(key.model).or_insert_with(Acc::default).add(key, cell);
+            sources.entry(key.source).or_insert_with(Acc::default).add(key, cell);
+            let session = sessions.entry(key.session).or_insert_with(|| (Acc::default(), 0, key.cwd));
+            session.0.add(key, cell);
+            if cell.last >= session.1 {
+                (session.1, session.2) = (cell.last, key.cwd);
+            }
+            let (weekday, hour) = (usize::from(local.weekday % 7), usize::from(local.hour % 24));
+            heatmap.tokens[weekday][hour] += cell.usage.total();
+            heatmap.cost[weekday][hour] += cost_usd(self.strings.get(key.model), &cell.usage).unwrap_or(0.0);
+        }
+        let strings = &self.strings;
+        let groups = |map: HashMap<u32, Acc>, unknown: &str| {
+            let mut groups: Vec<Group> = map
+                .into_iter()
+                .map(|(id, acc)| {
+                    let name = Some(strings.get(id)).filter(|name| !name.is_empty()).unwrap_or(unknown);
+                    acc.group(name.to_string(), strings)
+                })
+                .collect();
+            groups.sort_by(|a, b| by_cost((a.cost, &a.usage), (b.cost, &b.usage)).then_with(|| a.name.cmp(&b.name)));
+            groups
+        };
+        let mut top: Vec<SessionUse> = sessions
+            .into_iter()
+            .map(|(id, (acc, _, cwd))| {
+                let (usage, cost, cost_partial) = acc.priced(strings);
+                SessionUse {
+                    session_id: strings.get(id).to_string(),
+                    project: Some(strings.get(cwd)).filter(|cwd| !cwd.is_empty()).unwrap_or(UNKNOWN).to_string(),
+                    usage,
+                    cost,
+                    cost_partial,
+                    messages: acc.messages,
+                    first_at: acc.first.unwrap_or_default(),
+                    last_at: acc.last.unwrap_or_default(),
+                }
+            })
+            .collect();
+        top.sort_by(|a, b| by_cost((a.cost, &a.usage), (b.cost, &b.usage)).then_with(|| a.session_id.cmp(&b.session_id)));
+        top.truncate(TOP_SESSIONS);
+        Ok(Report {
+            from: query.from.clone(),
+            to: query.to.clone(),
+            group: query.group,
+            total: total.totals(strings),
+            series: periods
+                .into_iter()
+                .zip(series)
+                .map(|((label, start, end), acc)| {
+                    let totals = acc.totals(strings);
+                    Period {
+                        label,
+                        start,
+                        end,
+                        usage: totals.usage,
+                        cost: totals.cost,
+                        cost_partial: totals.cost_partial,
+                        messages: totals.messages,
+                    }
+                })
+                .collect(),
+            projects: groups(projects, UNKNOWN),
+            models: groups(models, UNKNOWN),
+            sources: groups(sources, SOURCE),
+            sessions: top,
+            heatmap,
+        })
+    }
+
+    /// One row per local day × project × model in the range. `query.group` is ignored.
+    pub fn export(&self, query: &Query, format: ExportFormat, zone: Zone) -> Result<String, String> {
+        let (from, to) = range(query)?;
+        let mut rows: BTreeMap<(i32, u32, u32), (Usage, u64)> = BTreeMap::new();
+        for (key, cell) in &self.cells {
+            let day = zone(key.at()).day;
+            if (from..=to).contains(&day) {
+                let row = rows.entry((day, key.cwd, key.model)).or_default();
+                row.0.add(&cell.usage);
+                row.1 += u64::from(cell.messages);
+            }
+        }
+        let mut rows: Vec<ExportRow> = rows
+            .into_iter()
+            .map(|((day, cwd, model), (usage, messages))| {
+                let model = self.strings.get(model);
+                ExportRow {
+                    date: date_of(day).format("%Y-%m-%d").to_string(),
+                    project: Some(self.strings.get(cwd))
+                        .filter(|cwd| !cwd.is_empty())
+                        .unwrap_or(UNKNOWN)
+                        .to_string(),
+                    model: model.to_string(),
+                    input: usage.input,
+                    output: usage.output,
+                    cache_read: usage.cache_read,
+                    cache_write_5m: usage.cache_write_5m,
+                    cache_write_1h: usage.cache_write_1h,
+                    total_tokens: usage.total(),
+                    estimated_cost_usd: cost_usd(model, &usage),
+                    messages,
+                }
+            })
+            .collect();
+        rows.sort_by(|a, b| (&a.date, &a.project, &a.model).cmp(&(&b.date, &b.project, &b.model)));
+        match format {
+            ExportFormat::Json => serde_json::to_string_pretty(&rows).map_err(|error| error.to_string()),
+            ExportFormat::Csv => {
+                let mut out = String::from(
+                    "date,project,model,input,output,cacheRead,cacheWrite5m,cacheWrite1h,totalTokens,estimatedCostUsd,messages\n",
+                );
+                for row in rows {
+                    let cost = row.estimated_cost_usd.map(|cost| format!("{cost:.6}")).unwrap_or_default();
+                    out.push_str(&format!(
+                        "{},{},{},{},{},{},{},{},{},{},{}\n",
+                        row.date,
+                        csv_field(&row.project),
+                        csv_field(&row.model),
+                        row.input,
+                        row.output,
+                        row.cache_read,
+                        row.cache_write_5m,
+                        row.cache_write_1h,
+                        row.total_tokens,
+                        cost,
+                        row.messages
+                    ));
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// Skills and subagent types called in the last `days` days, most used first.
+    pub fn tool_uses(&self, now: u64, days: u32) -> Vec<ToolUses> {
+        let since = now.saturating_sub(u64::from(days) * DAY_MS);
+        let mut totals: HashMap<(ToolKind, u32), ToolCell> = HashMap::new();
+        for (key, cell) in &self.tools {
+            if cell.last < since || key.slot as u64 * SLOT_MS > now {
+                continue;
+            }
+            let total = totals.entry((key.kind, key.name)).or_default();
+            total.count += cell.count;
+            total.last = total.last.max(cell.last);
+        }
+        let mut uses: Vec<ToolUses> = totals
+            .into_iter()
+            .map(|((kind, name), cell)| ToolUses {
+                kind,
+                name: self.strings.get(name).to_string(),
+                count: cell.count,
+                last_used: cell.last,
+            })
+            .collect();
+        uses.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then(b.last_used.cmp(&a.last_used))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        uses
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportRow {
+    date: String,
+    project: String,
+    model: String,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write_5m: u64,
+    cache_write_1h: u64,
+    total_tokens: u64,
+    estimated_cost_usd: Option<f64>,
+    messages: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const OPUS: &str = "claude-opus-5-5";
+
+    #[test]
+    fn finds_the_start_of_a_local_day() {
+        let midnight = 20_000 * DAY_MS;
+        assert_eq!(day_start(midnight + 3 * HOUR_MS, 0), midnight);
+        assert_eq!(day_start(midnight, 0), midnight);
+        assert_eq!(
+            day_start(midnight + 3 * HOUR_MS, 9 * 3600),
+            midnight - 9 * HOUR_MS,
+            "03:00 UTC is noon at UTC+9"
+        );
+        assert_eq!(
+            day_start(midnight + 16 * HOUR_MS, 9 * 3600),
+            midnight + 15 * HOUR_MS,
+            "16:00 UTC is already the next day"
+        );
+        assert_eq!(
+            day_start(midnight + 3 * HOUR_MS, -5 * 3600),
+            midnight - 19 * HOUR_MS,
+            "03:00 UTC is the evening before at UTC-5"
+        );
+    }
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Temp {
+            let dir = std::env::temp_dir().join(format!("agent-gui-usage-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("claude").join("projects")).unwrap();
+            Temp(dir)
+        }
+
+        fn config(&self) -> PathBuf {
+            self.0.join("claude")
+        }
+
+        fn cache(&self) -> PathBuf {
+            self.0.join("cache").join("usage.json")
+        }
+
+        fn index(&self) -> UsageIndex {
+            UsageIndex::open(&self.config(), self.cache()).unwrap()
+        }
+
+        fn session(&self, project: &str, session: &str) -> PathBuf {
+            let dir = self.config().join("projects").join(project);
+            fs::create_dir_all(&dir).unwrap();
+            dir.join(format!("{session}.jsonl"))
+        }
+
+        fn subagent(&self, project: &str, session: &str, agent: &str) -> PathBuf {
+            let dir = self.config().join("projects").join(project).join(session).join("subagents");
+            fs::create_dir_all(&dir).unwrap();
+            dir.join(format!("agent-{agent}.jsonl"))
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn record(id: &str, at: &str, cwd: &str, model: &str, input: u64, output: u64) -> String {
+        let usage = json!({"input_tokens": input, "output_tokens": output, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0});
+        let message = json!({"id": id, "model": model, "usage": usage, "content": [{"type": "text", "text": "hi"}]});
+        format!(
+            "{}\n",
+            json!({"type": "assistant", "timestamp": at, "cwd": cwd, "message": message})
+        )
+    }
+
+    fn tool(id: &str, at: &str, name: &str, input: Value) -> String {
+        let usage = json!({"input_tokens": 1, "output_tokens": 1});
+        let content = json!([{"type": "tool_use", "id": "toolu_1", "name": name, "input": input}]);
+        let message = json!({"id": id, "model": OPUS, "usage": usage, "content": content});
+        format!(
+            "{}\n",
+            json!({"type": "assistant", "timestamp": at, "cwd": "D:\\x", "message": message})
+        )
+    }
+
+    fn write(path: &Path, lines: &[String]) {
+        fs::write(path, lines.concat()).unwrap();
+    }
+
+    fn append(path: &Path, text: &str) {
+        use std::io::Write as _;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    }
+
+    fn ms(text: &str) -> u64 {
+        parse_timestamp(text).unwrap()
+    }
+
+    fn fixed(hours: i64) -> impl Fn(u64) -> LocalTime {
+        move |ms| LocalTime::from_local_ms(ms as i64 + hours * HOUR_MS as i64)
+    }
+
+    fn query(from: &str, to: &str, group: Grouping) -> Query {
+        Query {
+            from: from.into(),
+            to: to.into(),
+            group,
+        }
+    }
+
+    fn total(index: &UsageIndex) -> Totals {
+        index
+            .report(&query("2020-01-01", "2030-12-31", Grouping::Month), &fixed(0))
+            .unwrap()
+            .total
+    }
+
+    #[test]
+    fn counts_a_message_once_and_the_last_copy_wins() {
+        let temp = Temp::new("last-copy");
+        let path = temp.session("p", "s1");
+        write(
+            &path,
+            &[
+                record("m1", "2026-12-05T09:00:00.000Z", "D:\\x", OPUS, 10, 1),
+                record("m1", "2026-12-05T09:00:01.000Z", "D:\\x", OPUS, 10, 1),
+                record("m1", "2026-12-05T09:00:02.000Z", "D:\\x", OPUS, 10, 5),
+                record("m2", "2026-12-05T09:01:00.000Z", "D:\\x", OPUS, 3, 2),
+                record("m3", "2026-12-05T09:02:00.000Z", "D:\\x", "<synthetic>", 0, 0),
+            ],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        let totals = total(&index);
+        assert_eq!(totals.messages, 2);
+        assert_eq!((totals.usage.input, totals.usage.output), (13, 7));
+        assert!(totals.cost.unwrap() > 0.0 && !totals.cost_partial);
+
+        // The same, read one line per call: the last copy still wins across reads.
+        let other = Temp::new("last-copy-lines");
+        fs::copy(&path, other.session("p", "s1")).unwrap();
+        let mut index = other.index();
+        for pending in index.scan() {
+            while !index.ingest(&pending, 1).unwrap().done {}
+        }
+        assert_eq!(total(&index), totals);
+    }
+
+    #[test]
+    fn counts_a_message_repeated_by_a_subagent_once() {
+        let temp = Temp::new("cross-file");
+        write(
+            &temp.session("p", "s1"),
+            &[record("m1", "2026-12-05T09:00:00Z", "D:\\x", OPUS, 10, 1)],
+        );
+        write(
+            &temp.subagent("p", "s1", "a1"),
+            &[
+                record("m1", "2026-12-05T09:00:00Z", "D:\\x", OPUS, 10, 1),
+                record("m2", "2026-12-05T09:05:00Z", "D:\\x", OPUS, 20, 2),
+            ],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        assert_eq!(index.files(), 2);
+        let report = index.report(&query("2026-12-05", "2026-12-05", Grouping::Day), &fixed(0)).unwrap();
+        assert_eq!(report.total.messages, 2);
+        assert_eq!(report.total.usage.input, 30);
+        assert_eq!(report.sessions.len(), 1);
+        assert_eq!(report.sessions[0].session_id, "s1");
+        assert_eq!(report.sources[0].name, "claude");
+    }
+
+    #[test]
+    fn reads_only_new_bytes() {
+        let temp = Temp::new("incremental");
+        let path = temp.session("p", "s1");
+        write(&path, &[record("m1", "2026-12-05T09:00:00Z", "D:\\x", OPUS, 10, 1)]);
+        let mut index = temp.index();
+        assert_eq!(index.update().unwrap(), fs::metadata(&path).unwrap().len());
+        assert_eq!(index.update().unwrap(), 0);
+        assert!(index.scan().is_empty());
+        let more = record("m2", "2026-12-05T09:10:00Z", "D:\\x", OPUS, 5, 1);
+        append(&path, &more);
+        assert_eq!(index.scan()[0].bytes, more.len() as u64);
+        assert_eq!(index.update().unwrap(), more.len() as u64);
+        assert_eq!(index.update().unwrap(), 0);
+        assert_eq!(total(&index).messages, 2);
+    }
+
+    #[test]
+    fn leaves_a_partial_last_line_for_later() {
+        let temp = Temp::new("partial");
+        let path = temp.session("p", "s1");
+        let second = record("m2", "2026-12-05T09:10:00Z", "D:\\x", OPUS, 5, 1);
+        let (head, tail) = second.split_at(40);
+        write(
+            &path,
+            &[record("m1", "2026-12-05T09:00:00Z", "D:\\x", OPUS, 10, 1), head.to_string()],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        assert_eq!(total(&index).messages, 1);
+        assert_eq!(index.update().unwrap(), 0);
+        append(&path, tail);
+        index.update().unwrap();
+        assert_eq!(total(&index).messages, 2);
+        assert_eq!(total(&index).usage.input, 15);
+    }
+
+    #[test]
+    fn round_trips_through_the_cache() {
+        let temp = Temp::new("cache");
+        write(
+            &temp.session("p", "s1"),
+            &[
+                record("m1", "2026-12-05T09:00:00Z", "D:\\x", OPUS, 10, 1),
+                tool("m2", "2026-12-05T09:01:00Z", "Skill", json!({"skill": "review"})),
+            ],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        let q = query("2026-12-01", "2026-12-31", Grouping::Week);
+        let before = index.report(&q, &fixed(9)).unwrap();
+        let tools = index.tool_uses(ms("2026-12-06T00:00:00Z"), 7);
+        assert!(temp.cache().exists());
+        drop(index);
+        let mut index = temp.index();
+        assert_eq!(index.files(), 1);
+        assert_eq!(index.update().unwrap(), 0);
+        assert_eq!(index.report(&q, &fixed(9)).unwrap(), before);
+        assert_eq!(index.tool_uses(ms("2026-12-06T00:00:00Z"), 7), tools);
+
+        index.clear().unwrap();
+        assert!(!temp.cache().exists());
+        assert_eq!(index.files(), 0);
+        assert!(index.update().unwrap() > 0);
+        assert_eq!(index.report(&q, &fixed(9)).unwrap(), before);
+    }
+
+    #[test]
+    fn refuses_a_cache_inside_the_config_dir_and_ignores_a_corrupt_one() {
+        let temp = Temp::new("refuse");
+        assert!(UsageIndex::open(&temp.config(), temp.config().join("cache").join("usage.json")).is_err());
+        assert!(UsageIndex::open(&temp.config(), temp.config().join("projects").join("..").join("u.json")).is_err());
+        fs::create_dir_all(temp.cache().parent().unwrap()).unwrap();
+        fs::write(temp.cache(), "{not json").unwrap();
+        assert_eq!(temp.index().files(), 0);
+        fs::write(temp.cache(), r#"{"version":999}"#).unwrap();
+        assert_eq!(temp.index().files(), 0);
+    }
+
+    #[test]
+    fn does_not_double_count_a_shrunk_file() {
+        let temp = Temp::new("shrink");
+        let path = temp.session("p", "s1");
+        write(
+            &path,
+            &[
+                record("m1", "2026-12-05T09:00:00Z", "D:\\x", OPUS, 10, 1),
+                record("m2", "2026-12-05T09:10:00Z", "D:\\x", OPUS, 5, 1),
+            ],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        write(&path, &[record("m1", "2026-12-05T09:00:00Z", "D:\\x", OPUS, 10, 1)]);
+        index.update().unwrap();
+        assert_eq!(total(&index).messages, 2);
+        append(&path, &record("m3", "2026-12-05T09:20:00Z", "D:\\x", OPUS, 1, 1));
+        index.update().unwrap();
+        assert_eq!(total(&index).messages, 3);
+        assert_eq!(total(&index).usage.input, 16);
+    }
+
+    #[test]
+    fn drops_deleted_files_but_keeps_their_usage() {
+        let temp = Temp::new("deleted");
+        let path = temp.session("p", "s1");
+        write(&path, &[record("m1", "2026-12-05T09:00:00Z", "D:\\x", OPUS, 10, 1)]);
+        let mut index = temp.index();
+        index.update().unwrap();
+        fs::remove_file(&path).unwrap();
+        index.update().unwrap();
+        assert_eq!(index.files(), 0);
+        assert_eq!(total(&index).messages, 1);
+    }
+
+    #[test]
+    fn overview_uses_local_days() {
+        let temp = Temp::new("overview");
+        write(
+            &temp.session("p", "s1"),
+            &[
+                // With +9h: 12-06 00:30 (today), 12-05 23:00, 12-01 01:00, 11-29 09:00, 10-01.
+                record("m1", "2026-12-05T15:30:00Z", "D:\\x", OPUS, 1, 0),
+                record("m2", "2026-12-05T14:00:00Z", "D:\\x", OPUS, 2, 0),
+                record("m3", "2026-11-30T16:00:00Z", "D:\\x", OPUS, 4, 0),
+                record("m4", "2026-11-29T00:00:00Z", "D:\\x", OPUS, 8, 0),
+                record("m5", "2026-10-01T00:00:00Z", "D:\\x", "mystery-model", 16, 0),
+            ],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        let now = ms("2026-12-05T16:00:00Z");
+        let overview = index.overview(now, &fixed(9));
+        assert_eq!(overview.today.usage.input, 1);
+        assert_eq!(overview.week.usage.input, 1 + 2 + 4);
+        assert_eq!(overview.month.usage.input, 1 + 2 + 4 + 8);
+        assert_eq!(overview.calendar_month.usage.input, 1 + 2 + 4);
+        assert_eq!(overview.messages, 5);
+        assert_eq!(overview.files, 1);
+        assert_eq!(overview.first_at, Some(ms("2026-10-01T00:00:00Z")));
+        assert!(!overview.month.cost_partial);
+
+        let utc = index.overview(now, &fixed(0));
+        assert_eq!(utc.today.usage.input, 1 + 2);
+        assert_eq!(utc.calendar_month.usage.input, 1 + 2);
+        let all = index
+            .report(&query("2026-10-01", "2026-12-31", Grouping::Month), &fixed(0))
+            .unwrap();
+        assert!(all.total.cost_partial);
+        assert_eq!(all.models.last().unwrap().name, "mystery-model");
+    }
+
+    #[test]
+    fn series_cover_the_whole_range() {
+        let temp = Temp::new("series");
+        write(
+            &temp.session("p", "s1"),
+            &[
+                record("m1", "2026-12-02T10:00:00Z", "D:\\x", OPUS, 1, 0),
+                record("m2", "2026-12-04T10:00:00Z", "D:\\x", OPUS, 2, 0),
+                record("m3", "2027-01-02T10:00:00Z", "D:\\x", OPUS, 4, 0),
+            ],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        let zone = fixed(0);
+
+        let days = index.report(&query("2026-12-01", "2026-12-05", Grouping::Day), &zone).unwrap();
+        let labels: Vec<&str> = days.series.iter().map(|period| period.label.as_str()).collect();
+        assert_eq!(labels, ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"]);
+        let inputs: Vec<u64> = days.series.iter().map(|period| period.usage.input).collect();
+        assert_eq!(inputs, [0, 1, 0, 2, 0]);
+        assert_eq!(days.series[0].cost, None);
+        assert_eq!(days.total.messages, 2);
+
+        let weeks = index.report(&query("2026-11-25", "2026-12-10", Grouping::Week), &zone).unwrap();
+        let labels: Vec<&str> = weeks.series.iter().map(|period| period.label.as_str()).collect();
+        assert_eq!(labels, ["2026-W48", "2026-W49", "2026-W50"]);
+        let monday = day_of(NaiveDate::from_ymd_opt(2026, 11, 30).unwrap());
+        assert_eq!((weeks.series[1].start, weeks.series[1].end), (monday, monday + 6));
+        assert_eq!(weeks.series[0].start, parse_day("2026-11-25").unwrap());
+        assert_eq!(weeks.series[2].end, parse_day("2026-12-10").unwrap());
+        assert_eq!(weeks.series.iter().map(|period| period.messages).collect::<Vec<_>>(), [0, 2, 0]);
+
+        let months = index.report(&query("2026-11-15", "2027-01-10", Grouping::Month), &zone).unwrap();
+        let labels: Vec<&str> = months.series.iter().map(|period| period.label.as_str()).collect();
+        assert_eq!(labels, ["2026-11", "2026-12", "2027-01"]);
+        assert_eq!(months.series.iter().map(|period| period.usage.input).collect::<Vec<_>>(), [0, 3, 4]);
+
+        assert!(index.report(&query("2026-12-05", "2026-12-01", Grouping::Day), &zone).is_err());
+        assert!(index.report(&query("2026-13-01", "2026-12-01", Grouping::Day), &zone).is_err());
+        assert!(index.report(&query("1900-01-01", "2026-12-01", Grouping::Day), &zone).is_err());
+    }
+
+    #[test]
+    fn heatmap_uses_local_weekday_and_hour() {
+        let temp = Temp::new("heatmap");
+        write(
+            &temp.session("p", "s1"),
+            &[record("m1", "2026-12-05T09:30:00Z", "D:\\x", OPUS, 1000, 100)],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        // 2026-12-05 is a Saturday; +9h puts it at 18:30.
+        let report = index.report(&query("2026-12-05", "2026-12-05", Grouping::Day), &fixed(9)).unwrap();
+        assert_eq!(report.heatmap.tokens[5][18], 1100);
+        assert!(report.heatmap.cost[5][18] > 0.0);
+        assert_eq!(report.heatmap.tokens.iter().flatten().sum::<u64>(), 1100);
+    }
+
+    #[test]
+    fn five_hour_blocks() {
+        let temp = Temp::new("blocks");
+        write(
+            &temp.session("p", "s1"),
+            &[
+                record("m1", "2026-12-05T10:20:00Z", "D:\\x", OPUS, 1_000_000, 0),
+                record("m2", "2026-12-05T11:00:00Z", "D:\\x", OPUS, 1_000_000, 0),
+                record("m3", "2026-12-05T15:10:00Z", "D:\\x", OPUS, 1_000_000, 0),
+            ],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        let unit = cost_usd(
+            OPUS,
+            &Usage {
+                input: 1_000_000,
+                ..Usage::default()
+            },
+        )
+        .unwrap();
+
+        let first = index.overview(ms("2026-12-05T14:00:00Z"), &fixed(0)).block.unwrap();
+        assert_eq!((first.start, first.end), (ms("2026-12-05T10:00:00Z"), ms("2026-12-05T15:00:00Z")));
+        assert_eq!(first.usage.input, 2_000_000);
+        assert_eq!(first.last_at, ms("2026-12-05T11:00:00Z"));
+
+        let now = ms("2026-12-05T16:20:00Z");
+        let block = index.overview(now, &fixed(0)).block.unwrap();
+        assert_eq!((block.start, block.end), (ms("2026-12-05T15:00:00Z"), ms("2026-12-05T20:00:00Z")));
+        assert!((block.cost.unwrap() - unit).abs() < 1e-9);
+        let burn = unit / (70.0 / 60.0);
+        assert!((block.burn_per_hour.unwrap() - burn).abs() < 1e-9);
+        assert!((block.projected.unwrap() - (unit + burn * 220.0 / 60.0)).abs() < 1e-9);
+
+        let fresh = index.overview(ms("2026-12-05T15:10:30Z"), &fixed(0)).block.unwrap();
+        assert_eq!((fresh.burn_per_hour, fresh.projected), (None, None));
+        assert!(index.overview(ms("2026-12-05T20:00:00Z"), &fixed(0)).block.is_none());
+        assert!(index.overview(ms("2026-12-05T09:00:00Z"), &fixed(0)).block.is_none());
+    }
+
+    #[test]
+    fn counts_skill_and_agent_calls() {
+        let temp = Temp::new("tools");
+        let main = temp.session("p", "s1");
+        write(
+            &main,
+            &[
+                tool("t1", "2026-12-04T10:00:00Z", "Skill", json!({"skill": "review"})),
+                tool("t2", "2026-12-02T10:00:00Z", "Skill", json!({"skill": "review"})),
+                tool("t3", "2026-11-25T10:00:00Z", "Agent", json!({"subagent_type": "explore"})),
+                tool("t4", "2026-12-05T08:00:00Z", "Task", json!({"subagent_type": "planner"})),
+                tool("t5", "2026-12-05T08:30:00Z", "Agent", json!({"description": "x"})),
+                tool("t6", "2026-12-05T08:40:00Z", "Bash", json!({"command": "ls"})),
+            ],
+        );
+        // A forked subagent repeats its parent's message: not a second call.
+        write(
+            &temp.subagent("p", "s1", "a1"),
+            &[tool("t1", "2026-12-04T10:00:00Z", "Skill", json!({"skill": "review"}))],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        let now = ms("2026-12-05T12:00:00Z");
+        let week = index.tool_uses(now, 7);
+        assert_eq!(
+            week[0],
+            ToolUses {
+                kind: ToolKind::Skill,
+                name: "review".into(),
+                count: 2,
+                last_used: ms("2026-12-04T10:00:00Z")
+            }
+        );
+        let names: Vec<&str> = week.iter().map(|uses| uses.name.as_str()).collect();
+        assert_eq!(names, ["review", "general-purpose", "planner"]);
+        assert!(week[1..].iter().all(|uses| uses.kind == ToolKind::Agent && uses.count == 1));
+        let month = index.tool_uses(now, 30);
+        assert!(month.iter().any(|uses| uses.name == "explore"));
+        assert_eq!(serde_json::to_value(&week[0]).unwrap()["kind"], "skill");
+        assert_eq!(serde_json::to_value(&week[0]).unwrap()["lastUsed"], ms("2026-12-04T10:00:00Z"));
+    }
+
+    #[test]
+    fn exports_csv_and_json() {
+        let temp = Temp::new("export");
+        let cwd = "D:\\a,\"b\"\nc";
+        write(
+            &temp.session("p", "s1"),
+            &[
+                record("m1", "2026-12-05T09:00:00Z", cwd, OPUS, 10, 1),
+                record("m2", "2026-12-05T10:00:00Z", cwd, OPUS, 5, 1),
+                record("m3", "2026-12-04T09:00:00Z", "D:\\plain", "mystery-model", 1, 1),
+            ],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        let q = query("2026-12-01", "2026-12-31", Grouping::Day);
+        let csv = index.export(&q, ExportFormat::Csv, &fixed(0)).unwrap();
+        assert!(csv.starts_with("date,project,model,"));
+        assert!(csv.contains("2026-12-04,D:\\plain,mystery-model,1,1,0,0,0,2,,1\n"));
+        assert!(csv.contains(&format!("2026-12-05,\"D:\\a,\"\"b\"\"\nc\",{OPUS},15,2,0,0,0,17,")));
+
+        let json = index.export(&q, ExportFormat::Json, &fixed(0)).unwrap();
+        let rows: Vec<Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["project"], cwd);
+        assert_eq!(rows[1]["input"], 15);
+        assert_eq!(rows[1]["messages"], 2);
+        assert!(rows[0]["estimatedCostUsd"].is_null());
+
+        let file = temp.0.join("out.csv");
+        write_export(&file, &csv).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), csv);
+        assert!(matches!(serde_json::from_str::<ExportFormat>("\"csv\""), Ok(ExportFormat::Csv)));
+    }
+
+    #[test]
+    fn lists_the_most_expensive_sessions() {
+        let temp = Temp::new("sessions");
+        for n in 1..=22u64 {
+            let at = format!("2026-12-05T{:02}:00:00Z", n % 24);
+            write(
+                &temp.session("p", &format!("s{n:02}")),
+                &[record(&format!("m{n}"), &at, &format!("D:\\p{n}"), OPUS, n * 1000, 0)],
+            );
+        }
+        let mut index = temp.index();
+        index.update().unwrap();
+        let report = index.report(&query("2026-12-05", "2026-12-05", Grouping::Day), &fixed(0)).unwrap();
+        assert_eq!(report.sessions.len(), 20);
+        let ids: Vec<&str> = report.sessions.iter().take(3).map(|session| session.session_id.as_str()).collect();
+        assert_eq!(ids, ["s22", "s21", "s20"]);
+        assert_eq!(report.sessions[0].project, "D:\\p22");
+        assert_eq!(report.sessions[0].first_at, ms("2026-12-05T22:00:00Z"));
+        assert_eq!(report.projects[0].name, "D:\\p22");
+        assert_eq!(report.projects.len(), 22);
+        let value = serde_json::to_value(&report).unwrap();
+        assert!(value["sessions"][0]["sessionId"].is_string());
+        assert!(value["heatmap"]["cost"][5].is_array());
+    }
+
+    #[test]
+    fn local_time_parts() {
+        assert_eq!(
+            LocalTime::from_local_ms(0),
+            LocalTime {
+                day: 0,
+                weekday: 3,
+                hour: 0
+            }
+        );
+        assert_eq!(
+            LocalTime::from_local_ms(-1),
+            LocalTime {
+                day: -1,
+                weekday: 2,
+                hour: 23
+            }
+        );
+        let saturday = fixed(0)(ms("2026-12-05T09:30:00Z"));
+        assert_eq!((saturday.weekday, saturday.hour), (5, 9));
+        let now = ms("2026-12-05T12:00:00Z");
+        assert!((local_time(now).day - fixed(0)(now).day).abs() <= 1);
+    }
+}
