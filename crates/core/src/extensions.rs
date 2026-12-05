@@ -5,7 +5,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-const TRASH: &str = "agent-gui-trash";
+/// Where a deleted skill or agent goes, next to the folder it was in.
+const TRASH: &str = "agent-dash-trash";
+/// The same folder under the app's first name. v0.0.1 moved deletions here; they are still listed and restored,
+/// and nothing new is put in it.
+const LEGACY_TRASH: &str = "agent-gui-trash";
+const TRASH_FOLDERS: [&str; 2] = [TRASH, LEGACY_TRASH];
 const MAX_DESCRIPTION: usize = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -86,11 +91,11 @@ pub fn roots(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<Root> {
     roots
 }
 
-/// Trash folders that exist: one per `.claude` folder something was deleted from.
+/// Trash folders that exist, under either name: per `.claude` folder something was deleted from.
 pub fn trash_dirs(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<PathBuf> {
     roots(config_dir, project_dirs)
         .into_iter()
-        .map(|root| root.base.join(TRASH))
+        .flat_map(|root| TRASH_FOLDERS.map(|folder| root.base.join(folder)))
         .filter(|dir| dir.is_dir())
         .collect()
 }
@@ -253,7 +258,7 @@ pub(crate) fn frontmatter(text: &str) -> Meta {
     }
 }
 
-/// Moves a skill or agent into `<root>/agent-gui-trash/<millis>/…`. A symlinked skill moves as a link; its target stays.
+/// Moves a skill or agent into `<root>/agent-dash-trash/<millis>/…`. A symlinked skill moves as a link; its target stays.
 pub fn remove(config_dir: &Path, project_dirs: &[PathBuf], id: &str) -> Result<TrashItem, String> {
     let item = list(config_dir, project_dirs)
         .into_iter()
@@ -285,34 +290,36 @@ pub fn remove(config_dir: &Path, project_dirs: &[PathBuf], id: &str) -> Result<T
         remove_empty(&stamp_dir);
         return Err(format!("could not move {}: {error}", item.path));
     }
-    Ok(trash_item(&root, stamp, &relative, item.kind, item.name))
+    Ok(trash_item(&root, TRASH, stamp, &relative, item.kind, item.name))
 }
 
 pub fn trash(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<TrashItem> {
     let mut items = Vec::new();
     for root in roots(config_dir, project_dirs) {
-        let Ok(stamps) = fs::read_dir(root.base.join(TRASH)) else {
-            continue;
-        };
-        for stamp_dir in stamps.flatten() {
-            let Some(stamp) = stamp_dir.file_name().to_str().and_then(|name| name.parse::<u64>().ok()) else {
+        for trash in TRASH_FOLDERS {
+            let Ok(stamps) = fs::read_dir(root.base.join(trash)) else {
                 continue;
             };
-            for kind in [Kind::Skill, Kind::Agent] {
-                let folder = stamp_dir.path().join(kind.folder());
-                let entries = match kind {
-                    Kind::Skill => fs::read_dir(&folder)
-                        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-                        .unwrap_or_default(),
-                    Kind::Agent => markdown_files(&folder, 2),
+            for stamp_dir in stamps.flatten() {
+                let Some(stamp) = stamp_dir.file_name().to_str().and_then(|name| name.parse::<u64>().ok()) else {
+                    continue;
                 };
-                for path in entries {
-                    let Ok(relative) = path.strip_prefix(stamp_dir.path()) else {
-                        continue;
+                for kind in [Kind::Skill, Kind::Agent] {
+                    let folder = stamp_dir.path().join(kind.folder());
+                    let entries = match kind {
+                        Kind::Skill => fs::read_dir(&folder)
+                            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+                            .unwrap_or_default(),
+                        Kind::Agent => markdown_files(&folder, 2),
                     };
-                    let base = if kind == Kind::Skill { path.file_name() } else { path.file_stem() };
-                    let name = base.map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                    items.push(trash_item(&root, stamp, relative, kind, name));
+                    for path in entries {
+                        let Ok(relative) = path.strip_prefix(stamp_dir.path()) else {
+                            continue;
+                        };
+                        let base = if kind == Kind::Skill { path.file_name() } else { path.file_stem() };
+                        let name = base.map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                        items.push(trash_item(&root, trash, stamp, relative, kind, name));
+                    }
                 }
             }
         }
@@ -321,8 +328,8 @@ pub fn trash(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<TrashItem> {
     items
 }
 
-fn trash_item(root: &Root, stamp: u64, relative: &Path, kind: Kind, name: String) -> TrashItem {
-    let trashed = root.base.join(TRASH).join(stamp.to_string()).join(relative);
+fn trash_item(root: &Root, trash: &str, stamp: u64, relative: &Path, kind: Kind, name: String) -> TrashItem {
+    let trashed = root.base.join(trash).join(stamp.to_string()).join(relative);
     let restore_to = root.base.join(relative);
     TrashItem {
         id: trashed.to_string_lossy().into_owned(),
@@ -351,9 +358,10 @@ pub fn restore(config_dir: &Path, project_dirs: &[PathBuf], id: &str) -> Result<
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     fs::rename(&item.id, &restore_to).map_err(|error| error.to_string())?;
-    let stamp_dir = Path::new(&item.id)
-        .ancestors()
-        .find(|dir| dir.parent().is_some_and(|parent| parent.ends_with(TRASH)));
+    let stamp_dir = Path::new(&item.id).ancestors().find(|dir| {
+        dir.parent()
+            .is_some_and(|parent| TRASH_FOLDERS.iter().any(|folder| parent.ends_with(folder)))
+    });
     if let Some(stamp_dir) = stamp_dir {
         remove_empty(stamp_dir);
     }
@@ -385,7 +393,7 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("agent-gui-ext-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("agent-dash-ext-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -513,9 +521,53 @@ name: solo
         assert!(project.join(".claude").join("agents").join("team").join("lead.md").is_file());
         assert!(trash(&config, &projects).is_empty());
         assert!(fs::read_dir(config.join(TRASH)).unwrap().next().is_none());
+        assert!(
+            !config.join(LEGACY_TRASH).exists(),
+            "nothing new goes to the folder of the old name"
+        );
 
         fs::remove_dir_all(&config).unwrap();
         fs::remove_dir_all(&project).unwrap();
+    }
+
+    #[test]
+    fn restores_what_the_first_version_deleted() {
+        let config = temp("legacy");
+        let old = config.join(LEGACY_TRASH).join("1700000000000");
+        fs::create_dir_all(old.join("skills").join("pdf")).unwrap();
+        fs::write(old.join("skills").join("pdf").join("SKILL.md"), "---\nname: pdf\n---\n").unwrap();
+        fs::create_dir_all(old.join("agents")).unwrap();
+        fs::write(old.join("agents").join("reviewer.md"), "---\nname: reviewer\n---\n").unwrap();
+        fs::create_dir_all(config.join("skills").join("csv")).unwrap();
+        fs::write(config.join("skills").join("csv").join("SKILL.md"), "---\nname: csv\n---\n").unwrap();
+
+        let csv = list(&config, &[]).into_iter().find(|item| item.name == "csv").unwrap();
+        let deleted = remove(&config, &[], &csv.id).unwrap();
+        assert!(
+            Path::new(&deleted.id).starts_with(config.join(TRASH)),
+            "a new deletion goes to the new folder"
+        );
+
+        let items = trash(&config, &[]);
+        let names: Vec<_> = items.iter().map(|item| (item.name.as_str(), item.deleted_at)).collect();
+        assert_eq!(names.len(), 3);
+        assert!(names.contains(&("pdf", 1_700_000_000_000)) && names.contains(&("reviewer", 1_700_000_000_000)));
+        assert_eq!(trash_dirs(&config, &[]), vec![config.join(TRASH), config.join(LEGACY_TRASH)]);
+
+        for item in items {
+            assert!(item.restorable);
+            restore(&config, &[], &item.id).unwrap();
+        }
+        assert!(config.join("skills").join("pdf").join("SKILL.md").is_file());
+        assert!(config.join("agents").join("reviewer.md").is_file());
+        assert!(config.join("skills").join("csv").join("SKILL.md").is_file());
+        assert!(trash(&config, &[]).is_empty());
+        assert!(
+            fs::read_dir(config.join(LEGACY_TRASH)).unwrap().next().is_none(),
+            "the emptied time folder is removed"
+        );
+
+        fs::remove_dir_all(&config).unwrap();
     }
 
     #[cfg(unix)]

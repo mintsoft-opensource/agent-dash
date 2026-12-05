@@ -1,8 +1,8 @@
-# AGENT-DASH (agent-gui)
+# AGENT-DASH (agent-dash)
 
 로컬 Claude Code 세션 전체와 스킬·에이전트, 사용량, 시스템 부하를 보는 크로스플랫폼(macOS·Windows·Linux) 데스크톱 GUI. 스택·디자인·규칙은 형제 프로젝트 `pm2-gui`, `btop-gui`와 같다.
 사용자용 설명은 `README.md`, 요구사항은 `docs/PRD.md`, 이 파일은 구조와 개발 규칙·함정만 둔다.
-사용자에게 보이는 이름은 **AGENT-DASH**(`src-tauri/src/shell.rs`의 `APP_NAME`, 창 제목, 트레이, 알림)다. crate·패키지·식별자·폴더·localStorage 키·`agent-gui-trash`는 아직 `agent-gui`이며 따로 바꾼다.
+사용자에게 보이는 이름은 **AGENT-DASH**(`src-tauri/src/shell.rs`의 `APP_NAME`, 창 제목, 트레이, 알림)다. 머신 이름은 `agent-dash`다: crate `agent-dash-core`·`agent-dash`(lib `agent_dash_lib`), productName `agent-dash`, 식별자 `com.mintsoft.agentdash`, npm 패키지 `agent-dash`·`agent-dash-ui`, localStorage 키 `agent-dash.*`, 휴지통 `agent-dash-trash`. 옛 이름 `agent-gui`는 호환 코드 두 곳에만 남는다: 옛 localStorage 키를 한 번 옮기는 `ui/lib/storage.ts`, 옛 휴지통 `agent-gui-trash`를 읽고 복원하는 `extensions.rs`의 `LEGACY_TRASH`(새 삭제는 넣지 않는다).
 
 ## 구조
 | 경로 | 역할 |
@@ -20,7 +20,7 @@
 | `crates/core/src/store.rs` | 앱 자체 JSON 파일(환경설정, 창 위치) 읽기·쓰기. 앱 데이터 폴더 전용 |
 | `crates/core/src/extensions.rs` | 스킬·에이전트 목록(사용자·실행 중 세션의 프로젝트·플러그인), 휴지통 이동·복원 |
 | `crates/core/src/open.rs` | 터미널/폴더 열기, 허용된 링크 열기 (OS별 후보를 `Command::args`로 순서대로 시도) |
-| `crates/core/examples/snapshot.rs` | 실데이터 확인용: `cargo run -p agent-gui-core --example snapshot` |
+| `crates/core/examples/snapshot.rs` | 실데이터 확인용: `cargo run -p agent-dash-core --example snapshot` |
 | `src-tauri/src/lib.rs` | Tauri 2 셸. 스레드 둘: 스냅샷 루프(`snapshot` emit, 트레이 갱신)와 시스템 샘플러(`system` emit). 세션·확장·recent 커맨드 |
 | `src-tauri/src/usage.rs` | 인덱서 스레드(Condvar로 깨움)와 `usage_*` 커맨드. `Monitor` 락을 잡지 않는다 |
 | `src-tauri/src/shell.rs` | 창(닫으면 트레이로, 위치·크기 저장), 트레이 메뉴, 네이티브 다이얼로그(`rfd`), 환경설정(`set_prefs`), autostart, zoom |
@@ -52,16 +52,17 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 npm --prefix ui run typecheck && npm --prefix ui test
-npm run dev                              # Next dev :3458 + Tauri
+npm run dev                              # Next dev :3462 + Tauri
 npx tauri build
 ```
+- dev 포트는 3462다(`ui/package.json`의 `dev`와 `src-tauri/tauri.conf.json`의 `devUrl`을 함께 바꾼다). 형제 프로젝트 mint-ui가 3458을 쓰므로 겹치면 한 앱이 다른 앱의 UI를 띄운다.
 - `src-tauri`는 `ui/out`을 임베드한다. Rust만 빌드할 때도 `npm --prefix ui run build`가 먼저 필요하다.
 - UI 도구(vitest/rolldown)는 Node `^20.19 || >=22.12`가 필요하다. 낮으면 optional 네이티브 바인딩이 설치되지 않아 vitest가 `rolldown-binding` 에러로 죽는다.
 - `tauri-plugin-dialog`·`tauri-plugin-window-state`는 Rust 1.94를 요구해 쓰지 않는다. 다이얼로그는 `rfd`, 창 위치는 `shell.rs`가 직접 저장한다.
 
 ## 규칙
 - 파일 읽기·프로세스 조회·외부 실행·파일 이동은 `crates/core`에만 둔다. UI는 id만 넘기고, Rust가 목록을 다시 만들어 그 id를 찾는다(임의 경로 접근 방지).
-- Claude Code 파일에는 쓰지 않는다. 예외는 스킬·에이전트 삭제/복원(같은 볼륨 안 `agent-gui-trash/`로 rename)뿐이다. 영구 삭제 기능은 두지 않는다.
+- Claude Code 파일에는 쓰지 않는다. 예외는 스킬·에이전트 삭제/복원(같은 볼륨 안 `agent-dash-trash/`로 rename)뿐이다. 영구 삭제 기능은 두지 않는다.
 - 앱이 쓰는 파일(사용량 캐시 `usage-<hash>.json`, 환경설정, 창 위치)은 Tauri 앱 데이터 폴더에만 둔다. 설정 디렉터리(`~/.claude`) 아래에는 절대 두지 않는다.
 - 링크로 설치된 스킬은 링크만 옮긴다. 플러그인 항목은 삭제하지 않고 `claude plugin uninstall` 명령만 안내한다.
 - 내부 pipe/소켓(`messagingSocketPath`)에 연결하지 않는다. `sessions/*.key`는 읽지 않는다.

@@ -1,4 +1,5 @@
 import type { SortKey } from './sessions';
+import { readStored } from './storage';
 
 /** What the window looked like last time: remembered between runs, separate from the user's settings. */
 export type Tab = 'sessions' | 'extensions' | 'usage' | 'system';
@@ -57,7 +58,8 @@ export function toggleCollapsed(collapsed: string[], id: string): string[] {
   return collapsed.includes(id) ? collapsed.filter((item) => item !== id) : [...collapsed, id];
 }
 
-const STORAGE_KEY = 'agent-gui.layout';
+const STORAGE_KEY = 'agent-dash.layout';
+const LEGACY_STORAGE_KEY = 'agent-gui.layout';
 let current: Layout = DEFAULT_LAYOUT;
 let loaded = false;
 const listeners = new Set<() => void>();
@@ -66,7 +68,7 @@ export function getLayout(): Layout {
   if (!loaded && typeof window !== 'undefined') {
     loaded = true;
     try {
-      current = sanitizeLayout(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}'));
+      current = sanitizeLayout(JSON.parse(readStored(localStorage, STORAGE_KEY, LEGACY_STORAGE_KEY) ?? '{}'));
     } catch {
       current = DEFAULT_LAYOUT;
     }

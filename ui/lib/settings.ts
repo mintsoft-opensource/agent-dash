@@ -1,3 +1,5 @@
+import { readStored } from './storage';
+
 export type Theme = 'phosphor' | 'amber' | 'matrix';
 export type Appearance = 'system' | 'light' | 'dark';
 export type Density = 'comfortable' | 'compact';
@@ -62,7 +64,8 @@ export const MAX_MONEY = 1_000_000;
 /** Session sources the app can read. Other agent CLIs are not supported yet. */
 export const SOURCES: { id: string; label: string; note: string }[] = [{ id: 'claude', label: 'Claude Code', note: 'Sessions, transcripts, skills and agents of the Claude Code folder' }];
 
-const STORAGE_KEY = 'agent-gui.settings';
+const STORAGE_KEY = 'agent-dash.settings';
+const LEGACY_STORAGE_KEY = 'agent-gui.settings';
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -153,7 +156,7 @@ export function getSettings(): Settings {
   if (!loaded && typeof window !== 'undefined') {
     loaded = true;
     try {
-      current = sanitize(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}'));
+      current = sanitize(JSON.parse(readStored(localStorage, STORAGE_KEY, LEGACY_STORAGE_KEY) ?? '{}'));
     } catch {
       current = DEFAULT_SETTINGS;
     }

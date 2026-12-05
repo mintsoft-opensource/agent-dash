@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use agent_gui_core::store;
-use agent_gui_core::usage::{ExportFormat, Overview, Query, Report, ToolUses, UsageIndex, local_time, write_export};
+use agent_dash_core::store;
+use agent_dash_core::usage::{ExportFormat, Overview, Query, Report, ToolUses, UsageIndex, local_time, write_export};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 

@@ -40,14 +40,16 @@ Choose another Claude Code folder in Settings, or set `CLAUDE_CONFIG_DIR` before
 
 The **usage index** (a cache of per-day totals built in the background from every transcript) and the app's preferences live in the app's own data folder, never inside the Claude Code folder.
 
-**Deleting** a skill or agent moves it to an `agent-gui-trash/<time>/` folder next to it (`~/.claude/agent-gui-trash` or `<project>/.claude/agent-gui-trash`), so it can be restored from the app. A skill installed as a link moves only the link; the folder it points to stays. Plugin items are listed read-only — remove the plugin with `claude plugin uninstall <plugin>`. Running sessions pick up the change after a restart. Nothing is ever deleted for good.
+**Upgrading from v0.0.1 (agent-gui):** the app identifier changed to `com.mintsoft.agentdash`, so the app data folder is a new one. The usage index is rebuilt from the transcripts on first start, and preferences and the window position start from their defaults. Nothing in the Claude Code folder is touched.
+
+**Deleting** a skill or agent moves it to an `agent-dash-trash/<time>/` folder next to it (`~/.claude/agent-dash-trash` or `<project>/.claude/agent-dash-trash`), so it can be restored from the app. Items the first release (v0.0.1, then called agent-gui) moved to `agent-gui-trash/` are still listed and can be restored. A skill installed as a link moves only the link; the folder it points to stays. Plugin items are listed read-only — remove the plugin with `claude plugin uninstall <plugin>`. Running sessions pick up the change after a restart. Nothing is ever deleted for good.
 
 ## Development
 ```bash
 npm ci && npm --prefix ui ci
-npm run dev                        # Desktop app (Next dev server + Tauri)
+npm run dev                        # Desktop app (Next dev server on :3462 + Tauri)
 cargo test --workspace && npm --prefix ui test
-cargo run -p agent-gui-core --example snapshot   # Print what the app sees, as JSON
+cargo run -p agent-dash-core --example snapshot   # Print what the app sees, as JSON
 npm run build                      # Installer for the current OS
 ```
 The UI toolchain needs Node `^20.19` or `>=22.12`.

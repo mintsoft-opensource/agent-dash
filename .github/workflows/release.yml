@@ -58,7 +58,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ env.TAG }}
-          releaseName: agent-gui ${{ env.TAG }}
+          releaseName: AGENT-DASH ${{ env.TAG }}
           releaseBody: See the assets below for desktop installers.
           releaseDraft: true
           prerelease: false

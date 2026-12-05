@@ -1,6 +1,6 @@
 [package]
-name = "agent-gui-core"
-description = "Reads local Claude Code sessions for the agent-gui app"
+name = "agent-dash-core"
+description = "Reads local Claude Code sessions for the AGENT-DASH app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

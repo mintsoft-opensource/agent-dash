@@ -1,9 +1,9 @@
 {
-  "name": "agent-gui-ui",
+  "name": "agent-dash-ui",
   "private": true,
   "version": "0.1.0",
   "scripts": {
-    "dev": "next dev -p 3458",
+    "dev": "next dev -p 3462",
     "build": "next build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

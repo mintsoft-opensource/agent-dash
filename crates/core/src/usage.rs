@@ -1312,7 +1312,7 @@ mod tests {
 
     impl Temp {
         fn new(name: &str) -> Temp {
-            let dir = std::env::temp_dir().join(format!("agent-gui-usage-{}-{name}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("agent-dash-usage-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(dir.join("claude").join("projects")).unwrap();
             Temp(dir)

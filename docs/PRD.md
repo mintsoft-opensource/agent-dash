@@ -1,6 +1,6 @@
 # AGENT-DASH PRD
 
-> 앱 이름은 AGENT-DASH. crate·패키지·폴더 이름은 아직 `agent-gui`다.
+> 앱 이름은 AGENT-DASH, crate·패키지·식별자 이름은 `agent-dash`다(v0.0.1까지는 `agent-gui`).
 
 > 로컬에서 실행 중인 Claude Code 세션 전체와 설치된 스킬·에이전트, 사용량, 시스템 부하를 한 창에서 보고 관리하는 크로스플랫폼(macOS·Windows·Linux) 데스크톱 GUI.
 > 형제 프로젝트: `pm2-gui`, `btop-gui` (같은 스택·디자인). Anthropic과 무관한 독립 프로젝트.
@@ -68,7 +68,7 @@
    - 오른쪽 상세: 고정 헤더(에이전트, 이름, 제목, 상태, context gauge, 추정 비용, COPY RESUME / TERMINAL / FOLDER) + 탭(Ctrl/⌘+1–6, `[` `]`, 선택은 앱 단위로 저장).
      ACTIVITY(현재 턴, 실행 중 툴, 마지막 툴, 턴별 타임라인 + YOU/AI/TOOL/ERR 필터) · TOKENS(종류별, cache hit ratio, 모델별, 5분 bucket 추이, context 크기와 compaction) · COST(종류별·모델별, 추이, $/h, 오늘 합계 대비, 적용 단가) · AGENTS(서브에이전트 표) · TOOLS & FILES(툴 순위와 실패, 만진 파일, 실패 호출) · SYSTEM(프로세스 트리 CPU·메모리, 자식 프로세스).
    - 아래 **EVENTS** 접이식 strip: 세션 시작·종료, 턴 종료, 입력 대기.
-4. **스킬·에이전트 탭**: 종류·범위 필터, 30일 호출 횟수·마지막 사용, "unused 30d" 필터, 플러그인별 접이식 그룹, 삭제(확인 대화상자 → `agent-gui-trash/<시각>/`로 이동), 휴지통 복원. 링크는 링크만 이동, 플러그인 항목은 읽기 전용.
+4. **스킬·에이전트 탭**: 종류·범위 필터, 30일 호출 횟수·마지막 사용, "unused 30d" 필터, 플러그인별 접이식 그룹, 삭제(확인 대화상자 → `agent-dash-trash/<시각>/`로 이동, 옛 `agent-gui-trash/`도 읽어 복원), 휴지통 복원. 링크는 링크만 이동, 플러그인 항목은 읽기 전용.
 5. **사용량 탭**: 기간(오늘 / 7일 / 30일 / 직접 지정), 묶음(일 / 주 / 월), 프로젝트·모델·에이전트별 표, 상위 세션, 시간 × 요일 heatmap, CSV / JSON 내보내기, 인덱싱 진행률.
 6. **시스템 탭**: CPU(전체·코어별), 메모리, swap, 디스크, 네트워크, 세션별 프로세스 트리 부하. 최근 10분.
 7. **설정**: General(갱신 주기 1–60초, 로그인 시 실행, 트레이로 닫기, 항상 위) · Appearance(테마, 밀도, 글자 크기, accent, 모션 줄이기) · Notifications(규칙별 on/off, 임계값, 방해 금지 시간, 소리) · Budget(일·월 예산) · Data(설정 폴더, 인덱스 재구성, 단가표, 휴지통) · Agents · About(버전, 업데이트 확인). 모두 저장되고 Reset to defaults가 있다.

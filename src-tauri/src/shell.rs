@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use agent_gui_core::recent::Recent;
-use agent_gui_core::{Monitor, PriceRow, Snapshot, Target, config_dir, open, open_link, price_table, skills, store, validate_config_dir};
+use agent_dash_core::recent::Recent;
+use agent_dash_core::{Monitor, PriceRow, Snapshot, Target, config_dir, open, open_link, price_table, skills, store, validate_config_dir};
 use serde::{Deserialize, Serialize};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn every_app_link_is_a_web_link() {
         for link in [Link::Repository, Link::Releases, Link::Issues] {
-            assert!(agent_gui_core::is_web_link(&link_url(link)), "{link:?}");
+            assert!(agent_dash_core::is_web_link(&link_url(link)), "{link:?}");
         }
         assert!(link_url(Link::Releases).ends_with("/agent-dash/releases"));
     }

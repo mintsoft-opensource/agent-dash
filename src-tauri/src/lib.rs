@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use agent_gui_core::recent::{Recent, RecentSession};
-use agent_gui_core::system::{Sampler, SystemSample};
-use agent_gui_core::{Event, Extension, Monitor, SessionStats, Subagent, Target, TrashItem, open, skills};
+use agent_dash_core::recent::{Recent, RecentSession};
+use agent_dash_core::system::{Sampler, SystemSample};
+use agent_dash_core::{Event, Extension, Monitor, SessionStats, Subagent, Target, TrashItem, open, skills};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 

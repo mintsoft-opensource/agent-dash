@@ -1320,7 +1320,7 @@ mod tests {
 
     #[test]
     fn tails_only_complete_new_lines() {
-        let dir = std::env::temp_dir().join(format!("agent-gui-tail-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("agent-dash-tail-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.jsonl");
         fs::write(&path, "one\ntw").unwrap();

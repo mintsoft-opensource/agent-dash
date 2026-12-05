@@ -180,8 +180,8 @@ describe('timeline', () => {
   });
 
   it('keeps the end of a long path when the middle is cut', () => {
-    expect(splitMiddle('Read · C:\\Users\\me\\AppData\\Local\\Temp\\claude\\scratchpad\\agent-gui.png')).toEqual(['Read · C:\\Users\\me\\AppData\\Local\\Temp\\claude', '\\scratchpad\\agent-gui.png']);
-    expect(splitMiddle('Read · /home/me/projects/agent-gui/crates/core/src/a-long-file-name-for-a-module.rs')).toEqual(['Read · /home/me/projects/agent-gui/crates/core/src', '/a-long-file-name-for-a-module.rs']);
+    expect(splitMiddle('Read · C:\\Users\\me\\AppData\\Local\\Temp\\claude\\scratchpad\\agent-dash.png')).toEqual(['Read · C:\\Users\\me\\AppData\\Local\\Temp\\claude', '\\scratchpad\\agent-dash.png']);
+    expect(splitMiddle('Read · /home/me/projects/agent-dash/crates/core/src/a-long-file-name-for-a-module.rs')).toEqual(['Read · /home/me/projects/agent-dash/crates/core/src', '/a-long-file-name-for-a-module.rs']);
     expect(splitMiddle('Bash · short one')).toEqual(['Bash · short one', '']);
     expect(splitMiddle('Bash · a long description without any path separator in the text at all')).toEqual(['Bash · a long description without any path separator in the text at all', '']);
     const [head, tail] = splitMiddle('Edit · /a/b/' + 'x'.repeat(80));
@@ -350,17 +350,17 @@ describe('layout', () => {
 
 describe('command palette', () => {
   const commands = [
-    { group: 'Session', label: 'agent-gui — Usage tab work', keywords: 'D:\\workspace main' },
+    { group: 'Session', label: 'agent-dash — Usage tab work', keywords: 'D:\\workspace main' },
     { group: 'Go to', label: 'Usage' },
     { group: 'Action', label: 'Open settings', keywords: 'preferences theme' },
-    { group: 'Action', label: 'Copy resume command of agent-gui' },
+    { group: 'Action', label: 'Copy resume command of agent-dash' },
   ];
 
   it('matches every word and ranks label matches first', () => {
     expect(filterCommands(commands, '')).toBe(commands);
-    expect(filterCommands(commands, 'usage').map((command) => command.label)).toEqual(['Usage', 'agent-gui — Usage tab work']);
+    expect(filterCommands(commands, 'usage').map((command) => command.label)).toEqual(['Usage', 'agent-dash — Usage tab work']);
     expect(filterCommands(commands, 'THEME').map((command) => command.label)).toEqual(['Open settings']);
-    expect(filterCommands(commands, 'agent copy').map((command) => command.label)).toEqual(['Copy resume command of agent-gui']);
+    expect(filterCommands(commands, 'agent copy').map((command) => command.label)).toEqual(['Copy resume command of agent-dash']);
     expect(filterCommands(commands, 'action').length).toBe(2);
     expect(filterCommands(commands, 'nothing here')).toEqual([]);
   });

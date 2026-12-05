@@ -314,7 +314,7 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
           })}
         </div>
         <p className="mt-2 text-[10.5px] text-muted">
-          Project items come from the folders of running sessions. Deleting moves the item into an <code>agent-gui-trash</code> folder next to it; a linked skill moves only its link, the shared copy stays. Restart a session to pick up changes. ↑/↓ select, Enter expands.
+          Project items come from the folders of running sessions. Deleting moves the item into an <code>agent-dash-trash</code> folder next to it; a linked skill moves only its link, the shared copy stays. Restart a session to pick up changes. ↑/↓ select, Enter expands.
         </p>
       </Panel>
 

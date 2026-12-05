@@ -87,9 +87,9 @@ describe('usage numbers', () => {
   it('orders top sessions by cost, unpriced last', () => {
     const list = [sessionUse('x', null, 999), sessionUse('y', 2), sessionUse('z', 5), sessionUse('w', 2, 10)];
     expect(topSessions(list, 3).map((item) => item.sessionId)).toEqual(['z', 'w', 'y']);
-    expect(folderName('C:\\work\\agent-gui')).toBe('agent-gui');
+    expect(folderName('C:\\work\\agent-dash')).toBe('agent-dash');
     expect(folderName('/home/u/app/')).toBe('app');
-    expect(splitProject('C:\\work\\agent-gui')).toEqual(['agent-gui', 'C:\\work']);
+    expect(splitProject('C:\\work\\agent-dash')).toEqual(['agent-dash', 'C:\\work']);
     expect(splitProject('/home/u/app/')).toEqual(['app', '/home/u']);
     expect(splitProject('~/notes')).toEqual(['notes', '~']);
     expect(splitProject('scratch')).toEqual(['scratch', '']);

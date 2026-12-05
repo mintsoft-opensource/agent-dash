@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use agent_gui_core::Monitor;
+use agent_dash_core::Monitor;
 
 fn main() {
     let mut monitor = Monitor::default();

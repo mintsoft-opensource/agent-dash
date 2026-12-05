@@ -34,7 +34,7 @@ mod tests {
 
     #[test]
     fn accepts_only_folders_that_look_like_claude_code() {
-        let dir = std::env::temp_dir().join(format!("agent-gui-config-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("agent-dash-config-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("good").join("projects")).unwrap();
         std::fs::create_dir_all(dir.join("empty")).unwrap();

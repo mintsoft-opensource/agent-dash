@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn end_to_end_with_temp_dir() {
-        let dir = std::env::temp_dir().join(format!("agent-gui-recent-{}-end_to_end_with_temp_dir", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("agent-dash-recent-{}-end_to_end_with_temp_dir", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let project_dir = dir.join("projects").join("D--work-alpha");
         fs::create_dir_all(&project_dir).unwrap();

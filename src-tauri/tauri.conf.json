@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "agent-gui",
+  "productName": "agent-dash",
   "version": "0.1.0",
-  "identifier": "com.mintsoft.agentgui",
+  "identifier": "com.mintsoft.agentdash",
   "build": {
     "frontendDist": "../ui/out",
-    "devUrl": "http://localhost:3458",
+    "devUrl": "http://localhost:3462",
     "beforeDevCommand": "npm --prefix ui run dev",
     "beforeBuildCommand": "npm --prefix ui run build"
   },

@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn refuses_missing_folders() {
-        let missing = std::env::temp_dir().join("agent-gui-definitely-missing-folder");
+        let missing = std::env::temp_dir().join("agent-dash-definitely-missing-folder");
         assert!(open(Target::Folder, &missing).is_err());
     }
 

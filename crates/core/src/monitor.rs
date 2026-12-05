@@ -391,14 +391,14 @@ mod tests {
 
     #[test]
     fn names_sessions_after_their_folder() {
-        assert_eq!(folder_name("D:\\workspace\\agent-gui"), "agent-gui");
+        assert_eq!(folder_name("D:\\workspace\\agent-dash"), "agent-dash");
         assert_eq!(folder_name("/Users/me/code/app/"), "app");
         assert_eq!(folder_name("/"), "/");
     }
 
     #[test]
     fn reads_a_live_session_end_to_end() {
-        let root = std::env::temp_dir().join(format!("agent-gui-monitor-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("agent-dash-monitor-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let project = root.join("projects").join("-tmp-demo");
         fs::create_dir_all(root.join("sessions")).unwrap();
