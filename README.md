@@ -1,4 +1,4 @@
-# agent-gui
+# AGENT-DASH
 
 > A **cross-platform desktop dashboard for local [Claude Code](https://code.claude.com) sessions** — who is working, who needs you, what it costs, and the skills and agents they load.
 > macOS · Windows · Linux. Sibling of [pm2-gui](https://github.com/mintsoft-opensource/pm2-gui) and [btop-gui](https://github.com/mintsoft-opensource/btop-gui).
@@ -6,27 +6,41 @@
 Apache-2.0 · Maintained by MintSoft · An independent project, not affiliated with or endorsed by Anthropic.
 
 ## What it shows
-- **Sessions**: every running Claude Code session on this machine — name, AI title, folder, branch, status (**working**, **needs input**, **idle**) and how long it has been in it, model, last activity, token activity trend, tokens and estimated cost
-- **Status bar**: how many sessions need your input or are working, total tokens and estimated cost
-- **Session detail**: prompts, replies and tool calls as a live timeline; input/output/cache tokens, subagents, PID, version; **COPY RESUME** (`claude --resume <id>`), open a **terminal** or the **folder**
-- **Events**: sessions starting, finishing a turn, asking for input and exiting
-- **Skills & agents**: everything Claude Code loads — your own (`~/.claude/skills`, `~/.claude/agents`), the projects of running sessions (`<project>/.claude/…`) and plugins. Filter by kind and scope, **delete** your own and project items, and **restore** them from the trash
+- **Sessions** (`1`): a resizable list on the left — status lamp (**working**, **needs input**, **idle**), context gauge, a 60-minute "turn tape" and estimated cost per session — and the selected session on the right. Below the list, **recent** sessions that already ended, with **COPY RESUME** and **FOLDER**.
+- **Session detail**: a compact header (agent, name, title, status, context gauge, estimated cost, **COPY RESUME** / **TERMINAL** / **FOLDER**) over six tabs:
+  **ACTIVITY** (current turn, running tools, last tool, live turn-grouped timeline with YOU/AI/TOOL/ERR filters) ·
+  **TOKENS** (input, output, cache read, cache write 5m/1h, cache hit ratio, per model, tokens per 5 minutes, context size with compactions) ·
+  **COST** (by category and model, over time, $/h, share of today, the prices used) ·
+  **AGENTS** (subagents with type, model, tokens, cost, state) ·
+  **TOOLS & FILES** (tool ranking with failures, files touched, failed calls) ·
+  **SYSTEM** (the session's process tree: CPU, memory, child processes).
+- **Summary strip**: sessions needing input or working, today's estimated cost, fresh vs cache tokens, burn rate of the current 5-hour block, and compact CPU / memory / network sparklines.
+- **Skills & agents** (`2`): everything Claude Code loads — yours, the projects of running sessions, and plugins, grouped per plugin — with how often the model called each one in the last 30 days and an "unused 30d" filter. **Delete** your own and project items, **restore** them from the trash.
+- **Usage** (`3`): estimated cost and tokens for today / 7 days / 30 days / a custom range, by day, week or month; by project, model and agent; top sessions; an hour × weekday heatmap; CSV / JSON export.
+- **System** (`4`): CPU (total and per core), memory, swap, disks, network and the load of each session's process tree over the last 10 minutes.
+- **Notifications and tray**: a session needs input, finished a long turn, hit a streak of tool errors, passed a cost threshold, or a daily / monthly budget is reached. Quiet hours, a one-hour pause, and a tray menu that lists the sessions waiting for you.
+- **Settings** (`,`): refresh interval, launch at login, tray behaviour, always on top, theme, density, text size, accent, notifications, budgets, the Claude Code folder, the usage index, the price list, and a read-only update check.
+- **Command palette** (`Ctrl`/`⌘` + `K`) and a shortcut list (`?`).
 
-Costs are estimates at Anthropic API list prices (input, output, 5-minute and 1-hour cache writes, cache reads). Subscription plans are billed differently.
+Costs are **estimates at Anthropic API list prices** (input, output, 5-minute and 1-hour cache writes, cache reads). Subscription plans are billed differently.
 
 ## How it works
-agent-gui only reads files Claude Code already writes; it never talks to Claude Code or the API.
+AGENT-DASH only reads files Claude Code already writes. It never talks to Claude Code or the API. The only network request is the update check, sent to GitHub when you press its button.
 
 | Source | Used for |
 |---|---|
 | `~/.claude/sessions/<pid>.json` | Running sessions and their status. Stale files are dropped by checking the PID and its start time |
-| `~/.claude/projects/*/<session>.jsonl` | Tokens, model, title, branch and the timeline, read incrementally. Usage is counted once per message |
-| `~/.claude/projects/*/<session>/subagents/*.jsonl` | Subagent tokens |
+| `~/.claude/projects/*/<session>.jsonl` | Tokens, model, title, branch, turns, tools and the timeline, read incrementally. Usage is counted once per message |
+| `~/.claude/projects/*/<session>/subagents/*.jsonl` | Subagent tokens, type and state |
+| `~/.claude/history.jsonl` | Recent sessions that ended |
 | `skills/*/SKILL.md`, `agents/**/*.md`, `plugins/installed_plugins.json` | Skills and agents |
+| The process table | Whether a session is alive, and the CPU and memory of its process tree |
 
-Set `CLAUDE_CONFIG_DIR` before launching to read another folder. These files are not a public interface and may change between Claude Code releases; fields agent-gui does not recognise are ignored.
+Choose another Claude Code folder in Settings, or set `CLAUDE_CONFIG_DIR` before launching. These files are not a public interface and may change between Claude Code releases; fields AGENT-DASH does not recognise are ignored.
 
-**Deleting** a skill or agent moves it to an `agent-gui-trash/<time>/` folder next to it (`~/.claude/agent-gui-trash` or `<project>/.claude/agent-gui-trash`), so it can be restored from the app. A skill installed as a link moves only the link; the folder it points to stays. Plugin items are listed read-only — remove the plugin with `claude plugin uninstall <plugin>`. Running sessions pick up the change after a restart.
+The **usage index** (a cache of per-day totals built in the background from every transcript) and the app's preferences live in the app's own data folder, never inside the Claude Code folder.
+
+**Deleting** a skill or agent moves it to an `agent-gui-trash/<time>/` folder next to it (`~/.claude/agent-gui-trash` or `<project>/.claude/agent-gui-trash`), so it can be restored from the app. A skill installed as a link moves only the link; the folder it points to stays. Plugin items are listed read-only — remove the plugin with `claude plugin uninstall <plugin>`. Running sessions pick up the change after a restart. Nothing is ever deleted for good.
 
 ## Development
 ```bash
@@ -41,14 +55,18 @@ The UI toolchain needs Node `^20.19` or `>=22.12`.
 ## Keyboard shortcuts
 | Key | Action |
 |---|---|
-| `1` `2` | Sessions / Skills & agents |
+| `Ctrl`/`⌘` + `K` | Command palette |
+| `1` `2` `3` `4` | Sessions / Skills & agents / Usage / System |
 | `↑` `↓` | Select session |
-| `Esc` | Close detail |
+| `Ctrl`/`⌘` + `1`–`6` | Session detail tab |
+| `[` `]` | Previous / next detail tab |
 | `c` | Copy resume command |
 | `t` | Open a terminal in the session folder |
 | `o` | Open the session folder |
 | `/` | Filter |
 | `,` | Settings |
+| `?` | Shortcut list |
+| `Esc` | Close a dialog, leave a field |
 
 ## License
 Apache-2.0
