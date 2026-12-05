@@ -94,7 +94,7 @@ fn terminal_commands(_dir: &Path) -> Vec<Command> {
             ]
             .map(String::from),
         )
-        .map(|program| Command::new(program))
+        .map(Command::new)
         .collect()
 }
 
