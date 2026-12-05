@@ -1,7 +1,7 @@
 {
   "name": "agent-gui-ui",
   "private": true,
-  "version": "0.0.1",
+  "version": "0.1.0",
   "scripts": {
     "dev": "next dev -p 3458",
     "build": "next build",
