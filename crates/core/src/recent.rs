@@ -1,4 +1,4 @@
-//! Recently ended sessions, from `history.jsonl`.
+//! Recently ended sessions: Claude Code's from `history.jsonl`, the other tools' from their session files.
 //!
 //! `history.jsonl` holds one line per prompt: `{"display", "timestamp" (ms), "project" (cwd), "sessionId"}`.
 //! Lines without a session id (older Claude Code versions) or with broken JSON are skipped.
@@ -12,16 +12,25 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::providers::{self, Provider, session_key};
+use crate::transcript::Stats;
+
 /// Longest prompt text returned per row, in chars.
 const PROMPT_CHARS: usize = 200;
 /// Bytes read from the end of a transcript to find its title; transcripts reach hundreds of MB.
 const TITLE_TAIL: u64 = 256 * 1024;
 /// A transcript that was not found is looked for again after this long (each lookup stats every project folder).
 const MISSING_RECHECK: Duration = Duration::from_secs(60);
+/// Session files looked at per tool other than Claude Code, newest first. Each is read as a whole, once.
+const FILES_PER_TOOL: usize = 40;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentSession {
+    /// The agent CLI the session belongs to (`claude`, `codex`, …).
+    pub agent: String,
+    /// `<agent>:<session id>`.
+    pub key: String,
     pub session_id: String,
     /// The session's cwd as written in the history.
     pub project: String,
@@ -35,6 +44,8 @@ pub struct RecentSession {
     pub title: Option<String>,
     /// `false` when the transcript file is gone, so the session cannot be resumed.
     pub transcript: bool,
+    /// The command that continues the session, for tools that have one.
+    pub resume_command: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +168,9 @@ fn select(groups: &[Group], running: &HashSet<String>, query: &str, limit: usize
                 matching.or_else(|| latest(&g.prompts, |_| true))
             };
             Some(RecentSession {
+                agent: providers::claude::ID.to_string(),
+                key: session_key(providers::claude::ID, &g.session_id),
+                resume_command: Some(format!("claude --resume {}", g.session_id)),
                 session_id: g.session_id.clone(),
                 project: g.project.clone(),
                 name: last_segment(&g.project),
@@ -219,11 +233,122 @@ pub struct Recent {
     titles: HashMap<String, (PathBuf, Stamp, Option<String>)>,
     /// session id → when its transcript was last looked for and not found.
     missing: HashMap<String, Instant>,
+    /// The other tools, besides Claude Code.
+    providers: Vec<Box<dyn Provider>>,
+    /// Session key → size and time of the file a row was made from, and the row (`None`: nothing worth listing).
+    foreign: HashMap<String, (u64, u64, Option<RecentSession>)>,
 }
 
 impl Recent {
+    /// Claude Code's sessions only.
     pub fn new() -> Self {
         Recent::default()
+    }
+
+    /// Claude Code's sessions and those of `providers`.
+    pub fn with_providers(providers: Vec<Box<dyn Provider>>) -> Self {
+        Recent {
+            providers,
+            ..Recent::default()
+        }
+    }
+
+    /// Ended sessions of every tool that is on, newest first. `running` holds session keys, `hidden` the ids of the
+    /// tools that are switched off.
+    pub fn list_all(
+        &mut self,
+        config_dir: Option<&Path>,
+        running: &HashSet<String>,
+        hidden: &HashSet<String>,
+        query: &str,
+        limit: usize,
+    ) -> Vec<RecentSession> {
+        let claude = providers::claude::ID;
+        let mut rows = match config_dir.filter(|_| !hidden.contains(claude)) {
+            Some(dir) => {
+                let prefix = format!("{claude}:");
+                let ids: HashSet<String> = running
+                    .iter()
+                    .filter_map(|key| key.strip_prefix(&prefix))
+                    .map(str::to_string)
+                    .collect();
+                self.list(dir, &ids, query, limit)
+            }
+            None => Vec::new(),
+        };
+        rows.extend(self.others(running, hidden, query));
+        rows.sort_by(|a, b| b.at.cmp(&a.at));
+        rows.truncate(limit);
+        rows
+    }
+
+    /// Rows for the newest session files of the other tools. A file is read once and again only when it changed.
+    fn others(&mut self, running: &HashSet<String>, hidden: &HashSet<String>, query: &str) -> Vec<RecentSession> {
+        let query = query.trim().to_lowercase();
+        let mut rows = Vec::new();
+        let mut listed = HashSet::new();
+        for provider in &self.providers {
+            let agent = provider.id();
+            if hidden.contains(agent) || !provider.found() {
+                continue;
+            }
+            let mut archive = provider.archive();
+            archive.sort_by(|a, b| b.modified.cmp(&a.modified));
+            let mut seen = HashSet::new();
+            archive.retain(|item| seen.insert(item.session_id.clone()));
+            for item in archive.into_iter().take(FILES_PER_TOOL) {
+                let key = session_key(agent, &item.session_id);
+                listed.insert(key.clone());
+                let fresh = matches!(self.foreign.get(&key), Some((size, modified, _)) if (*size, *modified) == (item.size, item.modified));
+                if !fresh {
+                    let mut stats = Stats::default();
+                    let read = provider
+                        .open_archived(&item)
+                        .is_some_and(|mut reader| reader.refresh(u64::MAX, &mut stats).is_ok());
+                    let row = (read && (stats.prompts > 0 || !stats.usage().is_empty())).then(|| {
+                        let project = stats.cwd.clone().unwrap_or_default();
+                        RecentSession {
+                            agent: agent.to_string(),
+                            key: key.clone(),
+                            resume_command: provider.resume_command(&item.session_id),
+                            session_id: item.session_id.clone(),
+                            name: last_segment(&project),
+                            project,
+                            prompt: clip(stats.last_prompt.as_deref().unwrap_or_default(), PROMPT_CHARS),
+                            at: stats.last_activity.unwrap_or(item.modified),
+                            prompts: stats.prompts,
+                            title: stats.title.clone(),
+                            transcript: true,
+                        }
+                    });
+                    self.foreign.insert(key.clone(), (item.size, item.modified, row));
+                }
+                let Some((_, _, Some(row))) = self.foreign.get(&key) else {
+                    continue;
+                };
+                let matches = query.is_empty()
+                    || [Some(&row.project), Some(&row.prompt), row.title.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|text| text.to_lowercase().contains(&query));
+                if matches && !running.contains(&key) {
+                    rows.push(row.clone());
+                }
+            }
+        }
+        self.foreign.retain(|key, _| listed.contains(key));
+        rows
+    }
+
+    /// The folder of an ended session of any tool, by session key, if it is an absolute path.
+    pub fn project_of(&mut self, config_dir: Option<&Path>, key: &str) -> Option<PathBuf> {
+        let (agent, session_id) = key.split_once(':')?;
+        if agent == providers::claude::ID {
+            return self.project(config_dir?, session_id);
+        }
+        let (_, _, row) = self.foreign.get(key)?;
+        let path = PathBuf::from(&row.as_ref()?.project);
+        path.is_absolute().then_some(path)
     }
 
     fn groups(&mut self, config_dir: &Path) -> &[Group] {
@@ -434,6 +559,71 @@ mod tests {
             Some(PathBuf::from("D:\\work\\alpha")).filter(|p| p.is_absolute())
         );
         assert_eq!(recent.project(&dir, "missing"), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lists_the_ended_sessions_of_other_tools_next_to_claude_codes() {
+        let dir = std::env::temp_dir().join(format!("agent-dash-recent-{}-other-tools", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let claude = dir.join("claude");
+        fs::create_dir_all(claude.join("projects")).unwrap();
+        fs::write(claude.join("history.jsonl"), HISTORY).unwrap();
+        let id = "01a00000-0000-7000-8000-000000000001";
+        let home = dir.join("codex");
+        let day = home.join("sessions").join("2026").join("12").join("05");
+        fs::create_dir_all(&day).unwrap();
+        let folder = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+        let lines = [
+            format!(r#"{{"timestamp":"2026-12-05T09:00:00.000Z","type":"session_meta","payload":{{"id":"{id}","cwd":"{folder}"}}}}"#),
+            r#"{"timestamp":"2026-12-05T09:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"find the needle"}]}}"#.to_string(),
+        ];
+        fs::write(day.join(format!("rollout-2026-12-05T09-00-00-{id}.jsonl")), lines.join("\n") + "\n").unwrap();
+        // A file nothing was asked in is not a session worth listing.
+        let empty = "01a00000-0000-7000-8000-000000000002";
+        fs::write(day.join(format!("rollout-2026-12-05T10-00-00-{empty}.jsonl")), "{}\n").unwrap();
+        fs::write(
+            home.join("session_index.jsonl"),
+            format!("{{\"id\":\"{id}\",\"thread_name\":\"Needle hunt\"}}\n"),
+        )
+        .unwrap();
+
+        let codex = providers::codex::Codex::at(Some(home));
+        let mut recent = Recent::with_providers(vec![Box::new(codex)]);
+        let none = HashSet::new();
+        let rows = recent.list_all(Some(&claude), &none, &none, "", 10);
+        let keys: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [format!("codex:{id}").as_str(), "claude:a", "claude:b"],
+            "newest first, across tools"
+        );
+        let row = &rows[0];
+        assert_eq!(
+            (row.agent.as_str(), row.prompt.as_str(), row.prompts, row.title.as_deref()),
+            ("codex", "find the needle", 1, Some("Needle hunt"))
+        );
+        assert_eq!(row.resume_command.as_deref(), Some(format!("codex resume {id}").as_str()));
+        assert_eq!(rows[1].resume_command.as_deref(), Some("claude --resume a"));
+        assert_eq!(
+            recent.project_of(Some(&claude), &row.key),
+            Some(std::env::temp_dir()).filter(|path| path.is_absolute())
+        );
+        assert_eq!(recent.project_of(Some(&claude), "codex:unknown"), None);
+
+        assert_eq!(
+            recent.list_all(Some(&claude), &none, &none, "NEEDLE", 10).len(),
+            2,
+            "the Codex prompt and Claude's"
+        );
+        let running: HashSet<String> = [format!("codex:{id}"), "claude:a".to_string()].into();
+        let rows = recent.list_all(Some(&claude), &running, &none, "", 10);
+        assert_eq!(rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["claude:b"]);
+        let hidden: HashSet<String> = ["codex".to_string()].into();
+        assert_eq!(recent.list_all(Some(&claude), &none, &hidden, "", 10).len(), 2);
+        let hidden: HashSet<String> = ["claude".to_string()].into();
+        assert_eq!(recent.list_all(Some(&claude), &none, &hidden, "", 10).len(), 1);
+        assert_eq!(recent.list_all(None, &none, &none, "", 10).len(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

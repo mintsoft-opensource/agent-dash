@@ -15,10 +15,12 @@ use memchr::memmem;
 use serde::{Deserialize, Serialize};
 
 use crate::pricing::{Usage, cost_usd};
-use crate::transcript::{RawUsage, lenient, parse_timestamp};
+use crate::providers::claude::RawUsage;
+use crate::providers::{Archived, Provider};
+use crate::transcript::{Stats, lenient, parse_timestamp};
 
 /// Bump when the cache layout or the meaning of its contents changes: an older cache is then dropped and rebuilt.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const SLOT_MS: u64 = 15 * 60 * 1000;
 const HOUR_MS: u64 = 60 * 60 * 1000;
 const DAY_MS: u64 = 24 * HOUR_MS;
@@ -188,7 +190,11 @@ pub struct Group {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionUse {
+    /// The agent CLI the session belongs to (`claude`, `codex`, …).
+    pub agent: String,
     pub session_id: String,
+    /// The command that continues the session, for tools that have one.
+    pub resume_command: Option<String>,
     /// The cwd of the session's latest message.
     pub project: String,
     pub usage: Usage,
@@ -241,6 +247,8 @@ pub struct Pending {
     path: PathBuf,
     key: String,
     session: String,
+    /// Set for a session of another tool: the provider's place in the index and the session's file.
+    foreign: Option<(usize, Archived)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,6 +381,21 @@ struct Disk {
     cells: Vec<DiskCell>,
     tools: Vec<DiskTool>,
     seen: Vec<u64>,
+    #[serde(default)]
+    foreign: Vec<DiskForeign>,
+}
+
+/// A session of another tool: `<source>:<session id>`, the size and time of its file when it was read, its cells.
+#[derive(Serialize, Deserialize)]
+struct DiskForeign(String, u64, u64, Vec<DiskCell>);
+
+/// What one session file of another tool added. Such a file is read as a whole whenever it changed, and what it
+/// said before is replaced; a file that is gone keeps what it said.
+#[derive(Debug, Clone, Default)]
+struct Foreign {
+    size: u64,
+    modified: u64,
+    cells: Vec<(Key, Cell)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -616,10 +639,17 @@ pub fn write_export(path: &Path, text: &str) -> io::Result<()> {
     fs::write(path, text)
 }
 
-/// Incremental usage index over every transcript under `<config>/projects`.
+/// Incremental usage index over every transcript under `<config>/projects`, and over the session files of the other
+/// agent CLIs the index was opened with.
 pub struct UsageIndex {
     root: PathBuf,
     cache: PathBuf,
+    /// The other tools, besides Claude Code.
+    providers: Vec<Box<dyn Provider>>,
+    /// Sources switched off in the settings: neither read nor reported.
+    hidden: HashSet<String>,
+    /// By `<source>:<session id>`.
+    foreign: HashMap<String, Foreign>,
     strings: Strings,
     cells: HashMap<Key, Cell>,
     tools: HashMap<ToolKey, ToolCell>,
@@ -631,14 +661,23 @@ pub struct UsageIndex {
 }
 
 impl UsageIndex {
-    /// Opens the index cached at `cache`, which must lie outside `config_dir`. A missing, corrupt or older cache starts empty.
+    /// Opens the index of Claude Code alone, cached at `cache`, which must lie outside `config_dir`. A missing, corrupt
+    /// or older cache starts empty.
     pub fn open(config_dir: &Path, cache: PathBuf) -> Result<UsageIndex, String> {
+        UsageIndex::open_with(config_dir, cache, Vec::new())
+    }
+
+    /// Like [`UsageIndex::open`], and also indexes the sessions of `providers`.
+    pub fn open_with(config_dir: &Path, cache: PathBuf, providers: Vec<Box<dyn Provider>>) -> Result<UsageIndex, String> {
         if is_inside(&cache, config_dir) {
             return Err(format!("The usage cache must not be inside {}", config_dir.display()));
         }
         let mut index = UsageIndex {
             root: config_dir.to_path_buf(),
             cache,
+            providers,
+            hidden: HashSet::new(),
+            foreign: HashMap::new(),
             strings: Strings::default(),
             cells: HashMap::new(),
             tools: HashMap::new(),
@@ -661,11 +700,46 @@ impl UsageIndex {
 
     /// Indexed files.
     pub fn files(&self) -> usize {
-        self.files.len()
+        self.files.len() + self.foreign.len()
+    }
+
+    /// Switches sources off by id (`claude`, `codex`, …): their files are not read and their usage is not reported.
+    /// What was indexed before stays in the cache, so switching a source on again costs nothing.
+    pub fn set_hidden(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.hidden = ids.into_iter().collect();
+    }
+
+    /// The command that continues a session of `source`.
+    fn resume_command(&self, source: &str, session_id: &str) -> Option<String> {
+        if source == SOURCE {
+            return Some(format!("claude --resume {session_id}"));
+        }
+        self.providers
+            .iter()
+            .find(|provider| provider.id() == source)?
+            .resume_command(session_id)
+    }
+
+    /// Every bucket of usage that is reported: Claude Code's and the other tools', without the hidden sources.
+    fn each(&self) -> impl Iterator<Item = (&Key, &Cell)> {
+        let hidden: HashSet<u32> = self
+            .hidden
+            .iter()
+            .filter_map(|source| self.strings.ids.get(source).copied())
+            .collect();
+        let foreign = self
+            .foreign
+            .values()
+            .flat_map(|file| file.cells.iter().map(|(key, cell)| (key, cell)));
+        self.cells
+            .iter()
+            .chain(foreign)
+            .filter(move |(key, _)| !hidden.contains(&key.source))
     }
 
     fn reset(&mut self) {
         self.strings = Strings::default();
+        self.foreign.clear();
         self.cells.clear();
         self.tools.clear();
         self.seen.clear();
@@ -677,6 +751,10 @@ impl UsageIndex {
         let valid = disk.version == VERSION
             && disk.root == self.root.to_string_lossy()
             && disk.cells.iter().all(|cell| cell.0.iter().skip(1).all(|id| known(*id)))
+            && disk
+                .foreign
+                .iter()
+                .all(|file| file.3.iter().all(|cell| cell.0.iter().skip(1).all(|id| known(*id))))
             && disk.tools.iter().all(|tool| known(tool.1))
             && disk
                 .files
@@ -685,18 +763,23 @@ impl UsageIndex {
         if !valid {
             return;
         }
+        let cell = |DiskCell(key, usage, messages, first, last): DiskCell| {
+            let cell = Cell {
+                usage: usage_from_disk(usage),
+                messages,
+                first,
+                last,
+            };
+            (Key::from_disk(key), cell)
+        };
         self.strings = Strings::from_list(disk.strings);
-        self.cells = disk
-            .cells
+        self.cells = disk.cells.into_iter().map(cell).collect();
+        self.foreign = disk
+            .foreign
             .into_iter()
-            .map(|DiskCell(key, usage, messages, first, last)| {
-                let cell = Cell {
-                    usage: usage_from_disk(usage),
-                    messages,
-                    first,
-                    last,
-                };
-                (Key::from_disk(key), cell)
+            .map(|DiskForeign(key, size, modified, cells)| {
+                let cells = cells.into_iter().map(cell).collect();
+                (key, Foreign { size, modified, cells })
             })
             .collect();
         self.tools = disk
@@ -736,16 +819,23 @@ impl UsageIndex {
             })
             .collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
+        let cell = |(key, cell): (&Key, &Cell)| DiskCell(key.to_disk(), usage_to_disk(&cell.usage), cell.messages, cell.first, cell.last);
+        let mut foreign: Vec<DiskForeign> = self
+            .foreign
+            .iter()
+            .map(|(key, file)| {
+                let cells = file.cells.iter().map(|(key, value)| cell((key, value))).collect();
+                DiskForeign(key.clone(), file.size, file.modified, cells)
+            })
+            .collect();
+        foreign.sort_by(|a, b| a.0.cmp(&b.0));
         Disk {
             version: VERSION,
             root: self.root.to_string_lossy().into_owned(),
             strings: self.strings.list.clone(),
             files,
-            cells: self
-                .cells
-                .iter()
-                .map(|(key, cell)| DiskCell(key.to_disk(), usage_to_disk(&cell.usage), cell.messages, cell.first, cell.last))
-                .collect(),
+            foreign,
+            cells: self.cells.iter().map(cell).collect(),
             tools: self
                 .tools
                 .iter()
@@ -787,7 +877,8 @@ impl UsageIndex {
 
     /// Files whose size changed since they were indexed. Reads no file content.
     pub fn scan(&self) -> Vec<Pending> {
-        self.walk()
+        let walked = if self.hidden.contains(SOURCE) { Vec::new() } else { self.walk() };
+        let mut pending: Vec<Pending> = walked
             .into_iter()
             .filter_map(|(key, path, session, len)| {
                 let (offset, size) = self.files.get(&key).map_or((0, 0), |state| (state.offset, state.size));
@@ -796,13 +887,135 @@ impl UsageIndex {
                     path,
                     key,
                     session,
+                    foreign: None,
                 })
             })
-            .collect()
+            .collect();
+        pending.extend(self.scan_foreign());
+        pending
+    }
+
+    /// Session files of the other tools that are new or were written to since they were read.
+    fn scan_foreign(&self) -> Vec<Pending> {
+        let mut pending = Vec::new();
+        for (place, provider) in self.providers.iter().enumerate() {
+            let source = provider.id();
+            if self.hidden.contains(source) || !provider.found() {
+                continue;
+            }
+            // A session with two files (Codex keeps a compressed copy for a while) counts once: the newer file.
+            let mut latest: HashMap<String, Archived> = HashMap::new();
+            for item in provider.archive() {
+                match latest.get(&item.session_id) {
+                    Some(kept) if kept.modified >= item.modified => {}
+                    _ => {
+                        latest.insert(item.session_id.clone(), item);
+                    }
+                }
+            }
+            let mut items: Vec<Archived> = latest.into_values().collect();
+            items.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+            for item in items {
+                let key = format!("{source}:{}", item.session_id);
+                let known = self.foreign.get(&key);
+                if known.is_some_and(|file| file.size == item.size && file.modified == item.modified) {
+                    continue;
+                }
+                pending.push(Pending {
+                    bytes: item.size,
+                    path: item.source.path().map(Path::to_path_buf).unwrap_or_default(),
+                    key,
+                    session: item.session_id.clone(),
+                    foreign: Some((place, item)),
+                });
+            }
+        }
+        pending
+    }
+
+    /// Reads a session file of another tool from start to end and replaces what the session added before. A file
+    /// that cannot be read keeps its place, so it is not tried again until it changes.
+    fn ingest_foreign(&mut self, pending: &Pending, place: usize, item: &Archived) -> Ingested {
+        let mut stats = Stats::default();
+        let source = self.providers.get(place).map(|provider| provider.id()).unwrap_or(SOURCE);
+        let read = self
+            .providers
+            .get(place)
+            .and_then(|provider| provider.open_archived(item))
+            .is_some_and(|mut reader| reader.refresh(u64::MAX, &mut stats).is_ok());
+        let cells = if read {
+            self.foreign_cells(source, &item.session_id, &stats, item.modified)
+        } else {
+            self.foreign.remove(&pending.key).map(|file| file.cells).unwrap_or_default()
+        };
+        let file = Foreign {
+            size: item.size,
+            modified: item.modified,
+            cells,
+        };
+        self.foreign.insert(pending.key.clone(), file);
+        self.dirty = true;
+        Ingested {
+            bytes: item.size,
+            done: true,
+        }
+    }
+
+    /// The usage of one session as index cells: one per 15-minute slot and model.
+    fn foreign_cells(&mut self, source: &str, session_id: &str, stats: &Stats, modified: u64) -> Vec<(Key, Cell)> {
+        let (session, source) = (self.strings.id(session_id), self.strings.id(source));
+        let cwd = self.strings.id(stats.cwd.as_deref().unwrap_or_default());
+        let mut cells: HashMap<Key, Cell> = HashMap::new();
+        let mut timed: HashMap<&str, Usage> = HashMap::new();
+        let strings = &mut self.strings;
+        let mut add = |at: u64, model: &str, usage: &Usage, messages: u32| {
+            let key = Key {
+                slot: (at / SLOT_MS) as u32,
+                session,
+                cwd,
+                model: strings.id(model),
+                source,
+            };
+            let cell = cells.entry(key).or_insert(Cell {
+                first: at,
+                last: at,
+                ..Cell::default()
+            });
+            cell.usage.add(usage);
+            cell.messages += messages;
+            cell.first = cell.first.min(at);
+            cell.last = cell.last.max(at);
+        };
+        for (bucket, models) in &stats.activity {
+            let mut requests = stats.requests.get(bucket).copied().unwrap_or(0);
+            let mut models: Vec<(&String, &Usage)> = models.iter().filter(|(_, usage)| !usage.is_empty()).collect();
+            models.sort_by(|a, b| a.0.cmp(b.0));
+            for (model, usage) in models {
+                add(*bucket, model, usage, std::mem::take(&mut requests));
+                timed.entry(model.as_str()).or_default().add(usage);
+            }
+        }
+        // Usage a tool reports without a time (a session total) counts for when the file was last written.
+        let mut totals: Vec<(String, Usage)> = stats.usage_by_model().into_iter().collect();
+        totals.sort_by(|a, b| a.0.cmp(&b.0));
+        for (model, mut rest) in totals {
+            if let Some(timed) = timed.get(model.as_str()) {
+                rest.sub(timed);
+            }
+            if !rest.is_empty() {
+                add(modified, &model, &rest, 1);
+            }
+        }
+        let mut cells: Vec<(Key, Cell)> = cells.into_iter().collect();
+        cells.sort_by_key(|(key, _)| key.to_disk());
+        cells
     }
 
     /// Reads about `max_bytes` of the file's new bytes (at least one line). Only complete lines are consumed.
     pub fn ingest(&mut self, pending: &Pending, max_bytes: u64) -> io::Result<Ingested> {
+        if let Some((place, item)) = &pending.foreign {
+            return Ok(self.ingest_foreign(pending, *place, item));
+        }
         let mut state = self.files.remove(&pending.key).unwrap_or_default();
         match self.read(pending, &mut state, max_bytes) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -1005,7 +1218,7 @@ impl UsageIndex {
         let month_start = today_date.with_day(1).map_or(today, day_of);
         let (mut day, mut week, mut month, mut calendar, mut all) =
             (Acc::default(), Acc::default(), Acc::default(), Acc::default(), Acc::default());
-        for (key, cell) in &self.cells {
+        for (key, cell) in self.each() {
             all.add(key, cell);
             let local = zone(key.at()).day;
             if local > today {
@@ -1039,7 +1252,7 @@ impl UsageIndex {
     /// The 5-hour block containing `now`: blocks start at the first activity floored to the hour and last 5 hours; the next
     /// one starts with the first activity after that.
     fn block(&self, now: u64) -> Option<Block> {
-        let mut cells: Vec<(&Key, &Cell)> = self.cells.iter().filter(|(key, _)| key.at() <= now).collect();
+        let mut cells: Vec<(&Key, &Cell)> = self.each().filter(|(key, _)| key.at() <= now).collect();
         cells.sort_by_key(|(key, _)| key.slot);
         let mut current: Option<(u64, Acc)> = None;
         for (key, cell) in cells {
@@ -1084,13 +1297,13 @@ impl UsageIndex {
         let mut series: Vec<Acc> = periods.iter().map(|_| Acc::default()).collect();
         let mut total = Acc::default();
         let (mut projects, mut models, mut sources) = (HashMap::new(), HashMap::new(), HashMap::new());
-        // Session → usage, and the time and cwd of its latest cell.
-        let mut sessions: HashMap<u32, (Acc, u64, u32)> = HashMap::new();
+        // (Source, session) → usage, and the time and cwd of its latest cell.
+        let mut sessions: HashMap<(u32, u32), (Acc, u64, u32)> = HashMap::new();
         let mut heatmap = Heatmap {
             cost: [[0.0; 24]; 7],
             tokens: [[0; 24]; 7],
         };
-        for (key, cell) in &self.cells {
+        for (key, cell) in self.each() {
             let local = zone(key.at());
             if !(from..=to).contains(&local.day) {
                 continue;
@@ -1101,7 +1314,9 @@ impl UsageIndex {
             projects.entry(key.cwd).or_insert_with(Acc::default).add(key, cell);
             models.entry(key.model).or_insert_with(Acc::default).add(key, cell);
             sources.entry(key.source).or_insert_with(Acc::default).add(key, cell);
-            let session = sessions.entry(key.session).or_insert_with(|| (Acc::default(), 0, key.cwd));
+            let session = sessions
+                .entry((key.source, key.session))
+                .or_insert_with(|| (Acc::default(), 0, key.cwd));
             session.0.add(key, cell);
             if cell.last >= session.1 {
                 (session.1, session.2) = (cell.last, key.cwd);
@@ -1124,10 +1339,13 @@ impl UsageIndex {
         };
         let mut top: Vec<SessionUse> = sessions
             .into_iter()
-            .map(|(id, (acc, _, cwd))| {
+            .map(|((source, id), (acc, _, cwd))| {
                 let (usage, cost, cost_partial) = acc.priced(strings);
+                let (agent, session_id) = (strings.get(source), strings.get(id));
                 SessionUse {
-                    session_id: strings.get(id).to_string(),
+                    agent: agent.to_string(),
+                    resume_command: self.resume_command(agent, session_id),
+                    session_id: session_id.to_string(),
                     project: Some(strings.get(cwd)).filter(|cwd| !cwd.is_empty()).unwrap_or(UNKNOWN).to_string(),
                     usage,
                     cost,
@@ -1173,7 +1391,7 @@ impl UsageIndex {
     pub fn export(&self, query: &Query, format: ExportFormat, zone: Zone) -> Result<String, String> {
         let (from, to) = range(query)?;
         let mut rows: BTreeMap<(i32, u32, u32), (Usage, u64)> = BTreeMap::new();
-        for (key, cell) in &self.cells {
+        for (key, cell) in self.each() {
             let day = zone(key.at()).day;
             if (from..=to).contains(&day) {
                 let row = rows.entry((day, key.cwd, key.model)).or_default();
@@ -1573,6 +1791,94 @@ mod tests {
         index.update().unwrap();
         assert_eq!(index.files(), 0);
         assert_eq!(total(&index).messages, 1);
+    }
+
+    /// A Codex home with one rollout whose running total is `input` (400 of it cached) and 50 output tokens.
+    fn codex_home(temp: &Temp, input: u64) -> (PathBuf, PathBuf) {
+        let home = temp.0.join("codex");
+        let day = home.join("sessions").join("2026").join("12").join("05");
+        fs::create_dir_all(&day).unwrap();
+        let rollout = day.join("rollout-2026-12-05T09-00-00-01a00000-0000-7000-8000-000000000001.jsonl");
+        let lines = [
+            json!({"timestamp": "2026-12-05T09:00:00.000Z", "type": "session_meta", "payload": {"id": "01a00000-0000-7000-8000-000000000001", "cwd": "/tmp/demo"}}),
+            json!({"timestamp": "2026-12-05T09:00:01.000Z", "type": "turn_context", "payload": {"model": "gpt-6-astra"}}),
+            json!({"timestamp": "2026-12-05T09:00:03.000Z", "type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"input_tokens": 1000, "cached_input_tokens": 400, "output_tokens": 50},
+                "last_token_usage": {"input_tokens": 1000, "cached_input_tokens": 400, "output_tokens": 50}}}}),
+            json!({"timestamp": "2026-12-05T09:20:00.000Z", "type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"input_tokens": input, "cached_input_tokens": 400, "output_tokens": 50},
+                "last_token_usage": {"input_tokens": input - 1000, "cached_input_tokens": 0, "output_tokens": 0}}}}),
+        ];
+        fs::write(&rollout, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+        (home, rollout)
+    }
+
+    fn with_codex(temp: &Temp, home: &Path) -> UsageIndex {
+        let codex = crate::providers::codex::Codex::at(Some(home.to_path_buf()));
+        UsageIndex::open_with(&temp.config(), temp.cache(), vec![Box::new(codex)]).unwrap()
+    }
+
+    #[test]
+    fn indexes_the_sessions_of_another_tool_and_replaces_them_when_they_change() {
+        let temp = Temp::new("foreign");
+        write(
+            &temp.session("p", "s1"),
+            &[record("m1", "2026-12-05T09:00:00Z", "D:\\x", OPUS, 10, 1)],
+        );
+        let (home, rollout) = codex_home(&temp, 3000);
+        let mut index = with_codex(&temp, &home);
+        assert_eq!(index.scan().len(), 2);
+        index.update().unwrap();
+        assert!(index.scan().is_empty(), "nothing changed since the files were read");
+        let report = index.report(&query("2026-12-01", "2026-12-31", Grouping::Day), &fixed(0)).unwrap();
+        let codex = report.sources.iter().find(|source| source.name == "codex").unwrap();
+        let session = report.sessions.iter().find(|session| session.agent == "codex").unwrap();
+        assert_eq!(
+            session.resume_command.as_deref(),
+            Some("codex resume 01a00000-0000-7000-8000-000000000001")
+        );
+        assert_eq!(
+            report
+                .sessions
+                .iter()
+                .find(|session| session.agent == "claude")
+                .unwrap()
+                .resume_command
+                .as_deref(),
+            Some("claude --resume s1")
+        );
+        assert_eq!((codex.usage.input, codex.usage.cache_read, codex.usage.output), (2600, 400, 50));
+        assert_eq!(codex.messages, 2, "one per running total that added something");
+        assert!((codex.cost.unwrap() - (2600.0 * 10.0 + 400.0 + 50.0 * 50.0) / 1e6).abs() < 1e-9);
+        assert_eq!(report.sources.len(), 2);
+        assert_eq!(report.total.usage.input, 2610);
+        assert!(report.projects.iter().any(|project| project.name == "/tmp/demo"));
+        assert_eq!(index.files(), 2);
+
+        // The session went on: its file is read again as a whole and what it said before is replaced.
+        codex_home(&temp, 5000);
+        assert_eq!(index.scan().len(), 1);
+        index.update().unwrap();
+        assert_eq!(total(&index).usage.input, 4610);
+
+        // The cache keeps the other tool's sessions, and a deleted file keeps its usage.
+        drop(index);
+        let mut index = with_codex(&temp, &home);
+        assert!(index.scan().is_empty());
+        fs::remove_file(&rollout).unwrap();
+        index.update().unwrap();
+        assert_eq!(total(&index).usage.input, 4610);
+
+        // A source that is switched off is neither read nor reported.
+        index.set_hidden(["codex".to_string()]);
+        assert_eq!(total(&index).usage.input, 10);
+        codex_home(&temp, 9000);
+        assert!(index.scan().is_empty());
+        index.set_hidden(["claude".to_string()]);
+        assert_eq!(total(&index).usage.input, 4600);
+        index.set_hidden([]);
+        index.update().unwrap();
+        assert_eq!(total(&index).usage.input, 8610);
     }
 
     #[test]

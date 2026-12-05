@@ -41,6 +41,10 @@ pub enum Scope {
 #[serde(rename_all = "camelCase")]
 pub struct Extension {
     pub id: String,
+    /// The agent CLI this entry was found under (`claude`, `codex`, …).
+    pub agent: String,
+    /// Every agent CLI that loads it: more than one for a skill in a folder several tools share.
+    pub used_by: Vec<String>,
     pub kind: Kind,
     pub name: String,
     pub description: Option<String>,
@@ -158,6 +162,8 @@ fn extension(kind: Kind, path: &Path, name: String, description: Option<String>,
     let path_text = path.to_string_lossy().into_owned();
     Extension {
         id: path_text.clone(),
+        agent: crate::providers::claude::ID.to_string(),
+        used_by: vec![crate::providers::claude::ID.to_string()],
         kind,
         name,
         description,
@@ -167,6 +173,81 @@ fn extension(kind: Kind, path: &Path, name: String, description: Option<String>,
         link_target,
         removable,
     }
+}
+
+/// The skills (`skills/*/SKILL.md`) and agents (`agents/**/*.md`) below `base`, for a tool the app only reads:
+/// nothing in the list can be deleted from the app.
+pub(crate) fn read_only(base: &Path, agent: &str, scope: Scope, owner: &str) -> Vec<Extension> {
+    let root = Root {
+        base: base.to_path_buf(),
+        scope,
+        owner: owner.to_string(),
+    };
+    let mut items = Vec::new();
+    collect(base, &root, false, &mut items);
+    for item in &mut items {
+        item.agent = agent.to_string();
+        item.used_by = vec![agent.to_string()];
+    }
+    items
+}
+
+/// One entry for a tool the app only reads, for definitions that are not a `SKILL.md` or a Markdown agent.
+pub(crate) fn entry(
+    agent: &str,
+    kind: Kind,
+    path: &Path,
+    name: String,
+    description: Option<String>,
+    scope: Scope,
+    owner: &str,
+) -> Extension {
+    let root = Root {
+        base: PathBuf::new(),
+        scope,
+        owner: owner.to_string(),
+    };
+    let mut item = extension(kind, path, name, clip_description(description), &root, false);
+    item.agent = agent.to_string();
+    item.used_by = vec![agent.to_string()];
+    item
+}
+
+fn clip_description(description: Option<String>) -> Option<String> {
+    let text = description?.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then(|| {
+        if text.chars().count() > MAX_DESCRIPTION {
+            text.chars().take(MAX_DESCRIPTION - 1).chain(['…']).collect()
+        } else {
+            text
+        }
+    })
+}
+
+/// Puts the lists of several tools together. Entries that are the same thing on disk (a skill in a shared folder
+/// such as `~/.agents/skills`, or links to it from each tool's own folder) become one entry that names every tool
+/// in `used_by`. The entry kept is the first one in list order, so Claude Code's, which can be deleted, wins.
+pub fn merge(lists: Vec<(&'static str, Vec<Extension>)>) -> Vec<Extension> {
+    let mut merged: Vec<Extension> = Vec::new();
+    let mut index: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+    for (agent, items) in lists {
+        for item in items {
+            let real = fs::canonicalize(&item.path).unwrap_or_else(|_| PathBuf::from(&item.path));
+            match index.get(&real) {
+                Some(&at) => {
+                    if !merged[at].used_by.iter().any(|user| user == agent) {
+                        merged[at].used_by.push(agent.to_string());
+                    }
+                }
+                None => {
+                    index.insert(real, merged.len());
+                    merged.push(item);
+                }
+            }
+        }
+    }
+    merged.sort_by_key(|item| (item.kind as u8, item.name.to_lowercase()));
+    merged
 }
 
 fn markdown_files(dir: &Path, depth: usize) -> Vec<PathBuf> {

@@ -35,7 +35,8 @@ pub struct DiskSample {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentProcess {
-    pub session_id: String,
+    /// The session key: `<agent>:<session id>`.
+    pub key: String,
     pub pid: u32,
     /// Percent of the whole machine, summed over the session's process tree.
     pub cpu: f32,
@@ -360,7 +361,7 @@ impl Sampler {
 
         let agents = sessions
             .iter()
-            .filter_map(|(session_id, pid)| {
+            .filter_map(|(key, pid)| {
                 let usage = by_root.get(pid)?;
                 let (cpu, memory, children) = tree_usage(*pid, &self.parents, usage);
                 let processes = busiest(usage, MAX_LISTED)
@@ -376,7 +377,7 @@ impl Sampler {
                     })
                     .collect();
                 Some(AgentProcess {
-                    session_id: session_id.clone(),
+                    key: key.clone(),
                     pid: *pid,
                     cpu: cpu.min(100.0),
                     memory,

@@ -1,35 +1,36 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::config::config_dir;
+use crate::extensions::{self, Extension};
 use crate::pricing::Usage;
-use crate::registry::{Entry, read_registry, started_in_time};
+use crate::providers::{self, Live, ProcessTable, Provider, ProviderInfo, Reader, Subagent, session_key};
 use crate::stats::{SessionStats, session_stats};
-use crate::subagents::{AgentMeta, Subagent, SubagentState, parse_meta, subagent_state};
-use crate::transcript::{Event, MAIN, Stats, Tail};
+use crate::transcript::{Event, Stats};
 
-pub const AGENT_CLAUDE: &str = "claude";
-const LOOKUP_EVERY: Duration = Duration::from_secs(10);
 /// Bytes read per transcript per refresh, so a huge first read does not hold the monitor for long.
 const READ_BUDGET: u64 = 32 << 20;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
-    /// The agent CLI the session belongs to. Only Claude Code is read for now.
+    /// The agent CLI the session belongs to: the id of its provider (`claude`, `codex`, `qwen`, …).
     pub agent: &'static str,
-    pub pid: u32,
+    /// `<agent>:<session id>`: what the app's commands take, since two tools may use the same id.
+    pub key: String,
+    /// `None` for a tool that keeps no pid when no process could be told to be the session's.
+    pub pid: Option<u32>,
     pub session_id: String,
     pub name: String,
     pub title: Option<String>,
     pub cwd: String,
     pub branch: Option<String>,
     pub status: String,
+    /// The tool keeps no status: this one is read off the transcript and may be wrong.
+    pub status_inferred: bool,
     pub status_since: Option<u64>,
     pub started_at: Option<u64>,
     pub version: Option<String>,
@@ -58,138 +59,38 @@ pub struct Session {
     pub away_summary: Option<String>,
     pub last_prompt: Option<String>,
     pub transcript: bool,
+    /// The command that continues the session in a terminal, for tools that have one.
+    pub resume_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub at: u64,
+    /// The Claude Code folder.
     pub config_dir: Option<String>,
+    /// Some provider that is switched on has its data folder on this machine.
     pub found: bool,
+    /// Every provider the app knows, found or not, in display order.
+    pub providers: Vec<ProviderInfo>,
     pub sessions: Vec<Session>,
 }
 
-struct SubTracker {
-    /// Owner number of this file in the session's `Stats`.
-    owner: u32,
-    tail: Tail,
-    meta: Option<AgentMeta>,
-    meta_read: Option<Instant>,
-}
-
-impl SubTracker {
-    /// `meta.json` is rewritten when the subagent finishes, so it is read again now and then until it says so.
-    fn refresh_meta(&mut self) {
-        let finished = self.meta.as_ref().is_some_and(|meta| meta.finished == Some(true));
-        if finished || self.meta_read.is_some_and(|at| at.elapsed() < LOOKUP_EVERY) {
-            return;
-        }
-        self.meta_read = Some(Instant::now());
-        if let Some(meta) = fs::read(self.tail.path().with_extension("meta.json"))
-            .ok()
-            .and_then(|bytes| parse_meta(&bytes))
-        {
-            self.meta = Some(meta);
-        }
-    }
-}
-
 struct Tracker {
-    main: Option<Tail>,
-    /// Sorted, so that a message repeated in two subagent files is always counted for the same one.
-    subagents: BTreeMap<PathBuf, SubTracker>,
-    next_owner: u32,
+    reader: Option<Box<dyn Reader>>,
     stats: Stats,
-    looked_up: Option<Instant>,
 }
 
 impl Tracker {
-    fn new() -> Self {
-        Tracker {
-            main: None,
-            subagents: BTreeMap::new(),
-            next_owner: MAIN + 1,
-            stats: Stats::default(),
-            looked_up: None,
+    fn refresh(&mut self, provider: &dyn Provider, live: &Live) {
+        if self.reader.is_none() {
+            self.reader = provider.open(live);
         }
-    }
-
-    fn refresh(&mut self, projects: &Path, session_id: &str) {
-        if self.main.is_none() && self.looked_up.is_none_or(|at| at.elapsed() >= LOOKUP_EVERY) {
-            self.looked_up = Some(Instant::now());
-            self.main = find_transcript(projects, session_id).map(Tail::new);
+        let Some(reader) = self.reader.as_mut() else { return };
+        if reader.refresh(READ_BUDGET, &mut self.stats).is_err() {
+            self.reader = None;
+            self.stats = Stats::default();
         }
-        let Some(main) = self.main.as_mut() else { return };
-        let stats = &mut self.stats;
-        let mut result = main.read_new(READ_BUDGET, |line| stats.ingest(line, MAIN));
-        if let Ok(true) = result {
-            *stats = Stats::default();
-            self.subagents.clear();
-            result = main.read_new(READ_BUDGET, |line| stats.ingest(line, MAIN));
-        }
-        if result.is_err() {
-            *self = Tracker {
-                looked_up: self.looked_up,
-                ..Tracker::new()
-            };
-            return;
-        }
-        let Some(main) = self.main.as_ref() else { return };
-        let stats = &mut self.stats;
-        let folder = main.path().with_extension("").join("subagents");
-        if let Ok(entries) = fs::read_dir(folder) {
-            for path in entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
-            {
-                if !self.subagents.contains_key(&path) {
-                    let owner = self.next_owner;
-                    self.next_owner += 1;
-                    self.subagents.insert(
-                        path.clone(),
-                        SubTracker {
-                            owner,
-                            tail: Tail::new(path),
-                            meta: None,
-                            meta_read: None,
-                        },
-                    );
-                }
-            }
-        }
-        for sub in self.subagents.values_mut() {
-            let owner = sub.owner;
-            if let Ok(true) = sub.tail.read_new(READ_BUDGET, |line| stats.ingest(line, owner)) {
-                stats.forget(owner);
-                let _ = sub.tail.read_new(READ_BUDGET, |line| stats.ingest(line, owner));
-            }
-            sub.refresh_meta();
-        }
-    }
-
-    fn subagents(&self, now: u64) -> Vec<Subagent> {
-        let mut list: Vec<Subagent> = self
-            .subagents
-            .iter()
-            .map(|(path, sub)| {
-                let share = self.stats.share(sub.owner);
-                let meta = sub.meta.clone().unwrap_or_default();
-                Subagent {
-                    id: path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default(),
-                    agent_type: meta.agent_type,
-                    description: meta.description,
-                    model: share.model.or(meta.model),
-                    usage: share.usage,
-                    cost: share.cost,
-                    cost_partial: share.cost_partial,
-                    state: subagent_state(meta.finished, share.last_activity, now),
-                    last_activity: share.last_activity,
-                }
-            })
-            .collect();
-        list.sort_by_key(|sub| (sub.state != SubagentState::Running, std::cmp::Reverse(sub.last_activity)));
-        list
     }
 }
 
@@ -199,18 +100,13 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-pub(crate) fn find_transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
-    let file = format!("{session_id}.jsonl");
-    fs::read_dir(projects)
-        .ok()?
-        .flatten()
-        .map(|dir| dir.path().join(&file))
-        .find(|path| path.is_file())
-}
-
 pub struct Monitor {
     dir: Option<PathBuf>,
-    system: System,
+    providers: Vec<Box<dyn Provider>>,
+    /// Ids of the providers switched off in the settings.
+    disabled: HashSet<String>,
+    procs: ProcessTable,
+    /// By session key.
     trackers: HashMap<String, Tracker>,
     cwd: HashMap<String, PathBuf>,
     /// Every project folder seen while the app runs, so its trash stays reachable after the session ends.
@@ -224,78 +120,114 @@ impl Default for Monitor {
 }
 
 impl Monitor {
+    /// A monitor over every known provider. `dir` is the Claude Code folder.
     pub fn new(dir: Option<PathBuf>) -> Self {
+        Monitor::with_providers(dir.clone(), providers::all(dir))
+    }
+
+    pub fn with_providers(dir: Option<PathBuf>, providers: Vec<Box<dyn Provider>>) -> Self {
         Monitor {
             dir,
-            system: System::new(),
+            providers,
+            disabled: HashSet::new(),
+            procs: ProcessTable::default(),
             trackers: HashMap::new(),
             cwd: HashMap::new(),
             seen_projects: HashSet::new(),
         }
     }
 
+    /// Switches providers off by id. A provider that is off is neither listed as found nor read.
+    pub fn set_disabled(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.disabled = ids.into_iter().collect();
+    }
+
     pub fn snapshot(&mut self) -> Snapshot {
         let at = now_ms();
-        let Some(dir) = self.dir.clone() else {
-            return Snapshot {
-                at,
-                config_dir: None,
-                found: false,
-                sessions: Vec::new(),
+        let mut sessions = Vec::new();
+        let mut infos = Vec::new();
+        let mut cwd = HashMap::new();
+        let mut keys = HashSet::new();
+        for provider in &mut self.providers {
+            let id = provider.id();
+            let (found, enabled) = (provider.found(), !self.disabled.contains(id));
+            let lives = if found && enabled {
+                provider.discover(&mut self.procs)
+            } else {
+                Vec::new()
             };
-        };
-        let found = dir.join("sessions").is_dir() || dir.join("projects").is_dir();
-        let entries = self.live(read_registry(&dir));
-        let projects = dir.join("projects");
-        let ids: HashSet<String> = entries.iter().map(|entry| entry.session_id.clone()).collect();
-        self.trackers.retain(|id, _| ids.contains(id));
-        self.cwd = entries
-            .iter()
-            .map(|entry| (entry.session_id.clone(), PathBuf::from(&entry.cwd)))
-            .filter(|(_, cwd)| cwd.has_root())
-            .collect();
-        self.seen_projects.extend(self.cwd.values().cloned());
-        let mut sessions: Vec<Session> = entries
-            .into_iter()
-            .map(|entry| {
-                let tracker = self.trackers.entry(entry.session_id.clone()).or_insert_with(Tracker::new);
-                tracker.refresh(&projects, &entry.session_id);
-                session_view(entry, tracker)
-            })
-            .collect();
-        sessions.sort_by_key(|session| (session.started_at, session.pid));
+            let mut count = 0;
+            for live in lives {
+                let key = session_key(id, &live.session_id);
+                if !keys.insert(key.clone()) {
+                    continue;
+                }
+                count += 1;
+                let tracker = self.trackers.entry(key.clone()).or_insert_with(|| Tracker {
+                    reader: None,
+                    stats: Stats::default(),
+                });
+                tracker.refresh(provider.as_ref(), &live);
+                let place = PathBuf::from(&live.cwd);
+                if place.has_root() {
+                    cwd.insert(key.clone(), place);
+                }
+                let resume = provider.resume_command(&live.session_id);
+                sessions.push(session_view(id, key, live, tracker, resume));
+            }
+            infos.push(ProviderInfo {
+                id,
+                found,
+                data_dir: provider.data_dir().map(|dir| dir.to_string_lossy().into_owned()),
+                enabled,
+                sessions: count,
+            });
+        }
+        self.trackers.retain(|key, _| keys.contains(key));
+        self.seen_projects.extend(cwd.values().cloned());
+        self.cwd = cwd;
+        sessions.sort_by(|a, b| (a.started_at, a.pid, &a.key).cmp(&(b.started_at, b.pid, &b.key)));
         Snapshot {
             at,
-            config_dir: Some(dir.to_string_lossy().into_owned()),
-            found,
+            config_dir: self.dir.as_ref().map(|dir| dir.to_string_lossy().into_owned()),
+            found: infos.iter().any(|info| info.found && info.enabled),
+            providers: infos,
             sessions,
         }
     }
 
-    pub fn timeline(&self, session_id: &str) -> Option<Vec<Event>> {
-        Some(self.trackers.get(session_id)?.stats.events.iter().cloned().collect())
+    pub fn timeline(&self, key: &str) -> Option<Vec<Event>> {
+        Some(self.trackers.get(key)?.stats.events.iter().cloned().collect())
     }
 
     /// The session's subagents, running ones first. Their usage adds up to the session's `subagent_usage`.
-    pub fn subagents(&self, session_id: &str) -> Option<Vec<Subagent>> {
-        Some(self.trackers.get(session_id)?.subagents(now_ms()))
+    pub fn subagents(&self, key: &str) -> Option<Vec<Subagent>> {
+        let tracker = self.trackers.get(key)?;
+        Some(
+            tracker
+                .reader
+                .as_ref()
+                .map(|reader| reader.subagents(&tracker.stats, now_ms()))
+                .unwrap_or_default(),
+        )
     }
 
     /// Token, model, tool, file, turn and activity breakdown for the detail page.
-    pub fn stats(&self, session_id: &str) -> Option<SessionStats> {
+    pub fn stats(&self, key: &str) -> Option<SessionStats> {
         let now = now_ms();
         Some(session_stats(
-            &self.trackers.get(session_id)?.stats,
+            &self.trackers.get(key)?.stats,
             now,
             crate::usage::local_day_start(now),
         ))
     }
 
-    /// Ids of the sessions of the latest snapshot.
-    pub fn session_ids(&self) -> HashSet<String> {
+    /// Keys of the sessions of the latest snapshot.
+    pub fn session_keys(&self) -> HashSet<String> {
         self.trackers.keys().cloned().collect()
     }
 
+    /// The Claude Code folder.
     pub fn config_dir(&self) -> Option<&Path> {
         self.dir.as_deref()
     }
@@ -307,44 +239,53 @@ impl Monitor {
         dirs
     }
 
-    pub fn cwd(&self, session_id: &str) -> Option<&Path> {
-        self.cwd.get(session_id).map(PathBuf::as_path)
+    pub fn cwd(&self, key: &str) -> Option<&Path> {
+        self.cwd.get(key).map(PathBuf::as_path)
     }
 
-    fn live(&mut self, entries: Vec<Entry>) -> Vec<Entry> {
-        let pids: Vec<Pid> = entries.iter().map(|entry| Pid::from_u32(entry.pid)).collect();
-        self.system
-            .refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, ProcessRefreshKind::nothing());
-        let mut seen = HashSet::new();
-        entries
-            .into_iter()
-            .filter(|entry| {
-                self.system
-                    .process(Pid::from_u32(entry.pid))
-                    .is_some_and(|process| started_in_time(process.start_time(), entry.started_at))
-            })
-            .filter(|entry| seen.insert(entry.session_id.clone()))
-            .collect()
+    /// Ids of the providers that are switched off.
+    pub fn disabled(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.disabled.iter().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    /// The skills and agents of every provider that is on and found. Something several tools load (a skill in the
+    /// shared `~/.agents/skills`, or links to it) is listed once, with every tool that uses it.
+    pub fn extensions(&self) -> Vec<Extension> {
+        let projects = self.project_dirs();
+        let lists = self
+            .providers
+            .iter()
+            .filter(|provider| !self.disabled.contains(provider.id()) && provider.found())
+            .map(|provider| (provider.id(), provider.extensions(&projects)))
+            .collect();
+        extensions::merge(lists)
     }
 }
 
-fn session_view(entry: Entry, tracker: &Tracker) -> Session {
+fn session_view(agent: &'static str, key: String, live: Live, tracker: &Tracker, resume_command: Option<String>) -> Session {
     let stats = &tracker.stats;
     let (cost, cost_partial) = stats.cost();
     let subagents = stats.subagents_share();
-    let name = entry.name.clone().unwrap_or_else(|| folder_name(&entry.cwd));
+    let name = live.name.clone().unwrap_or_else(|| folder_name(&live.cwd));
+    let status_inferred = live.status.is_none();
+    let status_since = if status_inferred { stats.status_since } else { live.status_since };
+    let reader = tracker.reader.as_ref();
     Session {
-        agent: AGENT_CLAUDE,
-        pid: entry.pid,
+        agent,
+        key,
+        pid: live.pid,
         name,
         title: stats.title.clone(),
         branch: stats.branch.clone(),
-        status: entry.status.unwrap_or_else(|| "unknown".into()),
-        status_since: entry.status_updated_at,
-        started_at: entry.started_at,
-        version: entry.version,
-        kind: entry.kind,
-        entrypoint: entry.entrypoint,
+        status: live.status.unwrap_or_else(|| stats.status_hint.unwrap_or("unknown").to_string()),
+        status_inferred,
+        status_since,
+        started_at: live.started_at,
+        version: live.version,
+        kind: live.kind,
+        entrypoint: live.entrypoint,
         model: stats.model.clone(),
         usage: stats.usage(),
         cost,
@@ -356,7 +297,7 @@ fn session_view(entry: Entry, tracker: &Tracker) -> Session {
         tools: stats.tools,
         tool_errors: stats.tool_errors,
         error_streak: stats.error_streak,
-        subagents: tracker.subagents.len(),
+        subagents: reader.map_or(0, |reader| reader.subagent_count()),
         subagent_usage: subagents.usage,
         subagent_cost: subagents.cost,
         subagent_cost_partial: subagents.cost_partial,
@@ -364,24 +305,22 @@ fn session_view(entry: Entry, tracker: &Tracker) -> Session {
         effort: stats.effort.clone(),
         away_summary: stats.away_summary.clone(),
         last_prompt: stats.last_prompt.clone(),
-        transcript: tracker.main.is_some(),
-        session_id: entry.session_id,
-        cwd: entry.cwd,
+        transcript: reader.is_some_and(|reader| reader.has_transcript()),
+        resume_command,
+        session_id: live.session_id,
+        cwd: live.cwd,
     }
 }
 
 fn folder_name(cwd: &str) -> String {
-    cwd.trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|name| !name.is_empty())
-        .unwrap_or(cwd)
-        .to_string()
+    crate::providers::folder_name(cwd)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::SubagentState;
+    use std::fs;
 
     fn assistant_line(id: &str, model: &str, usage: &str, block: &str) -> String {
         format!(
@@ -450,18 +389,30 @@ mod tests {
         )
         .unwrap();
 
-        let mut monitor = Monitor::new(Some(root.clone()));
+        // Only Claude Code: the other providers would read the real folders of the machine the test runs on.
+        let claude = crate::providers::claude::Claude::new(Some(root.clone()));
+        let mut monitor = Monitor::with_providers(Some(root.clone()), vec![Box::new(claude)]);
         let snapshot = monitor.snapshot();
         assert!(snapshot.found);
         assert_eq!(snapshot.sessions.len(), 1, "dead pid must be dropped");
         let session = &snapshot.sessions[0];
         assert_eq!(session.name, "demo");
-        assert_eq!(session.status, "busy");
+        assert_eq!(
+            (session.agent, session.key.as_str(), session.pid),
+            ("claude", "claude:s-1", Some(pid))
+        );
+        assert_eq!((session.status.as_str(), session.status_inferred), ("busy", false));
+        assert_eq!(session.resume_command.as_deref(), Some("claude --resume s-1"));
+        let claude = &snapshot.providers[0];
+        assert_eq!(
+            (claude.id, claude.found, claude.enabled, claude.sessions),
+            ("claude", true, true, 1)
+        );
         assert_eq!(session.usage.output, 47, "m1 + m2 + m9; the repeated m2 counts once");
         assert_eq!(session.prompts, 1);
         assert_eq!(session.subagents, 2);
         assert_eq!(session.last_prompt.as_deref(), Some("hello"));
-        let subs = monitor.subagents("s-1").unwrap();
+        let subs = monitor.subagents("claude:s-1").unwrap();
         let mut sum = Usage::default();
         subs.iter().for_each(|sub| sum.add(&sub.usage));
         assert_eq!(
@@ -487,8 +438,8 @@ mod tests {
         assert_eq!(b.model.as_deref(), Some("claude-sonnet-5-5"));
         assert!(session.transcript && session.cost.is_some());
         assert_eq!((session.context_tokens, session.context_window), (Some(10), 200_000));
-        assert_eq!(monitor.timeline("s-1").unwrap().len(), 2);
-        assert_eq!(monitor.cwd("s-1"), Some(Path::new("/tmp/demo")));
+        assert_eq!(monitor.timeline("claude:s-1").unwrap().len(), 2);
+        assert_eq!(monitor.cwd("claude:s-1"), Some(Path::new("/tmp/demo")));
 
         let mut file = fs::OpenOptions::new().append(true).open(project.join("s-1.jsonl")).unwrap();
         std::io::Write::write_all(
@@ -498,10 +449,18 @@ mod tests {
         .unwrap();
         assert_eq!(monitor.snapshot().sessions[0].usage.output, 67);
 
+        monitor.set_disabled(["claude".to_string()]);
+        let off = monitor.snapshot();
+        assert!(off.sessions.is_empty() && !off.found, "a provider that is switched off is not read");
+        assert_eq!((off.providers[0].enabled, off.providers[0].found), (false, true));
+        assert!(monitor.timeline("claude:s-1").is_none());
+        monitor.set_disabled([]);
+        assert_eq!(monitor.snapshot().sessions[0].usage.output, 67);
+
         fs::remove_file(root.join("sessions").join(format!("{pid}.json"))).unwrap();
         assert!(monitor.snapshot().sessions.is_empty());
-        assert!(monitor.timeline("s-1").is_none());
-        assert!(monitor.subagents("s-1").is_none());
+        assert!(monitor.timeline("claude:s-1").is_none());
+        assert!(monitor.subagents("claude:s-1").is_none());
         fs::remove_dir_all(&root).unwrap();
     }
 }

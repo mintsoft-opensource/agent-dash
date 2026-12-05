@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_dash_core::recent::Recent;
-use agent_dash_core::{Monitor, PriceRow, Snapshot, Target, config_dir, open, open_link, price_table, skills, store, validate_config_dir};
+use agent_dash_core::{
+    Monitor, PriceRow, Snapshot, Target, config_dir, open, open_link, price_table, providers, skills, store, validate_config_dir,
+};
 use serde::{Deserialize, Serialize};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -65,6 +67,8 @@ pub struct Prefs {
     pub close_to_tray: bool,
     pub always_on_top: bool,
     pub window: Option<WindowPlace>,
+    /// Ids of the agent CLIs that are switched off: their sessions, usage and skills are not read.
+    pub disabled_agents: Vec<String>,
 }
 
 pub struct Shell {
@@ -338,7 +342,7 @@ pub fn update_tray(app: &AppHandle, snapshot: &Snapshot) {
         .iter()
         .filter(|session| session.status == "waiting")
         .take(MENU_SESSIONS)
-        .map(|session| (session.session_id.clone(), menu_label(&session.name, session.title.as_deref())))
+        .map(|session| (session.key.clone(), menu_label(&session.name, session.title.as_deref())))
         .collect();
     let paused = shell.paused_until.load(Ordering::Relaxed) > now_ms();
     let key = format!("{summary}\n{paused}\n{waiting:?}");
@@ -551,13 +555,47 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
     launcher.is_enabled().map_err(|error| error.to_string())
 }
 
+/// Switches one agent CLI on or off. The id must be one the app knows; the choice is kept in the preferences and
+/// applies to the monitor, the list of ended sessions (through the monitor) and the usage index.
+#[tauri::command]
+pub fn set_agent_enabled(app: AppHandle, shell: State<'_, ShellState>, id: String, enabled: bool) -> Result<Prefs, String> {
+    if !providers::ids().contains(&id.as_str()) {
+        return Err(format!("{id} is not an agent this app reads."));
+    }
+    let disabled = {
+        let mut prefs = lock(&shell.prefs);
+        prefs
+            .disabled_agents
+            .retain(|known| *known != id && providers::ids().contains(&known.as_str()));
+        if !enabled {
+            prefs.disabled_agents.push(id);
+        }
+        prefs.disabled_agents.sort();
+        prefs.disabled_agents.clone()
+    };
+    if let Some(state) = app.try_state::<AppState>() {
+        lock(&state).set_disabled(disabled.clone());
+    }
+    if let Some(usage) = app.try_state::<UsageState>() {
+        usage.hide(disabled);
+    }
+    shell.save()?;
+    Ok(shell.prefs())
+}
+
 /// Points every reader at another Claude Code folder: the monitor, the recent list and the usage index.
 fn apply_config(app: &AppHandle, dir: Option<PathBuf>) {
+    let disabled = app
+        .try_state::<ShellState>()
+        .map(|shell| shell.prefs().disabled_agents)
+        .unwrap_or_default();
     if let Some(state) = app.try_state::<AppState>() {
-        *lock(&state) = Monitor::new(dir.clone());
+        let mut monitor = lock(&state);
+        *monitor = Monitor::new(dir.clone());
+        monitor.set_disabled(disabled);
     }
     if let Some(recent) = app.try_state::<RecentState>() {
-        *lock(&recent) = Recent::new();
+        *lock(&recent) = Recent::with_providers(providers::others());
     }
     if let Some(usage) = app.try_state::<UsageState>() {
         usage.switch(dir);

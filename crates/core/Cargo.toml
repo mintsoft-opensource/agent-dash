@@ -1,6 +1,6 @@
 [package]
 name = "agent-dash-core"
-description = "Reads local Claude Code sessions for the AGENT-DASH app"
+description = "Reads the local sessions of coding agent CLIs for the AGENT-DASH app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,3 +12,13 @@ serde_json = "1"
 sysinfo = { version = "0.38.4", default-features = false, features = ["system", "disk", "network"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 memchr = "2"
+ruzstd = { version = "0.9.1", optional = true }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"], optional = true }
+
+[features]
+default = ["sqlite", "zstd"]
+# Agent CLIs that keep their sessions in an SQLite database (opencode, Goose, Crush). SQLite is compiled in
+# (`bundled`), so no system library is needed on any OS. Without the feature those tools are simply not read.
+sqlite = ["dep:rusqlite"]
+# Codex compresses session files older than a week; without the feature only the recent ones count as usage.
+zstd = ["dep:ruzstd"]

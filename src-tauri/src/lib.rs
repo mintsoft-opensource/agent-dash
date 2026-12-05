@@ -1,14 +1,15 @@
 mod shell;
 mod usage;
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agent_dash_core::recent::{Recent, RecentSession};
 use agent_dash_core::system::{Sampler, SystemSample};
-use agent_dash_core::{Event, Extension, Monitor, SessionStats, Subagent, Target, TrashItem, open, skills};
+use agent_dash_core::{Event, Extension, Monitor, SessionStats, Subagent, Target, TrashItem, open, providers, skills};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
@@ -24,7 +25,8 @@ static SAMPLING: AtomicBool = AtomicBool::new(true);
 
 pub(crate) type AppState = Arc<Mutex<Monitor>>;
 pub(crate) type RecentState = Arc<Mutex<Recent>>;
-/// Id and pid of the sessions in the latest snapshot, handed from the snapshot loop to the system sampler.
+/// Key and pid of the sessions in the latest snapshot that have a process of their own, handed from the snapshot
+/// loop to the system sampler.
 type Roots = Arc<Mutex<Vec<(String, u32)>>>;
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -44,7 +46,7 @@ fn publish(app: &AppHandle, state: &AppState, roots: &Roots) -> bool {
     *lock(roots) = snapshot
         .sessions
         .iter()
-        .map(|session| (session.session_id.clone(), session.pid))
+        .filter_map(|session| Some((session.key.clone(), session.pid?)))
         .collect();
     app.emit("snapshot", &snapshot).is_ok()
 }
@@ -86,15 +88,11 @@ struct SessionDetail {
 }
 
 #[tauri::command]
-async fn session_detail(state: State<'_, AppState>, session_id: String) -> Result<SessionDetail, String> {
+async fn session_detail(state: State<'_, AppState>, key: String) -> Result<SessionDetail, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let monitor = lock(&state);
-        match (
-            monitor.stats(&session_id),
-            monitor.subagents(&session_id),
-            monitor.timeline(&session_id),
-        ) {
+        match (monitor.stats(&key), monitor.subagents(&key), monitor.timeline(&key)) {
             (Some(stats), Some(subagents), Some(timeline)) => Ok(SessionDetail {
                 stats,
                 subagents,
@@ -108,11 +106,11 @@ async fn session_detail(state: State<'_, AppState>, session_id: String) -> Resul
 }
 
 #[tauri::command]
-async fn open_in(state: State<'_, AppState>, session_id: String, target: Target) -> Result<(), String> {
+async fn open_in(state: State<'_, AppState>, key: String, target: Target) -> Result<(), String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let dir = lock(&state)
-            .cwd(&session_id)
+            .cwd(&key)
             .map(ToOwned::to_owned)
             .ok_or("session is no longer running")?;
         open(target, &dir)
@@ -142,7 +140,10 @@ async fn blocking<T: Send + 'static>(
 
 #[tauri::command]
 async fn list_extensions(state: State<'_, AppState>) -> Result<Vec<Extension>, String> {
-    blocking(state, |dir, projects| Ok(skills::list(&dir, &projects))).await
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || lock(&state).extensions())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -160,35 +161,32 @@ async fn restore_extension(state: State<'_, AppState>, id: String) -> Result<(),
     blocking(state, move |dir, projects| skills::restore(&dir, &projects, &id)).await
 }
 
-/// Sessions that ended, from the prompt history. The filter text is matched here, not in the UI.
+/// Sessions that ended, of every agent CLI that is switched on. The filter text is matched here, not in the UI.
 #[tauri::command]
 async fn recent_sessions(state: State<'_, AppState>, recent: State<'_, RecentState>, query: String) -> Result<Vec<RecentSession>, String> {
     let (state, recent) = (state.inner().clone(), recent.inner().clone());
     tauri::async_runtime::spawn_blocking(move || {
-        let (dir, running) = {
+        let (dir, running, hidden) = {
             let monitor = lock(&state);
-            let dir = monitor.config_dir().ok_or("Claude Code config folder not found")?.to_path_buf();
-            (dir, monitor.session_ids())
+            let hidden: HashSet<String> = monitor.disabled().into_iter().collect();
+            (monitor.config_dir().map(Path::to_path_buf), monitor.session_keys(), hidden)
         };
         let query: String = query.chars().take(MAX_QUERY_CHARS).collect();
-        Ok(lock(&recent).list(&dir, &running, &query, RECENT_LIMIT))
+        Ok(lock(&recent).list_all(dir.as_deref(), &running, &hidden, &query, RECENT_LIMIT))
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
-/// Shows the project folder of an ended session. The id is looked up in the prompt history here.
+/// Shows the project folder of an ended session. The key is looked up in the list of ended sessions here.
 #[tauri::command]
-async fn open_recent(state: State<'_, AppState>, recent: State<'_, RecentState>, session_id: String) -> Result<(), String> {
+async fn open_recent(state: State<'_, AppState>, recent: State<'_, RecentState>, key: String) -> Result<(), String> {
     let (state, recent) = (state.inner().clone(), recent.inner().clone());
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = lock(&state)
-            .config_dir()
-            .ok_or("Claude Code config folder not found")?
-            .to_path_buf();
+        let dir = lock(&state).config_dir().map(Path::to_path_buf);
         let project = lock(&recent)
-            .project(&dir, &session_id)
-            .ok_or("That session is not in the prompt history any more.")?;
+            .project_of(dir.as_deref(), &key)
+            .ok_or("That session is not in the list of ended sessions any more.")?;
         if !project.is_dir() {
             return Err(format!("{} no longer exists.", project.display()));
         }
@@ -203,7 +201,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .manage(AppState::default())
-        .manage(RecentState::default())
+        .manage(RecentState::new(Mutex::new(Recent::with_providers(providers::others()))))
         .invoke_handler(tauri::generate_handler![
             set_interval,
             set_system_sampling,
@@ -225,6 +223,7 @@ pub fn run() {
             usage::usage_tool_uses,
             shell::app_info,
             shell::set_prefs,
+            shell::set_agent_enabled,
             shell::set_autostart,
             shell::choose_config_dir,
             shell::reset_config_dir,
@@ -249,11 +248,16 @@ pub fn run() {
             let shell: ShellState = Arc::new(Shell::load(data_dir.as_deref()));
             let (config, _) = shell.config();
             let state = app.state::<AppState>().inner().clone();
-            *lock(&state) = Monitor::new(config.clone());
+            let disabled = shell.prefs().disabled_agents;
+            {
+                let mut monitor = lock(&state);
+                *monitor = Monitor::new(config.clone());
+                monitor.set_disabled(disabled.clone());
+            }
             // A desktop without a tray (some Linux sessions) still gets the window.
             let _ = shell::build_tray(&handle, &shell);
             app.manage(shell.clone());
-            app.manage(usage::spawn(data_dir, config));
+            app.manage(usage::spawn(data_dir, config, disabled));
             shell::restore_window(&handle, &shell);
             let roots = Roots::default();
             let (snapshots, snapshot_roots) = (handle.clone(), roots.clone());

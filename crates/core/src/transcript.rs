@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::pricing::{Usage, cost_usd};
+use crate::pricing::{Usage, base_model, cost_usd};
 
 pub const MAX_EVENTS: usize = 400;
 /// Compactions and failed tool calls kept for the detail page: the latest ones.
@@ -19,11 +19,10 @@ pub const CONTEXT_WINDOW_1M: u64 = 1_000_000;
 pub const MAIN: u32 = 0;
 /// Width of one bucket of the activity chart.
 pub const ACTIVITY_BUCKET_MS: u64 = 5 * 60 * 1000;
-/// Tools whose `file_path` (or `notebook_path`) names a file the session changed.
-const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
 /// Distinct files remembered per session; a session that edits more keeps counting the ones it already has.
 const MAX_FILES: usize = 5000;
 const MAX_TEXT: usize = 280;
+/// Keys of a tool input that say what the call works on, in the order they are tried.
 const SUMMARY_KEYS: &[&str] = &[
     "description",
     "command",
@@ -114,7 +113,7 @@ impl Tail {
     }
 
     #[cfg(test)]
-    fn caught_up(&self) -> bool {
+    pub(crate) fn caught_up(&self) -> bool {
         fs::metadata(&self.path).is_ok_and(|meta| meta.len() <= self.offset)
     }
 }
@@ -123,125 +122,6 @@ impl Tail {
 pub(crate) fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
-}
-
-#[derive(Deserialize)]
-struct Line {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    timestamp: Option<String>,
-    #[serde(rename = "gitBranch")]
-    git_branch: Option<String>,
-    #[serde(rename = "aiTitle")]
-    ai_title: Option<String>,
-    #[serde(rename = "isMeta")]
-    is_meta: Option<bool>,
-    #[serde(rename = "isSidechain")]
-    is_sidechain: Option<bool>,
-    subtype: Option<String>,
-    #[serde(default, rename = "requestedModel", deserialize_with = "lenient")]
-    requested_model: Option<String>,
-    #[serde(default, rename = "compactMetadata", deserialize_with = "lenient")]
-    compact_metadata: Option<CompactMetadata>,
-    #[serde(default, rename = "permissionMode", deserialize_with = "lenient")]
-    permission_mode: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    effort: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    content: Option<String>,
-    #[serde(default, rename = "lastPrompt", deserialize_with = "lenient")]
-    last_prompt: Option<String>,
-    #[serde(default, rename = "durationMs", deserialize_with = "lenient")]
-    duration_ms: Option<u64>,
-    message: Option<Message>,
-}
-
-#[derive(Deserialize)]
-struct CompactMetadata {
-    #[serde(default, rename = "preTokens", deserialize_with = "lenient")]
-    pre_tokens: Option<u64>,
-    #[serde(default, rename = "postTokens", deserialize_with = "lenient")]
-    post_tokens: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct Message {
-    id: Option<String>,
-    model: Option<String>,
-    usage: Option<RawUsage>,
-    content: Option<Content>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Content {
-    Text(String),
-    Blocks(Vec<Block>),
-}
-
-#[derive(Deserialize)]
-struct Block {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    text: Option<String>,
-    name: Option<String>,
-    input: Option<serde_json::Map<String, serde_json::Value>>,
-    /// Of a `tool_use` block.
-    #[serde(default, deserialize_with = "lenient")]
-    id: Option<String>,
-    /// Of a `tool_result` block: the `id` of the call it answers.
-    #[serde(default, deserialize_with = "lenient")]
-    tool_use_id: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    is_error: Option<bool>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct RawUsage {
-    #[serde(default)]
-    input_tokens: u64,
-    #[serde(default)]
-    output_tokens: u64,
-    #[serde(default)]
-    cache_read_input_tokens: u64,
-    #[serde(default)]
-    cache_creation_input_tokens: u64,
-    cache_creation: Option<CacheCreation>,
-}
-
-#[derive(Deserialize)]
-struct CacheCreation {
-    #[serde(default)]
-    ephemeral_5m_input_tokens: u64,
-    #[serde(default)]
-    ephemeral_1h_input_tokens: u64,
-}
-
-impl RawUsage {
-    /// Tokens the model read for this message: what the conversation occupies in the context window.
-    fn context(&self) -> u64 {
-        let split = self
-            .cache_creation
-            .as_ref()
-            .map_or(0, |split| split.ephemeral_5m_input_tokens + split.ephemeral_1h_input_tokens);
-        self.input_tokens + self.cache_read_input_tokens + self.cache_creation_input_tokens.max(split)
-    }
-
-    pub(crate) fn usage(&self) -> Usage {
-        let (write_5m, write_1h) = match &self.cache_creation {
-            Some(split) if split.ephemeral_5m_input_tokens + split.ephemeral_1h_input_tokens > 0 => {
-                (split.ephemeral_5m_input_tokens, split.ephemeral_1h_input_tokens)
-            }
-            _ => (self.cache_creation_input_tokens, 0),
-        };
-        Usage {
-            input: self.input_tokens,
-            output: self.output_tokens,
-            cache_read: self.cache_read_input_tokens,
-            cache_write_5m: write_5m,
-            cache_write_1h: write_1h,
-        }
-    }
 }
 
 struct Counted {
@@ -316,7 +196,9 @@ pub(crate) struct TurnLog {
     first_seq: u64,
     pub(crate) tools: u32,
     pub(crate) last_tool: Option<ToolCall>,
-    /// When Claude Code recorded the end of the turn, and how long it took.
+    /// The turn's end was recorded; a call still open after that never got its result.
+    ended: bool,
+    /// When the tool recorded the end of the turn, and how long it took.
     pub(crate) finished_at: Option<u64>,
     pub(crate) duration_ms: Option<u64>,
 }
@@ -351,9 +233,11 @@ pub struct Failure {
     pub text: String,
 }
 
-/// Aggregates one session's transcripts. Claude Code writes one record per content block and repeats the
-/// message's usage on each, so usage is keyed by message id and the last copy wins. A message that shows up in
-/// two files (a forked subagent repeats its parent's) stays with the file that reported it first.
+/// Aggregates one session's transcripts, whatever tool wrote them: each provider turns its records into the calls
+/// below (`add_usage` or `set_cumulative`, `prompt`, `reply`, `tool_call`, `tool_result`, `turn_done`).
+/// Usage is keyed by message id and the last copy wins: Claude Code writes one record per content block and repeats
+/// the message's usage on each. A message that shows up in two files (a forked subagent repeats its parent's)
+/// stays with the file that reported it first.
 #[derive(Default)]
 pub struct Stats {
     messages: HashMap<String, Counted>,
@@ -365,6 +249,8 @@ pub struct Stats {
     pub(crate) turn_time: TurnTime,
     /// Usage of the whole session (subagents included) per 5-minute bucket and model, keyed by the bucket's start.
     pub(crate) activity: BTreeMap<u64, HashMap<String, Usage>>,
+    /// Model requests counted per 5-minute bucket.
+    pub(crate) requests: BTreeMap<u64, u32>,
     pub model: Option<String>,
     pub title: Option<String>,
     pub branch: Option<String>,
@@ -373,7 +259,17 @@ pub struct Stats {
     pub tools: u32,
     /// Context size after the latest main-chain reply, or right after a compaction. An estimate from reported usage.
     pub context_tokens: Option<u64>,
-    extended_context: bool,
+    /// Claude Code: the session runs a 1M-token model.
+    pub(crate) extended_context: bool,
+    /// The context window, for tools that report it. Without it the Claude Code sizes apply.
+    pub context_limit: Option<u64>,
+    /// Latest running total given to [`Stats::set_cumulative`].
+    cumulative: Usage,
+    /// `busy`, `idle` or `waiting` as read from the transcript, and since when. See [`Stats::set_status`].
+    pub status_hint: Option<&'static str>,
+    pub status_since: Option<u64>,
+    /// Where the session runs, when its transcript says so.
+    pub cwd: Option<String>,
     pub permission_mode: Option<String>,
     pub effort: Option<String>,
     /// The latest "while you were away" recap Claude Code wrote into the transcript.
@@ -464,197 +360,123 @@ impl Stats {
         self.accounts.remove(&owner);
     }
 
-    /// 200k tokens, or 1M once the session asked for a `[1m]` model or was seen above 200k.
+    /// The window the tool reported. For Claude Code: 200k tokens, or 1M once the session asked for a `[1m]` model
+    /// or was seen above 200k.
     pub fn context_window(&self) -> u64 {
-        context_window(self.context_tokens.unwrap_or(0), self.extended_context)
+        self.context_limit
+            .unwrap_or_else(|| context_window(self.context_tokens.unwrap_or(0), self.extended_context))
     }
 
-    /// Reads one transcript line. `owner` is [`MAIN`] for the session's own file; only that file feeds the timeline.
-    pub fn ingest(&mut self, raw: &[u8], owner: u32) {
-        let Ok(line) = serde_json::from_slice::<Line>(raw) else {
+    /// Notes that one file of the session was written to at `at`. Only the session's own file moves `last_activity`.
+    pub(crate) fn touch_owner(&mut self, owner: u32, at: Option<u64>) {
+        let Some(at) = at else { return };
+        let account = self.accounts.entry(owner).or_default();
+        account.last_activity = Some(account.last_activity.map_or(at, |last| last.max(at)));
+        if owner == MAIN {
+            self.last_activity = Some(self.last_activity.map_or(at, |last| last.max(at)));
+        }
+    }
+
+    /// Notes activity of the session at `at`.
+    pub fn touch(&mut self, at: Option<u64>) {
+        self.touch_owner(MAIN, at);
+    }
+
+    /// Counts the usage of one message of one file. The same `id` again replaces what was counted for it, unless
+    /// another file reported that message first.
+    pub(crate) fn count(&mut self, id: String, owner: u32, model: &str, usage: Usage, at: Option<u64>) {
+        if self.messages.get(&id).is_some_and(|counted| counted.owner != owner) {
             return;
+        }
+        let bucket = at.map(|at| at - at % ACTIVITY_BUCKET_MS);
+        let counted = Counted {
+            owner,
+            model: model.to_string(),
+            usage,
+            bucket,
         };
-        let main = owner == MAIN;
-        let at = line.timestamp.as_deref().and_then(parse_timestamp);
-        let kind = line.kind.as_deref().unwrap_or_default();
+        let account = self.accounts.entry(owner).or_default();
+        let old = self.messages.insert(id, counted);
+        if let (None, Some(bucket)) = (&old, bucket) {
+            *self.requests.entry(bucket).or_default() += 1;
+        }
+        if let Some(old) = old {
+            if let Some(slot) = old
+                .bucket
+                .and_then(|bucket| self.activity.get_mut(&bucket))
+                .and_then(|models| models.get_mut(&old.model))
+            {
+                slot.sub(&old.usage);
+            }
+            account.by_model.entry(old.model).or_default().sub(&old.usage);
+        }
+        account.by_model.entry(model.to_string()).or_default().add(&usage);
+        account.model = Some(base_model(model).to_string());
+        if let Some(bucket) = bucket {
+            self.activity
+                .entry(bucket)
+                .or_default()
+                .entry(model.to_string())
+                .or_default()
+                .add(&usage);
+        }
+    }
+
+    /// Usage of one message, for tools that report it per message. `key` names the message: a later record with the
+    /// same key replaces the earlier one (Gemini CLI appends a message again when it changes).
+    pub fn add_usage(&mut self, key: &str, model: &str, usage: Usage, at: Option<u64>) {
+        self.count(key.to_string(), MAIN, model, usage, at);
+        self.model = Some(base_model(model).to_string());
+    }
+
+    /// The session's running total, for tools that report only that (Codex `total_token_usage`, Goose). What was
+    /// added since the last total goes to `model` and to the activity bucket of `at`.
+    pub fn set_cumulative(&mut self, model: &str, total: Usage, at: Option<u64>) {
+        let mut added = total;
+        added.sub(&std::mem::replace(&mut self.cumulative, total));
+        self.model = Some(base_model(model).to_string());
+        if added.is_empty() {
+            return;
+        }
+        let account = self.accounts.entry(MAIN).or_default();
+        account.by_model.entry(model.to_string()).or_default().add(&added);
+        account.model = Some(base_model(model).to_string());
         if let Some(at) = at {
-            let account = self.accounts.entry(owner).or_default();
-            account.last_activity = Some(account.last_activity.map_or(at, |last| last.max(at)));
-        }
-        if main {
-            if let Some(at) = at {
-                self.last_activity = Some(self.last_activity.map_or(at, |last| last.max(at)));
-            }
-            if let Some(branch) = line.git_branch.filter(|branch| !branch.is_empty() && branch != "HEAD") {
-                self.branch = Some(branch);
-            }
-        }
-        match kind {
-            "assistant" => {
-                let timeline = main && line.is_sidechain != Some(true);
-                if timeline && line.requested_model.as_deref().is_some_and(is_1m_model) {
-                    self.extended_context = true;
-                }
-                if timeline && line.effort.is_some() {
-                    self.effort = line.effort;
-                }
-                self.assistant(line.message, at, owner, timeline)
-            }
-            "user" if main && line.is_sidechain != Some(true) => {
-                if line.permission_mode.is_some() {
-                    self.permission_mode = line.permission_mode;
-                }
-                self.user(line.message, at, line.is_meta == Some(true))
-            }
-            "permission-mode" if main && line.permission_mode.is_some() => self.permission_mode = line.permission_mode,
-            "last-prompt" if main => {
-                if let Some(prompt) = line.last_prompt.as_deref().map(clip).filter(|prompt| !prompt.is_empty()) {
-                    self.last_prompt = Some(prompt);
-                }
-            }
-            "system" if main && line.subtype.as_deref() == Some("away_summary") => {
-                if let Some(summary) = line.content.as_deref().map(clip).filter(|summary| !summary.is_empty()) {
-                    self.away_summary = Some(summary);
-                }
-            }
-            "ai-title" if main => self.title = line.ai_title.filter(|title| !title.trim().is_empty()),
-            "system" if main && line.subtype.as_deref() == Some("compact_boundary") => {
-                let before = line
-                    .compact_metadata
-                    .as_ref()
-                    .and_then(|meta| meta.pre_tokens)
-                    .or(self.context_tokens);
-                let after = line.compact_metadata.and_then(|meta| meta.post_tokens);
-                self.context_tokens = after;
-                self.note_compaction(at, before, after);
-                self.push(at, EventKind::Compact, "Conversation compacted".into());
-            }
-            "system" if main && line.subtype.as_deref() == Some("turn_duration") && line.is_sidechain != Some(true) => {
-                if let Some(duration) = line.duration_ms {
-                    let seq = self.push(at, EventKind::Done, "Turn finished".into());
-                    if let Some(event) = self.event_mut(seq) {
-                        event.duration_ms = Some(duration);
-                    }
-                    self.turn_time.timed += 1;
-                    self.turn_time.total_ms += duration;
-                    self.turn_time.longest_ms = self.turn_time.longest_ms.max(duration);
-                    self.turn_log.finished_at = at;
-                    self.turn_log.duration_ms = Some(duration);
-                }
-            }
-            _ => {}
+            let bucket = at - at % ACTIVITY_BUCKET_MS;
+            self.activity
+                .entry(bucket)
+                .or_default()
+                .entry(model.to_string())
+                .or_default()
+                .add(&added);
+            *self.requests.entry(bucket).or_default() += 1;
         }
     }
 
-    fn assistant(&mut self, message: Option<Message>, at: Option<u64>, owner: u32, timeline: bool) {
-        let Some(message) = message else { return };
-        let model = message.model.unwrap_or_default();
-        if let (Some(id), Some(raw)) = (message.id, message.usage)
-            && !model.is_empty()
-            && model != "<synthetic>"
-        {
-            let usage = raw.usage();
-            if self.messages.get(&id).is_none_or(|counted| counted.owner == owner) {
-                let bucket = at.map(|at| at - at % ACTIVITY_BUCKET_MS);
-                let counted = Counted {
-                    owner,
-                    model: model.clone(),
-                    usage,
-                    bucket,
-                };
-                let account = self.accounts.entry(owner).or_default();
-                if let Some(old) = self.messages.insert(id, counted) {
-                    if let Some(slot) = old
-                        .bucket
-                        .and_then(|bucket| self.activity.get_mut(&bucket))
-                        .and_then(|models| models.get_mut(&old.model))
-                    {
-                        slot.sub(&old.usage);
-                    }
-                    account.by_model.entry(old.model).or_default().sub(&old.usage);
-                }
-                account.by_model.entry(model.clone()).or_default().add(&usage);
-                account.model = Some(model.clone());
-                if let Some(bucket) = bucket {
-                    self.activity
-                        .entry(bucket)
-                        .or_default()
-                        .entry(model.clone())
-                        .or_default()
-                        .add(&usage);
-                }
-            }
-            if timeline {
-                let context = raw.context();
-                self.context_tokens = Some(context);
-                self.mark_context(at, context);
-                self.extended_context |= context > CONTEXT_WINDOW || is_1m_model(&model);
-                self.model = Some(model);
+    /// The session's usage per model, subagents included.
+    pub(crate) fn usage_by_model(&self) -> HashMap<String, Usage> {
+        let mut models: HashMap<String, Usage> = HashMap::new();
+        for account in self.accounts.values() {
+            for (model, usage) in &account.by_model {
+                models.entry(model.clone()).or_default().add(usage);
             }
         }
-        if !timeline {
-            return;
-        }
-        let Some(Content::Blocks(blocks)) = message.content else { return };
-        for block in blocks {
-            match block.kind.as_deref() {
-                Some("text") => {
-                    if let Some(text) = block.text.as_deref().map(clip).filter(|text| !text.is_empty()) {
-                        self.push(at, EventKind::Reply, text);
-                    }
-                }
-                Some("tool_use") => {
-                    self.tools += 1;
-                    let name = block.name.unwrap_or_else(|| "tool".into());
-                    let detail = block.input.as_ref().and_then(summarize_input);
-                    let text = detail
-                        .as_ref()
-                        .map_or_else(|| name.clone(), |detail| clip(&format!("{name} · {detail}")));
-                    let seq = self.push(at, EventKind::Tool, text);
-                    self.turn_log.tools += 1;
-                    self.turn_log.finished_at = None;
-                    self.turn_log.duration_ms = None;
-                    self.turn_log.last_tool = Some(ToolCall {
-                        name: name.clone(),
-                        target: detail.as_deref().map(clip),
-                        at,
-                        failed: false,
-                        seq,
-                    });
-                    self.tool_use.entry(name.clone()).or_default().calls += 1;
-                    if EDIT_TOOLS.contains(&name.as_str())
-                        && let Some(path) = block.input.as_ref().and_then(edited_file)
-                        && (self.files.len() < MAX_FILES || self.files.contains_key(path))
-                    {
-                        *self.files.entry(path.to_string()).or_default() += 1;
-                    }
-                    if let Some(id) = block.id {
-                        self.open_tools.insert(id, (seq, name));
-                    }
-                }
-                _ => {}
-            }
+        models
+    }
+
+    /// The context size after the latest reply, and the model's window when the tool reports it.
+    pub fn set_context(&mut self, tokens: u64, window: Option<u64>, at: Option<u64>) {
+        self.context_tokens = Some(tokens);
+        self.mark_context(at, tokens);
+        if let Some(window) = window.filter(|window| *window > 0) {
+            self.context_limit = Some(window);
         }
     }
 
-    fn user(&mut self, message: Option<Message>, at: Option<u64>, meta: bool) {
-        let text = match message.and_then(|message| message.content) {
-            Some(Content::Text(text)) => text,
-            Some(Content::Blocks(blocks)) => {
-                let mut results = false;
-                for block in blocks.iter().filter(|block| block.kind.as_deref() == Some("tool_result")) {
-                    results = true;
-                    self.tool_result(block.tool_use_id.as_deref(), block.is_error == Some(true), at);
-                }
-                if results {
-                    return;
-                }
-                blocks.into_iter().filter_map(|block| block.text).collect::<Vec<_>>().join(" ")
-            }
-            None => return,
-        };
-        let text = clip(&text);
-        if meta || text.is_empty() {
+    /// A prompt of the user: starts a turn.
+    pub fn prompt(&mut self, at: Option<u64>, text: &str) {
+        let text = clip(text);
+        if text.is_empty() {
             return;
         }
         self.prompts += 1;
@@ -668,8 +490,81 @@ impl Stats {
         self.push(at, EventKind::Prompt, text);
     }
 
+    /// Text the model answered with.
+    pub fn reply(&mut self, at: Option<u64>, text: &str) {
+        let text = clip(text);
+        if !text.is_empty() {
+            self.push(at, EventKind::Reply, text);
+        }
+    }
+
+    /// A tool call of the model. `id` pairs it with its result, `detail` is what it works on (a command, a file, a
+    /// pattern) and `edited` the file it changes, if it is an edit.
+    pub fn tool_call(&mut self, at: Option<u64>, id: Option<String>, name: &str, detail: Option<&str>, edited: Option<&str>) {
+        self.tools += 1;
+        let text = detail.map_or_else(|| name.to_string(), |detail| clip(&format!("{name} · {detail}")));
+        let seq = self.push(at, EventKind::Tool, text);
+        self.turn_log.tools += 1;
+        if self.turn_log.ended {
+            // Work goes on after the recorded end without a new prompt: calls from before that end stay closed.
+            self.turn_log.first_seq = seq;
+        }
+        self.turn_log.ended = false;
+        self.turn_log.finished_at = None;
+        self.turn_log.duration_ms = None;
+        self.turn_log.last_tool = Some(ToolCall {
+            name: name.to_string(),
+            target: detail.map(clip),
+            at,
+            failed: false,
+            seq,
+        });
+        self.tool_use.entry(name.to_string()).or_default().calls += 1;
+        if let Some(path) = edited.map(str::trim).filter(|path| !path.is_empty())
+            && (self.files.len() < MAX_FILES || self.files.contains_key(path))
+        {
+            *self.files.entry(path.to_string()).or_default() += 1;
+        }
+        if let Some(id) = id {
+            self.open_tools.insert(id, (seq, name.to_string()));
+        }
+    }
+
+    /// The end of a turn, with its length when the tool recorded one.
+    pub fn turn_done(&mut self, at: Option<u64>, duration_ms: Option<u64>) {
+        let seq = self.push(at, EventKind::Done, "Turn finished".into());
+        if let Some(duration) = duration_ms {
+            if let Some(event) = self.event_mut(seq) {
+                event.duration_ms = Some(duration);
+            }
+            self.turn_time.timed += 1;
+            self.turn_time.total_ms += duration;
+            self.turn_time.longest_ms = self.turn_time.longest_ms.max(duration);
+        }
+        self.turn_log.ended = true;
+        self.turn_log.finished_at = at;
+        self.turn_log.duration_ms = duration_ms;
+    }
+
+    /// The conversation was compacted: `before` and `after` are the context sizes, as far as the tool says.
+    pub fn compacted(&mut self, at: Option<u64>, before: Option<u64>, after: Option<u64>) {
+        let before = before.or(self.context_tokens);
+        self.context_tokens = after;
+        self.note_compaction(at, before, after);
+        self.push(at, EventKind::Compact, "Conversation compacted".into());
+    }
+
+    /// What the session is doing, as far as its transcript tells: `busy`, `idle` or `waiting`. For tools that keep
+    /// no status of their own; the monitor marks such a status as inferred.
+    pub fn set_status(&mut self, status: &'static str, at: Option<u64>) {
+        if self.status_hint != Some(status) {
+            self.status_hint = Some(status);
+            self.status_since = at;
+        }
+    }
+
     /// Marks the call a result answers as failed, and keeps the run of failed results that ends at the latest one.
-    fn tool_result(&mut self, call: Option<&str>, failed: bool, at: Option<u64>) {
+    pub fn tool_result(&mut self, call: Option<&str>, failed: bool, at: Option<u64>) {
         let call = call.and_then(|id| self.open_tools.remove(id));
         if !failed {
             self.error_streak = 0;
@@ -703,7 +598,7 @@ impl Stats {
     /// Names of the tools the latest turn is still waiting for, oldest call first. Empty once the turn has ended;
     /// calls of earlier turns that never got a result do not count.
     pub(crate) fn running_tools(&self) -> Vec<String> {
-        if self.turn_log.duration_ms.is_some() {
+        if self.turn_log.ended {
             return Vec::new();
         }
         let mut open: Vec<(u64, &str)> = self
@@ -766,16 +661,6 @@ impl Stats {
     }
 }
 
-fn edited_file(input: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
-    ["file_path", "notebook_path"]
-        .iter()
-        .find_map(|key| input.get(*key)?.as_str().map(str::trim).filter(|path| !path.is_empty()))
-}
-
-fn is_1m_model(model: &str) -> bool {
-    model.contains("[1m]")
-}
-
 pub(crate) fn context_window(tokens: u64, extended: bool) -> u64 {
     if extended || tokens > CONTEXT_WINDOW {
         CONTEXT_WINDOW_1M
@@ -784,7 +669,8 @@ pub(crate) fn context_window(tokens: u64, extended: bool) -> u64 {
     }
 }
 
-fn summarize_input(input: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+/// What a tool call works on, from its input.
+pub(crate) fn summarize_input(input: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
     SUMMARY_KEYS.iter().find_map(|key| {
         input
             .get(*key)?
@@ -795,7 +681,7 @@ fn summarize_input(input: &serde_json::Map<String, serde_json::Value>) -> Option
     })
 }
 
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= MAX_TEXT {
         return flat;

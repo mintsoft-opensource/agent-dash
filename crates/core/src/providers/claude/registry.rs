@@ -43,10 +43,6 @@ pub(crate) fn parse_entry(bytes: &[u8]) -> Option<Entry> {
         .filter(|entry| entry.pid > 0 && !entry.session_id.is_empty())
 }
 
-pub(crate) fn started_in_time(process_start_secs: u64, started_at_ms: Option<u64>) -> bool {
-    started_at_ms.is_none_or(|ms| process_start_secs <= ms / 1000 + 5)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,13 +63,5 @@ mod tests {
         assert!(parse_entry(br#"{"pid":5,"sessionId":""}"#).is_none());
         assert!(parse_entry(b"not json").is_none());
         assert!(parse_entry(br#"{"pid":5,"sessionId":"a"}"#).is_some());
-    }
-
-    #[test]
-    fn spots_a_reused_pid() {
-        assert!(started_in_time(1_000, Some(1_000_500)));
-        assert!(started_in_time(1_004, Some(1_000_000)));
-        assert!(!started_in_time(2_000, Some(1_000_000)));
-        assert!(started_in_time(2_000, None));
     }
 }

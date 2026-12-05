@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use agent_dash_core::store;
 use agent_dash_core::usage::{ExportFormat, Overview, Query, Report, ToolUses, UsageIndex, local_time, write_export};
+use agent_dash_core::{providers, store};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
@@ -36,6 +36,8 @@ pub struct Progress {
 struct Signal {
     refresh: bool,
     rebuild: bool,
+    /// The agent CLIs that are switched off changed.
+    hidden: Option<Vec<String>>,
     /// A new Claude Code folder to index instead.
     config: Option<Option<PathBuf>>,
 }
@@ -66,6 +68,12 @@ impl UsageShared {
         self.wake.notify_all();
     }
 
+    /// Stops reading and reporting the agent CLIs in `ids`, and reads again the ones no longer in it.
+    pub fn hide(&self, ids: Vec<String>) {
+        lock(&self.signal).hidden = Some(ids);
+        self.wake.notify_all();
+    }
+
     pub fn switch(&self, config: Option<PathBuf>) {
         lock(&self.signal).config = Some(config);
         self.wake.notify_all();
@@ -87,7 +95,7 @@ pub fn cache_name(config: &std::path::Path) -> String {
     format!("usage-{hash:016x}.json")
 }
 
-pub fn spawn(data_dir: Option<PathBuf>, config: Option<PathBuf>) -> UsageState {
+pub fn spawn(data_dir: Option<PathBuf>, config: Option<PathBuf>, hidden: Vec<String>) -> UsageState {
     let shared = Arc::new(UsageShared {
         index: Mutex::new(None),
         progress: Mutex::new(Progress::default()),
@@ -96,18 +104,18 @@ pub fn spawn(data_dir: Option<PathBuf>, config: Option<PathBuf>) -> UsageState {
         data_dir,
     });
     let worker = shared.clone();
-    std::thread::spawn(move || run(&worker, config));
+    std::thread::spawn(move || run(&worker, config, hidden));
     shared
 }
 
-fn run(shared: &UsageShared, mut config: Option<PathBuf>) {
+fn run(shared: &UsageShared, mut config: Option<PathBuf>, mut hidden: Vec<String>) {
     loop {
         if lock(&shared.index).is_none() {
-            open(shared, config.as_deref());
+            open(shared, config.as_deref(), &hidden);
         }
         pass(shared);
         let mut signal = lock(&shared.signal);
-        if !signal.refresh && !signal.rebuild && signal.config.is_none() {
+        if !signal.refresh && !signal.rebuild && signal.config.is_none() && signal.hidden.is_none() {
             signal = shared
                 .wake
                 .wait_timeout(signal, IDLE)
@@ -115,6 +123,12 @@ fn run(shared: &UsageShared, mut config: Option<PathBuf>) {
         }
         let asked = std::mem::take(&mut *signal);
         drop(signal);
+        if let Some(next) = asked.hidden {
+            hidden = next;
+            if let Some(index) = lock(&shared.index).as_mut() {
+                index.set_hidden(hidden.clone());
+            }
+        }
         if let Some(next) = asked.config {
             config = next;
             *lock(&shared.index) = None;
@@ -129,13 +143,16 @@ fn run(shared: &UsageShared, mut config: Option<PathBuf>) {
     }
 }
 
-fn open(shared: &UsageShared, config: Option<&std::path::Path>) {
+fn open(shared: &UsageShared, config: Option<&std::path::Path>, hidden: &[String]) {
     let (Some(config), Some(data_dir)) = (config, shared.data_dir.as_deref()) else {
         shared.fail("Usage is not indexed: the Claude Code folder or the app data folder was not found.".into());
         return;
     };
-    match UsageIndex::open(config, data_dir.join(cache_name(config))) {
-        Ok(index) => *lock(&shared.index) = Some(index),
+    match UsageIndex::open_with(config, data_dir.join(cache_name(config)), providers::others()) {
+        Ok(mut index) => {
+            index.set_hidden(hidden.iter().cloned());
+            *lock(&shared.index) = Some(index);
+        }
         Err(error) => shared.fail(error),
     }
 }
@@ -168,7 +185,7 @@ fn pass(shared: &UsageShared) {
                     }
                 }
                 Err(error) => {
-                    lock(&shared.progress).error = Some(format!("Could not read a transcript: {error}"));
+                    lock(&shared.progress).error = Some(format!("Could not read a session file: {error}"));
                     break;
                 }
             }
