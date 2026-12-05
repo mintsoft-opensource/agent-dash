@@ -1,0 +1,439 @@
+//! Recently ended sessions, from `history.jsonl`.
+//!
+//! `history.jsonl` holds one line per prompt: `{"display", "timestamp" (ms), "project" (cwd), "sessionId"}`.
+//! Lines without a session id (older Claude Code versions) or with broken JSON are skipped.
+//! The title is the last `{"type":"ai-title","aiTitle":…}` record of the transcript, read from its tail only.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde::{Deserialize, Serialize};
+
+/// Longest prompt text returned per row, in chars.
+const PROMPT_CHARS: usize = 200;
+/// Bytes read from the end of a transcript to find its title; transcripts reach hundreds of MB.
+const TITLE_TAIL: u64 = 256 * 1024;
+/// A transcript that was not found is looked for again after this long (each lookup stats every project folder).
+const MISSING_RECHECK: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentSession {
+    pub session_id: String,
+    /// The session's cwd as written in the history.
+    pub project: String,
+    /// Last path segment of `project`.
+    pub name: String,
+    /// The latest prompt, or the latest one matching the query; clipped.
+    pub prompt: String,
+    /// Unix ms of the latest prompt.
+    pub at: u64,
+    pub prompts: u32,
+    pub title: Option<String>,
+    /// `false` when the transcript file is gone, so the session cannot be resumed.
+    pub transcript: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Line {
+    #[serde(default)]
+    display: Option<String>,
+    #[serde(default)]
+    timestamp: Option<u64>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Prompt {
+    at: u64,
+    text: String,
+    lower: String,
+}
+
+#[derive(Debug, Clone)]
+struct Group {
+    session_id: String,
+    project: String,
+    project_lower: String,
+    /// Latest prompt time.
+    at: u64,
+    /// In file order.
+    prompts: Vec<Prompt>,
+}
+
+/// Groups history lines by session, newest session first (by its latest prompt).
+fn group(bytes: &[u8]) -> Vec<Group> {
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut groups: Vec<Group> = Vec::new();
+    for raw in bytes.split(|&b| b == b'\n') {
+        let raw = raw.trim_ascii();
+        if raw.is_empty() {
+            continue;
+        }
+        let Ok(line) = serde_json::from_slice::<Line>(raw) else { continue };
+        let Some(session_id) = line.session_id.filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let at = line.timestamp.unwrap_or(0);
+        let text = line.display.unwrap_or_default();
+        let prompt = Prompt {
+            at,
+            lower: text.to_lowercase(),
+            text,
+        };
+        let slot = *index.entry(session_id.clone()).or_insert_with(|| {
+            groups.push(Group {
+                session_id,
+                project: String::new(),
+                project_lower: String::new(),
+                at: 0,
+                prompts: Vec::new(),
+            });
+            groups.len() - 1
+        });
+        let group = &mut groups[slot];
+        if at >= group.at || group.prompts.is_empty() {
+            group.at = group.at.max(at);
+            if let Some(project) = line.project.filter(|p| !p.is_empty()) {
+                group.project_lower = project.to_lowercase();
+                group.project = project;
+            }
+        }
+        group.prompts.push(prompt);
+    }
+    groups.sort_by(|a, b| b.at.cmp(&a.at));
+    groups
+}
+
+/// The latest prompt (ties: later in the file) among those accepted by `keep`.
+fn latest(prompts: &[Prompt], keep: impl Fn(&Prompt) -> bool) -> Option<&Prompt> {
+    prompts
+        .iter()
+        .filter(|p| keep(p))
+        .fold(None, |best: Option<&Prompt>, p| match best {
+            Some(b) if b.at > p.at => Some(b),
+            _ => Some(p),
+        })
+}
+
+/// Clips to at most `max` chars, always on a char boundary.
+fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => text[..end].to_string(),
+        None => text.to_string(),
+    }
+}
+
+fn last_segment(project: &str) -> String {
+    project
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(project)
+        .to_string()
+}
+
+/// Rows without title/transcript, newest first; `running` excluded; `query` matches project or any prompt.
+fn select(groups: &[Group], running: &HashSet<String>, query: &str, limit: usize) -> Vec<RecentSession> {
+    let query = query.trim().to_lowercase();
+    groups
+        .iter()
+        .filter(|g| !running.contains(&g.session_id))
+        .filter_map(|g| {
+            let prompt = if query.is_empty() {
+                latest(&g.prompts, |_| true)
+            } else {
+                let matching = latest(&g.prompts, |p| p.lower.contains(&query));
+                if matching.is_none() && !g.project_lower.contains(&query) {
+                    return None;
+                }
+                matching.or_else(|| latest(&g.prompts, |_| true))
+            };
+            Some(RecentSession {
+                session_id: g.session_id.clone(),
+                project: g.project.clone(),
+                name: last_segment(&g.project),
+                prompt: prompt.map(|p| clip(&p.text, PROMPT_CHARS)).unwrap_or_default(),
+                at: g.at,
+                prompts: g.prompts.len().min(u32::MAX as usize) as u32,
+                title: None,
+                transcript: false,
+            })
+        })
+        .take(limit)
+        .collect()
+}
+
+/// Title from the tail of a transcript. `partial` = the tail starts mid-file, so its first line is dropped.
+fn title_from_tail(tail: &[u8], partial: bool) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Record {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        ai_title: Option<String>,
+    }
+    let mut lines: Vec<&[u8]> = tail.split(|&b| b == b'\n').collect();
+    if partial && !lines.is_empty() {
+        lines.remove(0);
+    }
+    lines
+        .into_iter()
+        .rev()
+        .filter(|l| memchr::memmem::find(l, b"ai-title").is_some())
+        .find_map(|l| {
+            let record: Record = serde_json::from_slice(l.trim_ascii()).ok()?;
+            (record.kind.as_deref() == Some("ai-title"))
+                .then_some(record.ai_title)
+                .flatten()
+                .filter(|t| !t.trim().is_empty())
+        })
+}
+
+fn read_title(path: &Path, len: u64) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let start = len.saturating_sub(TITLE_TAIL);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::with_capacity((len - start) as usize);
+    file.take(TITLE_TAIL).read_to_end(&mut tail).ok()?;
+    title_from_tail(&tail, start > 0)
+}
+
+type Stamp = (u64, Option<SystemTime>);
+
+fn stamp(meta: &fs::Metadata) -> Stamp {
+    (meta.len(), meta.modified().ok())
+}
+
+#[derive(Default)]
+pub struct Recent {
+    history: Option<(PathBuf, Stamp, Vec<Group>)>,
+    /// session id → (transcript path, stamp, title)
+    titles: HashMap<String, (PathBuf, Stamp, Option<String>)>,
+    /// session id → when its transcript was last looked for and not found.
+    missing: HashMap<String, Instant>,
+}
+
+impl Recent {
+    pub fn new() -> Self {
+        Recent::default()
+    }
+
+    fn groups(&mut self, config_dir: &Path) -> &[Group] {
+        let path = config_dir.join("history.jsonl");
+        let Ok(meta) = fs::metadata(&path) else {
+            self.history = None;
+            return &[];
+        };
+        let current = stamp(&meta);
+        let fresh = matches!(&self.history, Some((p, s, _)) if *p == path && *s == current);
+        if !fresh {
+            let groups = fs::read(&path).map(|bytes| group(&bytes)).unwrap_or_default();
+            self.history = Some((path, current, groups));
+        }
+        self.history.as_ref().map(|(_, _, g)| g.as_slice()).unwrap_or(&[])
+    }
+
+    /// Recently active sessions, newest first, excluding `running`. Titles are read only for the returned rows.
+    pub fn list(&mut self, config_dir: &Path, running: &HashSet<String>, query: &str, limit: usize) -> Vec<RecentSession> {
+        let mut rows = select(self.groups(config_dir), running, query, limit);
+        let projects = config_dir.join("projects");
+        let mut dirs: Option<Vec<PathBuf>> = None;
+        for row in &mut rows {
+            let file = format!("{}.jsonl", row.session_id);
+            let cached = self.titles.get(&row.session_id).and_then(|(path, s, title)| {
+                let meta = fs::metadata(path).ok()?;
+                Some((path.clone(), *s == stamp(&meta), stamp(&meta), title.clone()))
+            });
+            let (path, meta_stamp) = match cached {
+                Some((_, true, _, title)) => {
+                    row.transcript = true;
+                    row.title = title;
+                    continue;
+                }
+                Some((path, false, s, _)) => (path, s),
+                None => {
+                    if self.missing.get(&row.session_id).is_some_and(|at| at.elapsed() < MISSING_RECHECK) {
+                        continue;
+                    }
+                    let dirs = dirs.get_or_insert_with(|| {
+                        fs::read_dir(&projects)
+                            .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+                            .unwrap_or_default()
+                    });
+                    let Some((path, meta)) = dirs.iter().find_map(|d| {
+                        let path = d.join(&file);
+                        let meta = fs::metadata(&path).ok().filter(|m| m.is_file())?;
+                        Some((path, meta))
+                    }) else {
+                        self.titles.remove(&row.session_id);
+                        self.missing.insert(row.session_id.clone(), Instant::now());
+                        continue;
+                    };
+                    (path, stamp(&meta))
+                }
+            };
+            self.missing.remove(&row.session_id);
+            let title = read_title(&path, meta_stamp.0);
+            row.transcript = true;
+            row.title = title.clone();
+            self.titles.insert(row.session_id.clone(), (path, meta_stamp, title));
+        }
+        rows
+    }
+
+    /// The session's cwd, if it is an absolute path.
+    pub fn project(&mut self, config_dir: &Path, session_id: &str) -> Option<PathBuf> {
+        let group = self.groups(config_dir).iter().find(|g| g.session_id == session_id)?;
+        let path = PathBuf::from(&group.project);
+        path.is_absolute().then_some(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HISTORY: &str = concat!(
+        r#"{"display":"old line without id","timestamp":1,"project":"D:\\x"}"#,
+        "\n",
+        r#"{"display":"first A","pastedContents":{},"timestamp":10,"project":"D:\\work\\alpha","sessionId":"a"}"#,
+        "\n",
+        "{broken json\n",
+        r#"{"display":"first B","timestamp":20,"project":"/home/me/beta/","sessionId":"b"}"#,
+        "\n",
+        r#"{"display":"Second A needle","timestamp":30,"project":"D:\\work\\alpha","sessionId":"a","extra":true}"#,
+        "\n",
+        r#"{"display":"third A","timestamp":40,"project":"D:\\work\\alpha","sessionId":"a"}"#,
+        "\n",
+        r#"{"display":"","timestamp":50,"project":"/tmp/gamma","sessionId":""}"#,
+        "\n",
+    );
+
+    #[test]
+    fn groups_by_session_newest_first() {
+        let groups = group(HISTORY.as_bytes());
+        assert_eq!(groups.iter().map(|g| g.session_id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(groups[0].prompts.len(), 3);
+        assert_eq!(groups[0].at, 40);
+        assert_eq!(groups[1].prompts.len(), 1);
+        assert_eq!(groups[1].project, "/home/me/beta/");
+    }
+
+    #[test]
+    fn select_all_gives_latest_prompt_and_name() {
+        let rows = select(&group(HISTORY.as_bytes()), &HashSet::new(), "  ", 10);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].prompt.as_str(), rows[0].name.as_str(), rows[0].prompts, rows[0].at),
+            ("third A", "alpha", 3, 40)
+        );
+        assert_eq!(rows[1].name, "beta");
+    }
+
+    #[test]
+    fn query_matches_older_prompts_and_project() {
+        let groups = group(HISTORY.as_bytes());
+        let rows = select(&groups, &HashSet::new(), " NEEDLE ", 10);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].prompt.as_str(), rows[0].at), ("Second A needle", 40));
+
+        let rows = select(&groups, &HashSet::new(), "first", 10);
+        assert_eq!(rows.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), ["first A", "first B"]);
+
+        let rows = select(&groups, &HashSet::new(), "Beta", 10);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].prompt, "first B");
+
+        assert!(select(&groups, &HashSet::new(), "nothing here", 10).is_empty());
+    }
+
+    #[test]
+    fn running_excluded_and_limit() {
+        let groups = group(HISTORY.as_bytes());
+        let running = HashSet::from(["a".to_string()]);
+        let rows = select(&groups, &running, "", 10);
+        assert_eq!(rows.iter().map(|r| r.session_id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(select(&groups, &HashSet::new(), "", 1).len(), 1);
+    }
+
+    #[test]
+    fn clip_on_char_boundary() {
+        assert_eq!(clip("한글테스트", 3), "한글테");
+        assert_eq!(clip("abc", 3), "abc");
+        assert_eq!(clip("ab", 5), "ab");
+        assert_eq!(clip("", 5), "");
+    }
+
+    #[test]
+    fn title_from_tail_cases() {
+        let tail = concat!(
+            r#"title","aiTitle":"cut off"}"#,
+            "\n",
+            r#"{"type":"ai-title","aiTitle":"First"}"#,
+            "\n",
+            r#"{"type":"user","message":"mentions ai-title"}"#,
+            "\n",
+            r#"{"type":"ai-title","aiTitle":"Last"}"#,
+            "\n",
+            r#"{"type":"assistant"}"#,
+            "\n"
+        );
+        assert_eq!(title_from_tail(tail.as_bytes(), true).as_deref(), Some("Last"));
+        let only_partial = concat!(r#"{"type":"ai-title","aiTitle":"Partial"}"#, "\n", r#"{"type":"user"}"#);
+        assert_eq!(title_from_tail(only_partial.as_bytes(), true), None);
+        assert_eq!(title_from_tail(only_partial.as_bytes(), false).as_deref(), Some("Partial"));
+        assert_eq!(title_from_tail(b"{\"type\":\"user\"}\n", false), None);
+    }
+
+    #[test]
+    fn last_segment_of_paths() {
+        assert_eq!(last_segment("D:\\work\\alpha"), "alpha");
+        assert_eq!(last_segment("/home/me/beta/"), "beta");
+        assert_eq!(last_segment("plain"), "plain");
+    }
+
+    #[test]
+    fn end_to_end_with_temp_dir() {
+        let dir = std::env::temp_dir().join(format!("agent-gui-recent-{}-end_to_end_with_temp_dir", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let project_dir = dir.join("projects").join("D--work-alpha");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::create_dir_all(dir.join("projects").join("not-a-match")).unwrap();
+        fs::write(dir.join("history.jsonl"), HISTORY).unwrap();
+        let transcript = format!("{}\n{}\n", r#"{"type":"ai-title","aiTitle":"Alpha work"}"#, r#"{"type":"user"}"#);
+        fs::write(project_dir.join("a.jsonl"), transcript).unwrap();
+
+        let mut recent = Recent::new();
+        let rows = recent.list(&dir, &HashSet::new(), "", 10);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].session_id.as_str(), rows[0].transcript, rows[0].title.as_deref()),
+            ("a", true, Some("Alpha work"))
+        );
+        assert_eq!(
+            (rows[1].session_id.as_str(), rows[1].transcript, rows[1].title.as_deref()),
+            ("b", false, None)
+        );
+
+        // cached path is reused and re-read when the file changes
+        fs::write(project_dir.join("a.jsonl"), r#"{"type":"ai-title","aiTitle":"Renamed title"}"#).unwrap();
+        let rows = recent.list(&dir, &HashSet::new(), "alpha", 10);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title.as_deref(), Some("Renamed title"));
+
+        assert_eq!(
+            recent.project(&dir, "a"),
+            Some(PathBuf::from("D:\\work\\alpha")).filter(|p| p.is_absolute())
+        );
+        assert_eq!(recent.project(&dir, "missing"), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
