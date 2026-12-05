@@ -17,6 +17,6 @@ tauri-build = { version = "2", features = [] }
 agent-gui-core = { path = "../crates/core" }
 rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-controls-v6"] }
 serde = { version = "1.0.229", features = ["derive"] }
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"

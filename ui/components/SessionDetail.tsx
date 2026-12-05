@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { since, tokens, totalTokens, usd } from '@/lib/format';
 import { DETAIL_TABS, DETAIL_TAB_LABEL, stepDetailTab, type DetailTab } from '@/lib/layout';
+import { agentLabel } from '@/lib/agents';
 import type { AgentLink } from '@/lib/link';
 import { contextGauge, contextTitle, statusLabel, statusTone, type Level } from '@/lib/sessions';
 import type { SystemSample } from '@/lib/system';
@@ -15,8 +16,9 @@ import { LAMP, STATUS_TEXT } from './status';
 import { Panel, button, caption, cx } from './ui';
 
 const LEVEL_TEXT: Record<Level, string> = { ok: 'text-fg', warn: 'text-amber', crit: 'text-red' };
-const TAB_ICON: Record<DetailTab, IconName> = { activity: 'activity', tokens: 'tokens', cost: 'cost', agents: 'agents', tools: 'tools', system: 'system' };
+const TAB_ICON: Record<DetailTab, IconName> = { activity: 'turn', tokens: 'token', cost: 'cost', agents: 'subagent', tools: 'tool', system: 'cpu' };
 const METRIC = 'flex min-w-0 items-center gap-2';
+const ACTION = 'flex items-center gap-1.5';
 
 interface Props {
   link: AgentLink;
@@ -87,15 +89,15 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
   return (
     <Panel className="@container flex min-h-0 flex-1 flex-col">
       <header className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-        <h2 className="flex min-w-0 flex-[1_1_220px] items-baseline gap-2" title={`${session.agent} session ${id}`}>
-          <AgentGlyph agent={session.agent} className="shrink-0 text-[13px] leading-none text-phosphor" />
+        <h2 className="flex min-w-0 flex-[1_1_220px] items-center gap-2" title={`${agentLabel(session.agent)} session ${id}`}>
+          <AgentGlyph agent={session.agent} size={18} />
           <span className="max-w-[55%] shrink-0 truncate font-display text-[13px] font-semibold tracking-[0.12em] text-fg">{session.name}</span>
           {session.title && <span className="min-w-0 truncate text-[11.5px] text-muted" title={session.title}>{session.title}</span>}
         </h2>
         <div className="flex min-w-0 flex-wrap gap-1.5">
-          <button className={button('on')} onClick={onCopyResume} title="Copy `claude --resume <id>` (c)">COPY RESUME</button>
-          <button className={button()} onClick={() => onOpen('terminal')} title="Open a terminal in this folder (t)">TERMINAL</button>
-          <button className={button()} onClick={() => onOpen('folder')} title="Show this folder (o)">FOLDER</button>
+          <button className={cx(button('on'), ACTION)} onClick={onCopyResume} title="Copy `claude --resume <id>` (c)"><Icon name="copy" size={13} />COPY RESUME</button>
+          <button className={cx(button(), ACTION)} onClick={() => onOpen('terminal')} title="Open a terminal in this folder (t)"><Icon name="terminal" size={13} />TERMINAL</button>
+          <button className={cx(button(), ACTION)} onClick={() => onOpen('folder')} title="Show this folder (o)"><Icon name="folder" size={13} />FOLDER</button>
         </div>
       </header>
 
@@ -143,7 +145,7 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
               )}
               onClick={() => onTab(item)}
             >
-              <Icon name={TAB_ICON[item]} className="shrink-0 text-[12px] leading-none tracking-normal" />
+              <Icon name={TAB_ICON[item]} size={13} />
               <span className="truncate @max-[700px]:sr-only">{DETAIL_TAB_LABEL[item]}</span>
               {count > 0 && (
                 <span className={cx('shrink-0 font-mono text-[9.5px] tracking-normal tabular-nums', item === 'tools' ? 'text-red' : 'text-muted')} title={item === 'tools' ? `${count} failed tool calls` : `${count} subagents`}>

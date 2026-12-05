@@ -3,6 +3,7 @@ import type { Summary } from '@/lib/sessions';
 import type { SystemSample } from '@/lib/system';
 import { cacheTokens, freshTokens, type UsageOverview } from '@/lib/usage';
 import { SystemStrip } from './SystemStrip';
+import { Icon } from './icons';
 import { caption, cx } from './ui';
 
 function headline(summary: Summary): { text: string; tone: 'waiting' | 'busy' | 'idle' | 'none' } {
@@ -58,7 +59,7 @@ export function StatusStrip({ summary, overview, system, budgetTone = 'ok', budg
           <span className={cx('text-[12.5px] tabular-nums', tint)}>{value}</span>
         </div>
       ))}
-      {muted && <span className="rounded-[3px] bg-fg/7 px-1.5 py-[2px] text-[9.5px] tracking-[0.18em] whitespace-nowrap text-muted" title="Notifications are paused. Resume them from the tray menu, the settings or the command palette.">NOTIFICATIONS PAUSED</span>}
+      {muted && <span className="flex items-center gap-1.5 rounded-[3px] bg-fg/7 px-1.5 py-[2px] text-[9.5px] tracking-[0.18em] whitespace-nowrap text-muted" title="Notifications are paused. Resume them from the tray menu, the settings or the command palette."><Icon name="bell-off" size={12} />NOTIFICATIONS PAUSED</span>}
       {/* Takes the rest of the row when 720px are free, else a row of its own, so the sparklines always have room. */}
       {system && <div className="flex min-w-0 flex-[1_1_720px]"><SystemStrip history={system} /></div>}
     </div>

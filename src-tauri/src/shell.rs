@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use agent_gui_core::recent::Recent;
 use agent_gui_core::{Monitor, PriceRow, Snapshot, Target, config_dir, open, open_link, price_table, skills, store, validate_config_dir};
 use serde::{Deserialize, Serialize};
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, Wry};
@@ -72,6 +73,8 @@ pub struct Shell {
     paused_until: AtomicU64,
     /// What the tray menu was built from, to rebuild it only when that changes.
     tray_key: Mutex<String>,
+    /// The state the tray icon shows now.
+    tray_icon: Mutex<Option<TrayState>>,
     tray_ready: AtomicBool,
 }
 
@@ -87,6 +90,7 @@ impl Shell {
             file,
             paused_until: AtomicU64::new(0),
             tray_key: Mutex::new(String::new()),
+            tray_icon: Mutex::new(None),
             tray_ready: AtomicBool::new(false),
         }
     }
@@ -233,6 +237,60 @@ pub fn tray_summary(statuses: &[&str]) -> String {
     }
 }
 
+/// What the tray icon shows. A session that needs input outranks one that works, which outranks idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayState {
+    Idle,
+    Working,
+    Waiting,
+}
+
+pub fn tray_state(statuses: &[&str]) -> TrayState {
+    if statuses.contains(&"waiting") {
+        TrayState::Waiting
+    } else if statuses.contains(&"busy") {
+        TrayState::Working
+    } else {
+        TrayState::Idle
+    }
+}
+
+/// The PNG for a state, pre-rendered from `assets/brand/tray*.svg` at 32px and 64px (`@2x`), and whether it is a
+/// macOS template image. macOS gets the black template for idle, so the menu bar tints it; the waiting and working
+/// icons carry colour and are drawn as they are.
+pub fn tray_png(state: TrayState, large: bool, macos: bool) -> (&'static [u8], bool) {
+    macro_rules! pair {
+        ($name:literal) => {
+            if large {
+                include_bytes!(concat!("../icons/tray/", $name, "@2x.png")).as_slice()
+            } else {
+                include_bytes!(concat!("../icons/tray/", $name, ".png")).as_slice()
+            }
+        };
+    }
+    match state {
+        TrayState::Idle if macos => (pair!("tray-template"), true),
+        TrayState::Idle => (pair!("tray"), false),
+        TrayState::Working => (pair!("tray-working"), false),
+        TrayState::Waiting => (pair!("tray-waiting"), false),
+    }
+}
+
+/// The 64px icons on macOS (the menu bar scales them to its height) and on a display scaled 150% or more.
+fn large_tray_icon(app: &AppHandle) -> bool {
+    cfg!(target_os = "macos")
+        || app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .is_some_and(|monitor| monitor.scale_factor() >= 1.5)
+}
+
+fn tray_image(app: &AppHandle, state: TrayState) -> Option<(Image<'static>, bool)> {
+    let (png, template) = tray_png(state, large_tray_icon(app), cfg!(target_os = "macos"));
+    Some((Image::from_bytes(png).ok()?, template))
+}
+
 /// "name — title", cut to fit a menu.
 pub fn menu_label(name: &str, title: Option<&str>) -> String {
     let full = match title.map(str::trim).filter(|title| !title.is_empty()) {
@@ -291,6 +349,21 @@ pub fn update_tray(app: &AppHandle, snapshot: &Snapshot) {
     let (Ok(menu), Some(tray)) = (tray_menu(app, &summary, &waiting, paused), app.tray_by_id(TRAY_ID)) else {
         return;
     };
+    let state = tray_state(&statuses);
+    let mut icon = lock(&shell.tray_icon);
+    if *icon != Some(state)
+        && let Some((image, template)) = tray_image(app, state)
+    {
+        let set = if template {
+            tray.set_icon_templated(Some(image))
+        } else {
+            tray.set_icon(Some(image))
+        };
+        if set.is_ok() {
+            *icon = Some(state);
+        }
+    }
+    drop(icon);
     let _ = tray.set_menu(Some(menu));
     let _ = tray.set_tooltip(Some(format!("{APP_NAME} — {summary}")));
     *shown = key;
@@ -341,10 +414,17 @@ pub fn build_tray(app: &AppHandle, shell: &Shell) -> tauri::Result<()> {
                 show_window(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
+    match tray_image(app, TrayState::Idle) {
+        Some((image, true)) => tray = tray.icon_templated(image),
+        Some((image, false)) => tray = tray.icon(image),
+        None => {
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+        }
     }
     tray.build(app)?;
+    *lock(&shell.tray_icon) = Some(TrayState::Idle);
     shell.tray_ready.store(true, Ordering::Relaxed);
     Ok(())
 }
@@ -572,6 +652,36 @@ mod tests {
         assert_eq!(tray_summary(&["busy", "idle"]), "1 working");
         assert_eq!(tray_summary(&["waiting"]), "1 needs input");
         assert_eq!(tray_summary(&["waiting", "waiting", "busy", "idle"]), "2 need input · 1 working");
+    }
+
+    #[test]
+    fn picks_the_tray_icon_by_the_most_urgent_session() {
+        assert_eq!(tray_state(&[]), TrayState::Idle);
+        assert_eq!(tray_state(&["idle", "unknown"]), TrayState::Idle);
+        assert_eq!(tray_state(&["idle", "busy"]), TrayState::Working);
+        assert_eq!(tray_state(&["busy", "waiting", "idle"]), TrayState::Waiting);
+    }
+
+    #[test]
+    fn every_tray_icon_is_a_png_of_its_size_and_only_the_macos_idle_one_is_a_template() {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+        for state in [TrayState::Idle, TrayState::Working, TrayState::Waiting] {
+            for (large, edge) in [(false, 32u32), (true, 64)] {
+                for macos in [false, true] {
+                    let (png, template) = tray_png(state, large, macos);
+                    assert!(png.starts_with(PNG), "{state:?}");
+                    // IHDR: width and height, big-endian, right after the signature and the chunk header.
+                    assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), edge, "{state:?}");
+                    assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), edge, "{state:?}");
+                    assert_eq!(template, macos && state == TrayState::Idle);
+                }
+            }
+        }
+        assert_ne!(tray_png(TrayState::Idle, false, false).0, tray_png(TrayState::Idle, false, true).0);
+        assert_ne!(
+            tray_png(TrayState::Working, false, false).0,
+            tray_png(TrayState::Waiting, false, false).0
+        );
     }
 
     #[test]

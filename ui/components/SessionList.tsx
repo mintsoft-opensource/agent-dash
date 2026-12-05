@@ -1,6 +1,7 @@
 'use client';
 
 import { forwardRef, useEffect, useRef } from 'react';
+import { agentLabel } from '@/lib/agents';
 import { since, usd } from '@/lib/format';
 import { SORT_KEYS } from '@/lib/layout';
 import { errorWarning, statusLabel, statusTone, type SortKey } from '@/lib/sessions';
@@ -10,7 +11,7 @@ import { ContextGauge } from './ContextGauge';
 import { LAMP, STATUS_TEXT } from './status';
 import { TurnTape } from './TurnTape';
 import { Panel, cx, fieldInput } from './ui';
-import { Icon } from './icons';
+import { AgentGlyph, Icon } from './icons';
 
 const SORT_LABEL: Record<SortKey, string> = { started: 'started', status: 'status', activity: 'last active', name: 'name', context: 'context', tokens: 'tokens', cost: 'est. cost' };
 
@@ -61,7 +62,7 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
             {SORT_KEYS.map((key) => <option key={key} value={key}>{SORT_LABEL[key]}</option>)}
           </select>
           <button className={cx(fieldInput, 'cursor-pointer px-2 text-muted hover:text-fg')} onClick={onReverse} aria-pressed={reverse} title={reverse ? 'Reversed order' : 'Reverse the order'} aria-label="Reverse the order">
-            <Icon name={reverse ? 'ascending' : 'descending'} />
+            <Icon name="sort" size={13} className={reverse ? '-scale-y-100 text-phosphor' : undefined} />
           </button>
         </div>
       )}
@@ -71,7 +72,7 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
           const active = session.sessionId === selected;
           const warning = errorWarning(session);
           const spans = tapes.get(session.sessionId) ?? [];
-          const hint = `${session.name} · ${statusLabel(session.status)} ${since(session.statusSince, now)}${session.title ? `\n${session.title}` : ''}\n${session.cwd}`;
+          const hint = `${agentLabel(session.agent)} · ${session.name} · ${statusLabel(session.status)} ${since(session.statusSince, now)}${session.title ? `\n${session.title}` : ''}\n${session.cwd}`;
           return (
             <li
               key={session.sessionId}
@@ -83,16 +84,20 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
             >
               {compact ? (
                 <div className="grid justify-items-center gap-1">
-                  <i className={cx('block size-[8px] rounded-full', LAMP[tone])} />
+                  <span className="flex items-center gap-1.5">
+                    <i className={cx('block size-[7px] rounded-full', LAMP[tone])} />
+                    <AgentGlyph agent={session.agent} />
+                  </span>
                   <span className={cx('text-[10.5px] leading-none uppercase', active ? 'text-phosphor' : 'text-fg')}>{session.name.slice(0, 2)}</span>
                   <ContextGauge session={session} bare className="w-full" />
                 </div>
               ) : (
                 <>
-                  <div className="grid grid-cols-[7px_minmax(0,1fr)_78px] items-center gap-2">
+                  <div className="grid grid-cols-[7px_16px_minmax(0,1fr)_78px] items-center gap-2">
                     <i className={cx('block size-[7px] rounded-full', LAMP[tone])} />
+                    <AgentGlyph agent={session.agent} />
                     <span className={cx('truncate text-[12px]', active && 'text-phosphor')}>
-                      {warning && <Icon name="warning" label={warning} className="mr-1.5 text-red" />}
+                      {warning && <Icon name="warning" label={warning} size={12} className="mr-1.5 text-red" />}
                       {session.name}
                     </span>
                     <ContextGauge session={session} className="min-w-0 text-[10.5px]" />

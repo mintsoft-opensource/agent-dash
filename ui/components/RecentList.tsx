@@ -6,9 +6,9 @@ import type { AgentLink } from '@/lib/link';
 import type { RecentSession } from '@/lib/types';
 import { Panel, button, cx } from './ui';
 import { MiddleEllipsis } from './MiddleEllipsis';
-import { Chevron } from './icons';
+import { Chevron, Icon } from './icons';
 
-const SMALL_BUTTON = cx(button('quiet'), 'px-2 py-[3px] text-[10px]');
+const SMALL_BUTTON = cx(button('quiet'), 'flex items-center gap-1 px-2 py-[3px] text-[10px]');
 
 interface Props {
   link: AgentLink;
@@ -91,8 +91,8 @@ export function RecentList({ link, filter, runningKey, now, collapsed, onToggle,
                   </button>
                   {expanded && (
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      <button className={SMALL_BUTTON} disabled={!row.transcript} onClick={() => onCopy(resumeCommand(row.sessionId), 'Resume command')} title={row.transcript ? 'Copy `claude --resume <id>`' : 'The transcript file is gone'}>COPY RESUME</button>
-                      <button className={SMALL_BUTTON} onClick={() => void link.openRecent(row.sessionId).catch((reason) => onError(String(reason)))} title="Show the project folder">FOLDER</button>
+                      <button className={SMALL_BUTTON} disabled={!row.transcript} onClick={() => onCopy(resumeCommand(row.sessionId), 'Resume command')} title={row.transcript ? 'Copy `claude --resume <id>`' : 'The transcript file is gone'}><Icon name="copy" size={11} />COPY RESUME</button>
+                      <button className={SMALL_BUTTON} onClick={() => void link.openRecent(row.sessionId).catch((reason) => onError(String(reason)))} title="Show the project folder"><Icon name="folder" size={11} />FOLDER</button>
                     </div>
                   )}
                 </li>

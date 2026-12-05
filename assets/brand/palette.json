@@ -1,0 +1,288 @@
+{
+  "colorSpace": "sRGB",
+  "contrastMethod": "WCAG relative luminance, opaque foreground, ratio to 1",
+  "backgrounds": {
+    "base": "#05080f",
+    "surface": "#080e18",
+    "raised": "#0b1220"
+  },
+  "tokens": {
+    "text": {
+      "hex": "#dce9f5",
+      "contrastVsBackground": {
+        "base": 16.24,
+        "surface": 15.66,
+        "raised": 15.17
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "textSecondary": {
+      "hex": "#a7b7cb",
+      "contrastVsBackground": {
+        "base": 9.81,
+        "surface": 9.46,
+        "raised": 9.16
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "textMuted": {
+      "hex": "#7f8ea3",
+      "contrastVsBackground": {
+        "base": 6.01,
+        "surface": 5.8,
+        "raised": 5.62
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "phosphor": {
+      "hex": "#4fb3ff",
+      "contrastVsBackground": {
+        "base": 8.8,
+        "surface": 8.49,
+        "raised": 8.22
+      },
+      "minimumContrast": 3,
+      "role": "status stroke"
+    },
+    "working": {
+      "hex": "#3ee6c1",
+      "contrastVsBackground": {
+        "base": 12.68,
+        "surface": 12.24,
+        "raised": 11.85
+      },
+      "minimumContrast": 3,
+      "role": "status stroke"
+    },
+    "waiting": {
+      "hex": "#ffb547",
+      "contrastVsBackground": {
+        "base": 11.4,
+        "surface": 11,
+        "raised": 10.66
+      },
+      "minimumContrast": 3,
+      "role": "status stroke"
+    },
+    "error": {
+      "hex": "#ff5d6c",
+      "contrastVsBackground": {
+        "base": 6.71,
+        "surface": 6.48,
+        "raised": 6.27
+      },
+      "minimumContrast": 3,
+      "role": "status stroke"
+    },
+    "ok": {
+      "hex": "#9cde88",
+      "contrastVsBackground": {
+        "base": 12.61,
+        "surface": 12.17,
+        "raised": 11.78
+      },
+      "minimumContrast": 3,
+      "role": "status stroke"
+    },
+    "border": {
+      "hex": "#26384e",
+      "contrastVsBackground": {
+        "base": 1.68,
+        "surface": 1.62,
+        "raised": 1.57
+      },
+      "minimumContrast": null,
+      "role": "decorative"
+    }
+  },
+  "agents": {
+    "claude": {
+      "hex": "#b9a4ef",
+      "contrastVsBackground": {
+        "base": 9.18,
+        "surface": 8.85,
+        "raised": 8.58
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "codex": {
+      "hex": "#86b9f0",
+      "contrastVsBackground": {
+        "base": 9.74,
+        "surface": 9.4,
+        "raised": 9.1
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "gemini": {
+      "hex": "#e4a6c5",
+      "contrastVsBackground": {
+        "base": 10.08,
+        "surface": 9.72,
+        "raised": 9.41
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "qwen": {
+      "hex": "#bed58c",
+      "contrastVsBackground": {
+        "base": 12.49,
+        "surface": 12.05,
+        "raised": 11.67
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "cline": {
+      "hex": "#81c8c1",
+      "contrastVsBackground": {
+        "base": 10.46,
+        "surface": 10.09,
+        "raised": 9.78
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "opencode": {
+      "hex": "#d5b28e",
+      "contrastVsBackground": {
+        "base": 10.1,
+        "surface": 9.75,
+        "raised": 9.44
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "goose": {
+      "hex": "#abb9ed",
+      "contrastVsBackground": {
+        "base": 10.39,
+        "surface": 10.03,
+        "raised": 9.71
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "crush": {
+      "hex": "#dca78e",
+      "contrastVsBackground": {
+        "base": 9.5,
+        "surface": 9.17,
+        "raised": 8.88
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "copilot": {
+      "hex": "#c2b5df",
+      "contrastVsBackground": {
+        "base": 10.47,
+        "surface": 10.1,
+        "raised": 9.78
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "cursor": {
+      "hex": "#9acbb0",
+      "contrastVsBackground": {
+        "base": 11.01,
+        "surface": 10.63,
+        "raised": 10.29
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "kiro": {
+      "hex": "#e6b984",
+      "contrastVsBackground": {
+        "base": 11.1,
+        "surface": 10.71,
+        "raised": 10.38
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "amp": {
+      "hex": "#93c6de",
+      "contrastVsBackground": {
+        "base": 10.85,
+        "surface": 10.47,
+        "raised": 10.14
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "droid": {
+      "hex": "#d3b4a2",
+      "contrastVsBackground": {
+        "base": 10.32,
+        "surface": 9.96,
+        "raised": 9.65
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "pi": {
+      "hex": "#c7ca8e",
+      "contrastVsBackground": {
+        "base": 11.7,
+        "surface": 11.29,
+        "raised": 10.94
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "roo": {
+      "hex": "#b0c3d5",
+      "contrastVsBackground": {
+        "base": 11.08,
+        "surface": 10.69,
+        "raised": 10.35
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "continue": {
+      "hex": "#d2a9df",
+      "contrastVsBackground": {
+        "base": 10,
+        "surface": 9.65,
+        "raised": 9.34
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "aider": {
+      "hex": "#a3cbbb",
+      "contrastVsBackground": {
+        "base": 11.28,
+        "surface": 10.88,
+        "raised": 10.54
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
+    "unknown": {
+      "hex": "#aab4c3",
+      "contrastVsBackground": {
+        "base": 9.57,
+        "surface": 9.23,
+        "raised": 8.94
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    }
+  },
+  "notes": [
+    "Agent colors are original chip accents, not vendor brand colors; always pair with glyph and label.",
+    "Decorative borders carry no essential state.",
+    "All ratios assume opaque strokes; glow and anti-aliasing are excluded."
+  ]
+}

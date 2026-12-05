@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Icon } from './icons';
 import { cx } from './ui';
 
 export interface ToastInput {
@@ -51,11 +52,12 @@ export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id:
         <button
           key={toast.id}
           role={toast.ok ? 'status' : 'alert'}
-          className={cx('cursor-pointer rounded-md border bg-surface px-3.5 py-2.5 text-left break-words shadow-lg select-text', toast.ok ? 'border-work/70 text-fg' : 'border-red text-red')}
+          className={cx('grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2 rounded-md border bg-surface px-3.5 py-2.5 text-left break-words shadow-lg select-text', toast.ok ? 'border-ok/60 text-fg' : 'border-red text-red')}
           onClick={() => onDismiss(toast.id)}
           title="Dismiss"
         >
-          {toast.message}
+          <Icon name={toast.ok ? 'check' : 'error'} size={14} className={cx('mt-px', toast.ok && 'text-ok')} />
+          <span className="min-w-0">{toast.message}</span>
         </button>
       ))}
     </div>

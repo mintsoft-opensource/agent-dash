@@ -226,7 +226,7 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
           >
             UNUSED 30D
           </button>
-          <button className={button('quiet')} onClick={() => void load()} title="Reload" aria-label="Reload"><Icon name="reload" /></button>
+          <button className={button('quiet')} onClick={() => void load()} title="Reload" aria-label="Reload"><Icon name="refresh" size={13} /></button>
         </div>
 
         {error && items && (

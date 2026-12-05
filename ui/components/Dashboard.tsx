@@ -17,7 +17,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { EventLog } from './EventLog';
 import { ExtensionsView } from './ExtensionsView';
 import { HelpOverlay } from './HelpOverlay';
-import { Icon, Logo } from './icons';
+import { Icon, Logo, Wordmark, type IconName } from './icons';
 import { RecentList } from './RecentList';
 import { SessionDetail } from './SessionDetail';
 import { SessionList } from './SessionList';
@@ -40,9 +40,10 @@ const NARROW_QUERY = '(max-width: 880px)';
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 const COMPACT_LIST = 66;
 const EMPTY = 'relative z-2 grid flex-1 place-content-center justify-items-center gap-3 text-center text-sm';
-const ICON_BUTTON = cx(button('quiet'), 'px-2 py-[3px] text-sm leading-tight tracking-normal');
+const ICON_BUTTON = cx(button('quiet'), 'grid place-items-center px-2 py-[5px] tracking-normal');
 const MAIN = 'relative z-2 flex min-h-0 flex-1 flex-col gap-3 px-[18px] py-3 max-[900px]:px-3';
 const SHORT_TAB: Record<Tab, string> = { sessions: 'SESSIONS', extensions: 'SKILLS', usage: 'USAGE', system: 'SYSTEM' };
+const TAB_ICON: Record<Tab, IconName> = { sessions: 'sessions', extensions: 'skills', usage: 'usage', system: 'system' };
 
 function useMedia(query: string, fallback: boolean): boolean {
   const subscribe = useCallback(
@@ -342,15 +343,16 @@ export function Dashboard() {
         )}
       >
         <div className="flex shrink-0 items-center gap-3" data-tauri-drag-region>
-          <Logo className="size-[34px]" />
+          <Logo className="size-[34px] shrink-0 [filter:drop-shadow(0_0_6px_var(--glow))]" />
           <div className="max-[1000px]:hidden">
-            <h1 className="font-display text-lg tracking-[0.3em] text-phosphor [text-shadow:0_0_12px_var(--glow)]">AGENT-DASH</h1>
-            <small className="block text-[9px] tracking-[0.4em] text-muted">AGENT SESSIONS</small>
+            <h1 className="text-phosphor [filter:drop-shadow(0_0_5px_var(--glow))]"><Wordmark className="block h-[15px] w-auto" /></h1>
+            <small className="mt-[3px] block text-[9px] tracking-[0.4em] text-muted">AGENT SESSIONS</small>
           </div>
         </div>
         <nav className="flex min-w-0 gap-1.5" data-tauri-drag-region aria-label="Views">
           {TABS.map((item, index) => (
-            <button key={item} className={cx(button(tab === item ? 'on' : 'quiet'), 'whitespace-nowrap max-[900px]:px-2')} onClick={() => setTab(item)} aria-current={tab === item ? 'page' : undefined} title={`${TAB_LABEL[item]} (${index + 1})`}>
+            <button key={item} className={cx(button(tab === item ? 'on' : 'quiet'), 'flex items-center gap-1.5 whitespace-nowrap max-[900px]:px-2')} onClick={() => setTab(item)} aria-current={tab === item ? 'page' : undefined} title={`${TAB_LABEL[item]} (${index + 1})`}>
+              <Icon name={TAB_ICON[item]} size={14} className="max-[760px]:hidden" />
               <span className="max-[1180px]:hidden">{TAB_LABEL[item]}</span>
               <span className="hidden max-[1180px]:inline">{SHORT_TAB[item]}</span>
             </button>
@@ -362,6 +364,7 @@ export function Dashboard() {
           title="Jump to a session, switch tab or run an action"
           aria-label="Open the command palette"
         >
+          <Icon name="search" size={13} />
           <span className="truncate max-[760px]:hidden">Search or run…</span>
           <span className="flex shrink-0 gap-1"><Kbd>{mac ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd></span>
         </button>
@@ -378,10 +381,10 @@ export function Dashboard() {
               title={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
               aria-label="Toggle light and dark mode"
             >
-              <Icon name={colorMode === 'dark' ? 'sun' : 'moon'} />
+              <Icon name={colorMode === 'dark' ? 'sun' : 'moon'} size={15} />
             </button>
-            <button className={ICON_BUTTON} onClick={() => setDialog('help')} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><Icon name="help" /></button>
-            <button className={ICON_BUTTON} onClick={() => setDialog('settings')} title="Settings (,)" aria-label="Settings"><Icon name="settings" /></button>
+            <button className={ICON_BUTTON} onClick={() => setDialog('help')} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><Icon name="keyboard" size={15} /></button>
+            <button className={ICON_BUTTON} onClick={() => setDialog('settings')} title="Settings (,)" aria-label="Settings"><Icon name="settings" size={15} /></button>
           </div>
         </div>
       </header>

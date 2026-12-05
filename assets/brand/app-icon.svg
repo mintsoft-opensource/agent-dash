@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<defs>
+  <linearGradient id="plate" x2="0.7" y2="1"><stop stop-color="#14253a"/><stop offset="1" stop-color="#05080f"/></linearGradient>
+  <radialGradient id="aura"><stop stop-color="#4fb3ff" stop-opacity=".16"/><stop offset="1" stop-color="#4fb3ff" stop-opacity="0"/></radialGradient>
+  <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="14"/></filter>
+</defs>
+<rect x="32" y="32" width="960" height="960" rx="216" fill="url(#plate)"/>
+<rect x="40" y="40" width="944" height="944" rx="208" fill="none" stroke="#35516c" stroke-width="8"/>
+<circle cx="512" cy="496" r="440" fill="url(#aura)"/>
+<g fill="none" stroke="#4fb3ff" stroke-width="58" stroke-linecap="round" filter="url(#glow)" opacity=".45"><path d="M300 730A300 300 0 1 1 724 730"/><path d="M512 512L650 374"/></g>
+<g fill="none" stroke="#4fb3ff" stroke-width="58" stroke-linecap="round"><path d="M300 730A300 300 0 1 1 724 730"/><path d="M512 512L650 374"/></g>
+<circle cx="512" cy="512" r="43" fill="#dce9f5"/>
+<g fill="#3ee6c1"><circle cx="344" cy="672" r="32"/><circle cx="512" cy="720" r="32"/><circle cx="680" cy="672" r="32"/></g>
+</svg>

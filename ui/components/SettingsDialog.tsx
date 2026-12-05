@@ -238,7 +238,7 @@ export function SettingsDialog({ link, settings, overview, pausedUntil, onChange
               <Row label="TEXT SIZE" hint="Scales the whole window.">
                 <Choice value={settings.fontScale} options={FONT_SCALES} label={(scale) => `${Math.round(scale * 100)}%`} onPick={(fontScale) => onChange({ fontScale })} />
               </Row>
-              <Row label="REDUCE MOTION" hint="Stops blinking lamps, the radar sweep and transitions. The system's reduced-motion setting does the same.">
+              <Row label="REDUCE MOTION" hint="Stops blinking lamps and transitions. The system's reduced-motion setting does the same.">
                 <Toggle on={settings.reduceMotion} label="Reduce motion" onChange={(reduceMotion) => onChange({ reduceMotion })} />
               </Row>
             </>

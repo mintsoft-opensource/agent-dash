@@ -12,6 +12,7 @@
   --color-amber: var(--amber);
   --color-work: var(--work);
   --color-red: var(--red);
+  --color-ok: var(--ok);
   --color-ice: var(--ice);
   --color-pink: var(--pink);
   --color-fg: var(--fg);
@@ -21,7 +22,6 @@
 @theme {
   --font-display: 'Chakra Petch', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  --animate-sweep: spin 2.6s linear infinite;
   --animate-blink: blink 1.6s ease-in-out infinite;
   --animate-blink-fast: blink 0.6s ease-in-out infinite;
 
@@ -33,20 +33,41 @@
   }
 }
 
+/* The default dark theme follows assets/brand/palette.json: base, surface and raised backgrounds, text, status colours. */
 :root {
-  --bg: #02040a;
-  --surface: #060d18;
-  --panel: rgba(6, 12, 22, 0.78);
-  --field: rgba(2, 8, 16, 0.8);
-  --phosphor: #4db8ff;
+  --bg: #05080f;
+  --surface: #080e18;
+  --panel: rgba(11, 18, 32, 0.78);
+  --field: rgba(5, 8, 15, 0.8);
+  --phosphor: #4fb3ff;
   --phosphor-dim: #1f6a99;
   --amber: #ffb547;
-  --work: #3fe0a5;
-  --red: #ff4d5e;
+  --work: #3ee6c1;
+  --red: #ff5d6c;
+  --ok: #9cde88;
   --ice: #b8a6ff;
   --pink: #ff7ab6;
-  --fg: #d3e8fa;
-  --muted: #5d7a96;
+  --fg: #dce9f5;
+  --muted: #7f8ea3;
+  /* One tint per agent CLI, for its monogram and chip label. Custom identifiers, not vendor colours. */
+  --agent-claude: #b9a4ef;
+  --agent-codex: #86b9f0;
+  --agent-gemini: #e4a6c5;
+  --agent-qwen: #bed58c;
+  --agent-cline: #81c8c1;
+  --agent-opencode: #d5b28e;
+  --agent-goose: #abb9ed;
+  --agent-crush: #dca78e;
+  --agent-copilot: #c2b5df;
+  --agent-cursor: #9acbb0;
+  --agent-kiro: #e6b984;
+  --agent-amp: #93c6de;
+  --agent-droid: #d3b4a2;
+  --agent-pi: #c7ca8e;
+  --agent-roo: #b0c3d5;
+  --agent-continue: #d2a9df;
+  --agent-aider: #a3cbbb;
+  --agent-unknown: #aab4c3;
   --line: color-mix(in srgb, var(--phosphor) 15%, transparent);
   --line-strong: color-mix(in srgb, var(--phosphor) 40%, transparent);
   --grid: color-mix(in srgb, var(--phosphor) 7%, transparent);
@@ -98,10 +119,30 @@
   --amber: #c46f00;
   --work: #0a8f5f;
   --red: #d1293d;
+  --ok: #2f7a2f;
   --ice: #6b4fd8;
   --pink: #c23a7e;
   --fg: #10233a;
   --muted: #5b6f86;
+  /* The same hues, dark enough for text on the light backgrounds. */
+  --agent-claude: #5520df;
+  --agent-codex: #1c6dc4;
+  --agent-gemini: #c62575;
+  --agent-qwen: #58731b;
+  --agent-cline: #23766e;
+  --agent-opencode: #985f25;
+  --agent-goose: #2048df;
+  --agent-crush: #af4f22;
+  --agent-copilot: #653ac5;
+  --agent-cursor: #2b784e;
+  --agent-kiro: #985c16;
+  --agent-amp: #1d729a;
+  --agent-droid: #9e5a33;
+  --agent-pi: #6c7024;
+  --agent-roo: #3c6fa0;
+  --agent-continue: #a832cd;
+  --agent-aider: #30785b;
+  --agent-unknown: #4f6e9b;
   --line: color-mix(in srgb, var(--fg) 12%, transparent);
   --line-strong: color-mix(in srgb, var(--fg) 26%, transparent);
   --grid: color-mix(in srgb, var(--fg) 7%, transparent);
@@ -233,16 +274,5 @@
   .fade-y {
     padding-block: 8px;
     mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%);
-  }
-  .radar {
-    background: repeating-radial-gradient(circle, transparent 0 7px, var(--line) 7px 8px);
-  }
-  .radar::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: 9999px;
-    background: conic-gradient(from 0deg, color-mix(in srgb, var(--phosphor) 55%, transparent), transparent 70deg);
-    animation: var(--animate-sweep);
   }
 }
