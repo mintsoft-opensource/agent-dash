@@ -248,6 +248,12 @@ fn folder_name(cwd: &str) -> String {
 mod tests {
     use super::*;
 
+    fn assistant_line(id: &str, model: &str, usage: &str, block: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-05T09:00:05Z","message":{{"id":"{id}","model":"{model}",{usage},"content":[{block}]}}}}"#
+        )
+    }
+
     #[test]
     fn names_sessions_after_their_folder() {
         assert_eq!(folder_name("D:\\workspace\\agent-gui"), "agent-gui");
@@ -283,16 +289,13 @@ mod tests {
             format!(
                 "{}\n{}\n",
                 r#"{"type":"user","timestamp":"2026-12-05T09:00:00Z","message":{"content":"hello"}}"#,
-                format!(r#"{{"type":"assistant","timestamp":"2026-12-05T09:00:05Z","message":{{"id":"m1","model":"claude-opus-5-5",{usage},"content":[{{"type":"text","text":"hi"}}]}}}}"#)
+                assistant_line("m1", "claude-opus-5-5", usage, r#"{"type":"text","text":"hi"}"#)
             ),
         )
         .unwrap();
         fs::write(
             project.join("s-1").join("subagents").join("agent-a.jsonl"),
-            format!(
-                "{}\n",
-                format!(r#"{{"type":"assistant","message":{{"id":"m2","model":"claude-haiku-5-5",{usage},"content":[]}}}}"#)
-            ),
+            format!("{}\n", assistant_line("m2", "claude-haiku-5-5", usage, "")),
         )
         .unwrap();
 
@@ -313,11 +316,7 @@ mod tests {
         let mut file = fs::OpenOptions::new().append(true).open(project.join("s-1.jsonl")).unwrap();
         std::io::Write::write_all(
             &mut file,
-            format!(
-                "{}\n",
-                format!(r#"{{"type":"assistant","message":{{"id":"m3","model":"claude-opus-5-5",{usage},"content":[]}}}}"#)
-            )
-            .as_bytes(),
+            format!("{}\n", assistant_line("m3", "claude-opus-5-5", usage, "")).as_bytes(),
         )
         .unwrap();
         assert_eq!(monitor.snapshot().sessions[0].usage.output, 60);

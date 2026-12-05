@@ -6,7 +6,7 @@ import { counts, filterExtensions, scopeLabel, uninstallHint, type KindFilter, t
 import type { AgentLink } from '@/lib/link';
 import type { Extension, TrashItem } from '@/lib/types';
 import { ConfirmDialog } from './ConfirmDialog';
-import { Panel, button, cx, fieldInput } from './ui';
+import { Panel, button, caption, cx, fieldInput } from './ui';
 
 const KINDS: KindFilter[] = ['all', 'skill', 'agent'];
 const SCOPES: ScopeFilter[] = ['all', 'user', 'project', 'plugin'];
@@ -93,12 +93,14 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
             onChange={(event) => setFilter(event.target.value)}
             spellCheck={false}
           />
-          <div className="flex gap-1">
+          <div className="flex items-center gap-1">
+            <span className={caption}>KIND</span>
             {KINDS.map((option) => (
               <button key={option} className={button(kind === option ? 'on' : 'quiet')} onClick={() => setKind(option)}>{option.toUpperCase()}</button>
             ))}
           </div>
-          <div className="flex gap-1">
+          <div className="flex items-center gap-1">
+            <span className={cx(caption, 'ml-1')}>SCOPE</span>
             {SCOPES.map((option) => (
               <button key={option} className={button(scope === option ? 'on' : 'quiet')} onClick={() => setScope(option)}>{option.toUpperCase()}</button>
             ))}

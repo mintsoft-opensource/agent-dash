@@ -12,11 +12,11 @@ import { Panel, cx, fieldInput } from './ui';
 
 const COLUMNS: { key: SortKey | null; label: string; cell: string }[] = [
   { key: 'name', label: 'SESSION', cell: '' },
-  { key: 'status', label: 'STATUS', cell: 'w-[13ch]' },
-  { key: null, label: 'MODEL', cell: 'w-[13ch] @max-[640px]:hidden' },
+  { key: 'status', label: 'STATUS', cell: 'w-[19ch]' },
+  { key: null, label: 'MODEL', cell: 'w-[11ch] @max-[600px]:hidden' },
   { key: 'activity', label: 'LAST', cell: 'w-[9ch] text-right' },
-  { key: null, label: 'ACTIVITY', cell: 'w-[72px] @max-[760px]:hidden' },
-  { key: 'tokens', label: 'TOKENS', cell: 'w-[9ch] text-right' },
+  { key: null, label: 'ACTIVITY', cell: 'w-[72px] @max-[680px]:hidden' },
+  { key: 'tokens', label: 'TOKENS', cell: 'w-[10ch] text-right' },
   { key: 'cost', label: 'COST', cell: 'w-[9ch] text-right @max-[520px]:hidden' },
 ];
 const CELL = 'truncate px-1.5 leading-[26px]';
@@ -93,9 +93,9 @@ export const SessionTable = forwardRef<HTMLInputElement, Props>(function Session
                   <td className={cx(CELL, STATUS_TEXT[tone])}>
                     {statusLabel(session.status)} <span className="text-muted">{since(session.statusSince, now)}</span>
                   </td>
-                  <td className={cx(CELL, 'text-muted @max-[640px]:hidden')}>{shortModel(session.model)}</td>
+                  <td className={cx(CELL, 'text-muted @max-[600px]:hidden')}>{shortModel(session.model)}</td>
                   <td className={cx(CELL, 'text-right')}>{since(session.lastActivity, now)}</td>
-                  <td className="px-1.5 text-phosphor @max-[760px]:hidden">
+                  <td className="px-1.5 text-phosphor @max-[680px]:hidden">
                     <Sparkline values={trends.get(session.sessionId)?.deltas ?? []} floor={1000} width={64} height={14} capacity={TREND_LENGTH} />
                   </td>
                   <td className={cx(CELL, 'text-right')}>{tokens(totalTokens(session.usage))}</td>
