@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::extensions::Extension;
 use crate::transcript::Stats;
 
+pub mod amp;
 pub mod claude;
 pub mod codex;
 mod common;
@@ -162,6 +163,7 @@ pub fn others() -> Vec<Box<dyn Provider>> {
         Box::new(codex::Codex::new()),
         Box::new(qwen::Qwen::new()),
         Box::new(gemini::Gemini::new()),
+        Box::new(amp::Amp::new()),
     ]
 }
 
