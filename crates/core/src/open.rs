@@ -39,6 +39,48 @@ pub fn open(target: Target, dir: &Path) -> Result<(), String> {
     ))
 }
 
+/// Whether a link is a plain `https://` address the system browser may be asked to open.
+pub fn is_web_link(url: &str) -> bool {
+    url.strip_prefix("https://").is_some_and(|rest| {
+        !rest.is_empty()
+            && !rest.starts_with('/')
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~/#?=&%+:@".contains(&byte))
+    })
+}
+
+/// Opens one of the app's own links in the default browser.
+pub fn open_link(url: &str) -> Result<(), String> {
+    if !is_web_link(url) {
+        return Err(format!("{url} is not a web link"));
+    }
+    let (program, args) = link_command(url);
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open the browser ({error}). The address is {url}"))
+}
+
+#[cfg(target_os = "macos")]
+fn link_command(url: &str) -> (&'static str, Vec<&str>) {
+    ("open", vec![url])
+}
+
+#[cfg(windows)]
+fn link_command(url: &str) -> (&'static str, Vec<&str>) {
+    ("rundll32", vec!["url.dll,FileProtocolHandler", url])
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn link_command(url: &str) -> (&'static str, Vec<&str>) {
+    ("xdg-open", vec![url])
+}
+
 fn command(program: &str, args: &[&std::ffi::OsStr]) -> Command {
     let mut command = Command::new(program);
     command.args(args);
@@ -106,6 +148,25 @@ mod tests {
     fn refuses_missing_folders() {
         let missing = std::env::temp_dir().join("agent-gui-definitely-missing-folder");
         assert!(open(Target::Folder, &missing).is_err());
+    }
+
+    #[test]
+    fn opens_only_plain_https_links() {
+        assert!(is_web_link("https://github.com/mintsoft-opensource/agent-dash/releases"));
+        assert!(is_web_link("https://example.com/a?b=c#d"));
+        for bad in [
+            "http://example.com",
+            "https://",
+            "https:///etc/passwd",
+            "file:///etc/passwd",
+            "https://example.com/a b",
+            "https://example.com/\"x",
+            "https://example.com/;rm",
+            r"C:\Windows\System32\calc.exe",
+        ] {
+            assert!(!is_web_link(bad), "{bad}");
+            assert!(open_link(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -86,6 +86,15 @@ pub fn roots(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<Root> {
     roots
 }
 
+/// Trash folders that exist: one per `.claude` folder something was deleted from.
+pub fn trash_dirs(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    roots(config_dir, project_dirs)
+        .into_iter()
+        .map(|root| root.base.join(TRASH))
+        .filter(|dir| dir.is_dir())
+        .collect()
+}
+
 pub fn list(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<Extension> {
     let mut items = Vec::new();
     for root in roots(config_dir, project_dirs) {

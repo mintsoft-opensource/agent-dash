@@ -1,0 +1,110 @@
+//! The app's own small JSON files (preferences, window place). They live in the app data folder, never in Claude Code's.
+
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// `None` for a missing, unreadable or malformed file, so a broken file falls back to defaults instead of failing.
+pub fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// Writes through a temporary file and a rename. Refuses a path inside `keep_out` (the Claude Code folder).
+pub fn write<T: Serialize>(path: &Path, value: &T, keep_out: Option<&Path>) -> io::Result<()> {
+    if keep_out.is_some_and(|dir| inside(path, dir)) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to write inside the Claude Code folder",
+        ));
+    }
+    let Some(parent) = path.parent() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "path has no parent folder"));
+    };
+    fs::create_dir_all(parent)?;
+    let temp = path.with_extension("tmp");
+    fs::write(&temp, serde_json::to_vec_pretty(value).map_err(io::Error::other)?)?;
+    fs::rename(&temp, path)
+}
+
+/// Size of a file in bytes; 0 when it does not exist.
+pub fn size(path: &Path) -> u64 {
+    fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
+/// Whether `path` is `dir` or below it. Compares resolved paths when they exist and normalized ones otherwise.
+pub fn inside(path: &Path, dir: &Path) -> bool {
+    let resolve = |path: &Path| {
+        let (mut existing, mut rest) = (path.to_path_buf(), Vec::new());
+        while !existing.exists() {
+            let Some(name) = existing.file_name().map(ToOwned::to_owned) else {
+                break;
+            };
+            rest.push(name);
+            if !existing.pop() {
+                break;
+            }
+        }
+        let mut resolved = fs::canonicalize(&existing).unwrap_or(existing);
+        rest.into_iter().rev().for_each(|name| resolved.push(name));
+        normalize(&resolved)
+    };
+    resolve(path).starts_with(resolve(dir))
+}
+
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("agent-gui-store-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn round_trips_and_survives_a_broken_file() {
+        let dir = temp("round-trip");
+        let file = dir.join("nested").join("prefs.json");
+        assert_eq!(read::<Vec<u32>>(&file), None);
+        write(&file, &vec![1, 2, 3], None).unwrap();
+        assert_eq!(read::<Vec<u32>>(&file), Some(vec![1, 2, 3]));
+        assert!(size(&file) > 0 && size(&dir.join("missing")) == 0);
+        fs::write(&file, b"{ not json").unwrap();
+        assert_eq!(read::<Vec<u32>>(&file), None);
+        assert!(!file.with_extension("tmp").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_write_inside_the_claude_folder() {
+        let dir = temp("keep-out");
+        let claude = dir.join(".claude");
+        fs::create_dir_all(&claude).unwrap();
+        let error = write(&claude.join("deep").join("x.json"), &1, Some(&claude)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!claude.join("deep").exists());
+        assert!(inside(&claude.join("a").join("..").join("b.json"), &claude));
+        assert!(inside(&claude, &claude));
+        assert!(!inside(&dir.join(".claude-other").join("x.json"), &claude));
+        write(&dir.join("app").join("x.json"), &1, Some(&claude)).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
