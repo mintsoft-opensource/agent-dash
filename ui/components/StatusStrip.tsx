@@ -11,7 +11,7 @@ function headline(summary: Summary): { text: string; tone: 'waiting' | 'busy' | 
 
 const HEAD_TONE = {
   waiting: ['animate-blink-fast bg-amber shadow-[0_0_10px_var(--color-amber)]', 'text-amber'],
-  busy: ['animate-blink bg-phosphor shadow-[0_0_10px_var(--color-phosphor)]', 'text-phosphor'],
+  busy: ['animate-blink bg-work shadow-[0_0_10px_var(--color-work)]', 'text-work'],
   idle: ['bg-ice', 'text-ice'],
   none: ['bg-muted', 'text-muted'],
 } as const;

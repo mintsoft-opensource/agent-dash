@@ -50,13 +50,23 @@ export function Panel({ title, meta, className, children }: { title?: ReactNode;
   return (
     <section className={cx('relative min-w-0 rounded-lg border border-line bg-panel px-4 pt-3 pb-3.5', className)}>
       {title && (
-        <h2 className="mb-2.5 flex items-baseline justify-between gap-3 font-display text-[11px] font-semibold tracking-[0.3em] text-muted">
-          {title}
-          {meta && <em className="truncate font-mono text-[10px] not-italic tracking-[0.06em] text-phosphor-dim">{meta}</em>}
+        <h2 className="mb-2.5 flex min-w-0 items-baseline justify-between gap-3 font-display text-[11px] font-semibold tracking-[0.3em] text-muted">
+          <span className="min-w-0 truncate">{title}</span>
+          {meta && <em className="max-w-[60%] shrink-0 truncate font-mono text-[10px] not-italic tracking-[0.06em] text-phosphor-dim">{meta}</em>}
         </h2>
       )}
       {children}
     </section>
+  );
+}
+
+/** A read-only label/value tag. Deliberately flat and borderless so it does not read as a button. */
+export function Pill({ label, title, className, children }: { label?: string; title?: string; className?: string; children: ReactNode }) {
+  return (
+    <span className={cx('inline-flex max-w-full items-baseline gap-1.5 rounded-[3px] bg-fg/7 px-1.5 py-[2px] text-[10.5px] leading-tight', className)} title={title}>
+      {label && <span className="text-[8.5px] tracking-[0.22em] text-muted">{label}</span>}
+      <span className="truncate">{children}</span>
+    </span>
   );
 }
 

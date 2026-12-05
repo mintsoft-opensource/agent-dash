@@ -2,7 +2,7 @@ import { MAX_EVENTS, diffSessions, type SessionEvent } from './events';
 import { trackSessions, type Trends } from './history';
 import { enabledNotices, watchSessions, type Notice, type Watches } from './notify';
 import { getSettings } from './settings';
-import type { Extension, LinkStatus, OpenTarget, Snapshot, TimelineEvent, TrashItem } from './types';
+import type { Extension, LinkStatus, OpenTarget, Snapshot, Subagent, TimelineEvent, TrashItem } from './types';
 
 export interface LinkState {
   status: LinkStatus;
@@ -71,6 +71,11 @@ export class AgentLink {
   async timeline(sessionId: string): Promise<TimelineEvent[]> {
     const { invoke } = await import('@tauri-apps/api/core');
     return invoke<TimelineEvent[]>('timeline', { sessionId });
+  }
+
+  async subagents(sessionId: string): Promise<Subagent[]> {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<Subagent[]>('subagents', { sessionId });
   }
 
   async open(sessionId: string, target: OpenTarget): Promise<void> {

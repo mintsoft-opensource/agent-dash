@@ -29,7 +29,28 @@ export interface Session {
   prompts: number;
   tools: number;
   subagents: number;
+  subagentUsage: Usage;
+  subagentCost: number | null;
+  subagentCostPartial: boolean;
+  permissionMode: string | null;
+  effort: string | null;
+  awaySummary: string | null;
+  lastPrompt: string | null;
   transcript: boolean;
+}
+
+export type SubagentState = 'running' | 'finished' | 'unknown';
+
+export interface Subagent {
+  id: string;
+  agentType: string | null;
+  description: string | null;
+  model: string | null;
+  usage: Usage;
+  cost: number | null;
+  costPartial: boolean;
+  state: SubagentState;
+  lastActivity: number | null;
 }
 
 export interface Snapshot {

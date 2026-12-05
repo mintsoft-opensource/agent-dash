@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -9,7 +9,8 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use crate::config::config_dir;
 use crate::pricing::Usage;
 use crate::registry::{Entry, read_registry, started_in_time};
-use crate::transcript::{Event, Stats, Tail};
+use crate::subagents::{AgentMeta, Subagent, SubagentState, parse_meta, subagent_state};
+use crate::transcript::{Event, MAIN, Stats, Tail};
 
 const LOOKUP_EVERY: Duration = Duration::from_secs(10);
 /// Bytes read per transcript per refresh, so a huge first read does not hold the monitor for long.
@@ -41,6 +42,14 @@ pub struct Session {
     pub prompts: u32,
     pub tools: u32,
     pub subagents: usize,
+    /// Part of `usage` and `cost` that came from subagent transcripts.
+    pub subagent_usage: Usage,
+    pub subagent_cost: Option<f64>,
+    pub subagent_cost_partial: bool,
+    pub permission_mode: Option<String>,
+    pub effort: Option<String>,
+    pub away_summary: Option<String>,
+    pub last_prompt: Option<String>,
     pub transcript: bool,
 }
 
@@ -53,9 +62,36 @@ pub struct Snapshot {
     pub sessions: Vec<Session>,
 }
 
+struct SubTracker {
+    /// Owner number of this file in the session's `Stats`.
+    owner: u32,
+    tail: Tail,
+    meta: Option<AgentMeta>,
+    meta_read: Option<Instant>,
+}
+
+impl SubTracker {
+    /// `meta.json` is rewritten when the subagent finishes, so it is read again now and then until it says so.
+    fn refresh_meta(&mut self) {
+        let finished = self.meta.as_ref().is_some_and(|meta| meta.finished == Some(true));
+        if finished || self.meta_read.is_some_and(|at| at.elapsed() < LOOKUP_EVERY) {
+            return;
+        }
+        self.meta_read = Some(Instant::now());
+        if let Some(meta) = fs::read(self.tail.path().with_extension("meta.json"))
+            .ok()
+            .and_then(|bytes| parse_meta(&bytes))
+        {
+            self.meta = Some(meta);
+        }
+    }
+}
+
 struct Tracker {
     main: Option<Tail>,
-    subagents: HashMap<PathBuf, Tail>,
+    /// Sorted, so that a message repeated in two subagent files is always counted for the same one.
+    subagents: BTreeMap<PathBuf, SubTracker>,
+    next_owner: u32,
     stats: Stats,
     looked_up: Option<Instant>,
 }
@@ -64,7 +100,8 @@ impl Tracker {
     fn new() -> Self {
         Tracker {
             main: None,
-            subagents: HashMap::new(),
+            subagents: BTreeMap::new(),
+            next_owner: MAIN + 1,
             stats: Stats::default(),
             looked_up: None,
         }
@@ -77,11 +114,11 @@ impl Tracker {
         }
         let Some(main) = self.main.as_mut() else { return };
         let stats = &mut self.stats;
-        let mut result = main.read_new(READ_BUDGET, |line| stats.ingest(line, true));
+        let mut result = main.read_new(READ_BUDGET, |line| stats.ingest(line, MAIN));
         if let Ok(true) = result {
             *stats = Stats::default();
             self.subagents.clear();
-            result = main.read_new(READ_BUDGET, |line| stats.ingest(line, true));
+            result = main.read_new(READ_BUDGET, |line| stats.ingest(line, MAIN));
         }
         if result.is_err() {
             *self = Tracker {
@@ -99,15 +136,60 @@ impl Tracker {
                 .map(|entry| entry.path())
                 .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
             {
-                self.subagents.entry(path.clone()).or_insert_with(|| Tail::new(path));
+                if !self.subagents.contains_key(&path) {
+                    let owner = self.next_owner;
+                    self.next_owner += 1;
+                    self.subagents.insert(
+                        path.clone(),
+                        SubTracker {
+                            owner,
+                            tail: Tail::new(path),
+                            meta: None,
+                            meta_read: None,
+                        },
+                    );
+                }
             }
         }
-        for tail in self.subagents.values_mut() {
-            if let Ok(true) = tail.read_new(READ_BUDGET, |line| stats.ingest(line, false)) {
-                let _ = tail.read_new(READ_BUDGET, |line| stats.ingest(line, false));
+        for sub in self.subagents.values_mut() {
+            let owner = sub.owner;
+            if let Ok(true) = sub.tail.read_new(READ_BUDGET, |line| stats.ingest(line, owner)) {
+                stats.forget(owner);
+                let _ = sub.tail.read_new(READ_BUDGET, |line| stats.ingest(line, owner));
             }
+            sub.refresh_meta();
         }
     }
+
+    fn subagents(&self, now: u64) -> Vec<Subagent> {
+        let mut list: Vec<Subagent> = self
+            .subagents
+            .iter()
+            .map(|(path, sub)| {
+                let share = self.stats.share(sub.owner);
+                let meta = sub.meta.clone().unwrap_or_default();
+                Subagent {
+                    id: path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default(),
+                    agent_type: meta.agent_type,
+                    description: meta.description,
+                    model: share.model.or(meta.model),
+                    usage: share.usage,
+                    cost: share.cost,
+                    cost_partial: share.cost_partial,
+                    state: subagent_state(meta.finished, share.last_activity, now),
+                    last_activity: share.last_activity,
+                }
+            })
+            .collect();
+        list.sort_by_key(|sub| (sub.state != SubagentState::Running, std::cmp::Reverse(sub.last_activity)));
+        list
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 fn find_transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
@@ -146,9 +228,7 @@ impl Monitor {
     }
 
     pub fn snapshot(&mut self) -> Snapshot {
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_millis() as u64);
+        let at = now_ms();
         let Some(dir) = self.dir.clone() else {
             return Snapshot {
                 at,
@@ -189,6 +269,11 @@ impl Monitor {
         Some(self.trackers.get(session_id)?.stats.events.iter().cloned().collect())
     }
 
+    /// The session's subagents, running ones first. Their usage adds up to the session's `subagent_usage`.
+    pub fn subagents(&self, session_id: &str) -> Option<Vec<Subagent>> {
+        Some(self.trackers.get(session_id)?.subagents(now_ms()))
+    }
+
     pub fn config_dir(&self) -> Option<&Path> {
         self.dir.as_deref()
     }
@@ -224,6 +309,7 @@ impl Monitor {
 fn session_view(entry: Entry, tracker: &Tracker) -> Session {
     let stats = &tracker.stats;
     let (cost, cost_partial) = stats.cost();
+    let subagents = stats.subagents_share();
     let name = entry.name.clone().unwrap_or_else(|| folder_name(&entry.cwd));
     Session {
         pid: entry.pid,
@@ -246,6 +332,13 @@ fn session_view(entry: Entry, tracker: &Tracker) -> Session {
         prompts: stats.prompts,
         tools: stats.tools,
         subagents: tracker.subagents.len(),
+        subagent_usage: subagents.usage,
+        subagent_cost: subagents.cost,
+        subagent_cost_partial: subagents.cost_partial,
+        permission_mode: stats.permission_mode.clone(),
+        effort: stats.effort.clone(),
+        away_summary: stats.away_summary.clone(),
+        last_prompt: stats.last_prompt.clone(),
         transcript: tracker.main.is_some(),
         session_id: entry.session_id,
         cwd: entry.cwd,
@@ -310,9 +403,25 @@ mod tests {
             ),
         )
         .unwrap();
+        let subagents = project.join("s-1").join("subagents");
         fs::write(
-            project.join("s-1").join("subagents").join("agent-a.jsonl"),
+            subagents.join("agent-a.jsonl"),
             format!("{}\n", assistant_line("m2", "claude-haiku-5-5", usage, "")),
+        )
+        .unwrap();
+        fs::write(
+            subagents.join("agent-a.meta.json"),
+            r#"{"agentType":"Explore","description":"Find the parser","model":"haiku","finished":true}"#,
+        )
+        .unwrap();
+        // A forked subagent repeats a message of its sibling; no meta.json for this one.
+        fs::write(
+            subagents.join("agent-b.jsonl"),
+            format!(
+                "{}\n{}\n",
+                assistant_line("m2", "claude-haiku-5-5", usage, ""),
+                assistant_line("m9", "claude-sonnet-5-5", r#""usage":{"input_tokens":1,"output_tokens":7}"#, "")
+            ),
         )
         .unwrap();
 
@@ -323,9 +432,34 @@ mod tests {
         let session = &snapshot.sessions[0];
         assert_eq!(session.name, "demo");
         assert_eq!(session.status, "busy");
-        assert_eq!(session.usage.output, 40);
+        assert_eq!(session.usage.output, 47, "m1 + m2 + m9; the repeated m2 counts once");
         assert_eq!(session.prompts, 1);
-        assert_eq!(session.subagents, 1);
+        assert_eq!(session.subagents, 2);
+        assert_eq!(session.last_prompt.as_deref(), Some("hello"));
+        let subs = monitor.subagents("s-1").unwrap();
+        let mut sum = Usage::default();
+        subs.iter().for_each(|sub| sum.add(&sub.usage));
+        assert_eq!(
+            sum, session.subagent_usage,
+            "the subagent rows add up to the session's subagent total"
+        );
+        assert_eq!(session.subagent_usage.output, 27);
+        let cost_sum: f64 = subs.iter().filter_map(|sub| sub.cost).sum();
+        assert!((cost_sum - session.subagent_cost.unwrap()).abs() < 1e-12);
+        let a = subs.iter().find(|sub| sub.id == "agent-a").unwrap();
+        assert_eq!(
+            (a.agent_type.as_deref(), a.description.as_deref()),
+            (Some("Explore"), Some("Find the parser"))
+        );
+        assert_eq!((a.model.as_deref(), a.state), (Some("claude-haiku-5-5"), SubagentState::Finished));
+        assert_eq!(a.usage.output, 20);
+        let b = subs.iter().find(|sub| sub.id == "agent-b").unwrap();
+        assert_eq!(
+            (b.agent_type.as_deref(), b.usage.output),
+            (None, 7),
+            "no meta.json: the id is all there is"
+        );
+        assert_eq!(b.model.as_deref(), Some("claude-sonnet-5-5"));
         assert!(session.transcript && session.cost.is_some());
         assert_eq!((session.context_tokens, session.context_window), (Some(10), 200_000));
         assert_eq!(monitor.timeline("s-1").unwrap().len(), 2);
@@ -337,11 +471,12 @@ mod tests {
             format!("{}\n", assistant_line("m3", "claude-opus-5-5", usage, "")).as_bytes(),
         )
         .unwrap();
-        assert_eq!(monitor.snapshot().sessions[0].usage.output, 60);
+        assert_eq!(monitor.snapshot().sessions[0].usage.output, 67);
 
         fs::remove_file(root.join("sessions").join(format!("{pid}.json"))).unwrap();
         assert!(monitor.snapshot().sessions.is_empty());
         assert!(monitor.timeline("s-1").is_none());
+        assert!(monitor.subagents("s-1").is_none());
         fs::remove_dir_all(&root).unwrap();
     }
 }

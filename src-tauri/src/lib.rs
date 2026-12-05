@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use agent_gui_core::{Event, Extension, Monitor, Snapshot, Target, TrashItem, open, skills};
+use agent_gui_core::{Event, Extension, Monitor, Snapshot, Subagent, Target, TrashItem, open, skills};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, Wry};
@@ -125,6 +125,18 @@ async fn timeline(state: State<'_, AppState>, session_id: String) -> Result<Vec<
 }
 
 #[tauri::command]
+async fn subagents(state: State<'_, AppState>, session_id: String) -> Result<Vec<Subagent>, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        lock(&state)
+            .subagents(&session_id)
+            .ok_or_else(|| "session is no longer running".to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn open_in(state: State<'_, AppState>, session_id: String, target: Target) -> Result<(), String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -184,6 +196,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             set_interval,
             timeline,
+            subagents,
             open_in,
             list_extensions,
             remove_extension,

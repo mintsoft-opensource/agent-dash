@@ -4,3 +4,4 @@ node_modules/
 .env
 .omc/
 CLAUDE.local.md
+.bkit/

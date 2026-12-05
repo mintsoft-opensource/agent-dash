@@ -10,6 +10,7 @@
   --color-phosphor: var(--phosphor);
   --color-phosphor-dim: var(--phosphor-dim);
   --color-amber: var(--amber);
+  --color-work: var(--work);
   --color-red: var(--red);
   --color-ice: var(--ice);
   --color-pink: var(--pink);
@@ -40,6 +41,7 @@
   --phosphor: #4db8ff;
   --phosphor-dim: #1f6a99;
   --amber: #ffb547;
+  --work: #3fe0a5;
   --red: #ff4d5e;
   --ice: #b8a6ff;
   --pink: #ff7ab6;
@@ -62,6 +64,7 @@
   --phosphor: #ffb000;
   --phosphor-dim: #8f6200;
   --amber: #ff7a1a;
+  --work: #a6e36a;
   --red: #ff4d3d;
   --ice: #ffd68c;
   --pink: #ff8f5c;
@@ -77,6 +80,7 @@
   --phosphor: #39ff78;
   --phosphor-dim: #178a3e;
   --amber: #e6ff4d;
+  --work: #5cc8ff;
   --red: #ff4d5e;
   --ice: #96ffc8;
   --pink: #4dffe1;
@@ -92,6 +96,7 @@
   --phosphor: #0b6bcb;
   --phosphor-dim: #6f9fd0;
   --amber: #c46f00;
+  --work: #0a8f5f;
   --red: #d1293d;
   --ice: #6b4fd8;
   --pink: #c23a7e;
@@ -114,6 +119,7 @@
   --phosphor: #b26a00;
   --phosphor-dim: #cfa26a;
   --amber: #d9480f;
+  --work: #4d7c0f;
   --red: #c92a2a;
   --ice: #9c4f2a;
   --pink: #c2410c;
@@ -129,6 +135,7 @@
   --phosphor: #138a3e;
   --phosphor-dim: #78b48d;
   --amber: #8a6d00;
+  --work: #0b6bcb;
   --red: #c92a3a;
   --ice: #0e7a6a;
   --pink: #0f766e;

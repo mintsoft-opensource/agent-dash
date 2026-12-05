@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { modeLabel, recap, subagentName, subagentTotals } from './detail';
 import { diffSessions } from './events';
 import { counts, filterExtensions, scopeLabel, uninstallHint } from './extensions';
 import { clockTime, duration, resumeCommand, shortModel, shortPath, since, tokens, totalTokens, usd } from './format';
@@ -7,14 +8,15 @@ import { shortcutKey } from './keys';
 import { enabledNotices, watchSessions } from './notify';
 import { arrange, contextGauge, contextTitle, matches, statusLabel, statusTone, summarize } from './sessions';
 import { DEFAULT_SETTINGS, sanitize } from './settings';
-import type { Extension, Session } from './types';
+import type { Extension, Session, Subagent } from './types';
 
 const usage = (output = 0) => ({ input: 0, output, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 });
 
 const session = (id: string, patch: Partial<Session> = {}): Session => ({
   pid: 100, sessionId: id, name: id, title: null, cwd: `/home/u/${id}`, branch: null, status: 'idle', statusSince: null,
   startedAt: 0, version: '2.1.0', kind: 'interactive', entrypoint: 'cli', model: 'claude-opus-5-5', usage: usage(), cost: null,
-  costPartial: false, contextTokens: null, contextWindow: 200_000, lastActivity: null, prompts: 0, tools: 0, subagents: 0, transcript: true, ...patch,
+  costPartial: false, contextTokens: null, contextWindow: 200_000, lastActivity: null, prompts: 0, tools: 0, subagents: 0, subagentUsage: usage(), subagentCost: null, subagentCostPartial: false,
+  permissionMode: null, effort: null, awaySummary: null, lastPrompt: null, transcript: true, ...patch,
 });
 
 const ext = (name: string, patch: Partial<Extension> = {}): Extension => ({
@@ -91,6 +93,45 @@ describe('sessions', () => {
     expect(arrange(list, '', 'started', true).map((s) => s.name)).toEqual(['alpha', 'beta', 'gamma']);
     expect(arrange(list, '', 'status', false)[0].name).toBe('beta');
     expect(arrange(list, 'gam', 'name', false).map((s) => s.name)).toEqual(['gamma']);
+  });
+});
+
+describe('session detail', () => {
+  const sub = (id: string, patch: Partial<Subagent> = {}): Subagent => ({
+    id, agentType: null, description: null, model: null, usage: usage(), cost: null, costPartial: false, state: 'finished', lastActivity: null, ...patch,
+  });
+
+  it('prefers the away summary over the last prompt', () => {
+    expect(recap(session('a'))).toBeNull();
+    expect(recap(session('a', { lastPrompt: 'fix it' }))).toEqual({ label: 'LAST PROMPT', text: 'fix it' });
+    expect(recap(session('a', { lastPrompt: 'fix it', awaySummary: 'You were fixing the login bug.' }))).toEqual({ label: 'RECAP', text: 'You were fixing the login bug.' });
+  });
+
+  it('labels permission modes, known or not', () => {
+    expect(modeLabel('bypassPermissions')).toBe('bypass permissions');
+    expect(modeLabel('acceptEdits')).toBe('accept edits');
+    expect(modeLabel('default')).toBe('default');
+    expect(modeLabel('some_future-mode')).toBe('some future mode');
+    expect(modeLabel(null)).toBeNull();
+    expect(modeLabel(' ')).toBeNull();
+  });
+
+  it('names a subagent by its type, or by its id without meta.json', () => {
+    expect(subagentName(sub('agent-a1', { agentType: 'Explore' }))).toBe('Explore');
+    expect(subagentName(sub('agent-a1'))).toBe('agent-a1');
+    expect(subagentName(sub('agent-a1', { agentType: ' ' }))).toBe('agent-a1');
+  });
+
+  it('adds subagent rows up to the session total', () => {
+    const rows = [
+      sub('a', { usage: { input: 1, output: 20, cacheRead: 300, cacheWrite5m: 4, cacheWrite1h: 5 }, cost: 0.5, state: 'running' }),
+      sub('b', { usage: usage(7), cost: 0.25 }),
+      sub('c', { usage: usage(3), cost: null }),
+    ];
+    const totals = subagentTotals(rows);
+    expect(totals.usage).toEqual({ input: 1, output: 30, cacheRead: 300, cacheWrite5m: 4, cacheWrite1h: 5 });
+    expect(totals).toMatchObject({ tokens: 340, cost: 0.75, costPartial: true, running: 1 });
+    expect(subagentTotals([])).toMatchObject({ tokens: 0, cost: null, costPartial: false, running: 0 });
   });
 });
 
