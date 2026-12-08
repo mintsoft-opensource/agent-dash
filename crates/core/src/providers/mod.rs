@@ -19,6 +19,8 @@ pub mod copilot;
 pub mod cursor;
 pub mod gemini;
 pub mod kiro;
+#[cfg(feature = "sqlite")]
+pub mod opencode;
 mod process;
 pub mod qwen;
 #[cfg(feature = "sqlite")]
@@ -164,7 +166,11 @@ pub fn all(claude_dir: Option<PathBuf>) -> Vec<Box<dyn Provider>> {
 
 /// Every provider but Claude Code's: what the usage index and the list of ended sessions read besides Claude Code.
 pub fn others() -> Vec<Box<dyn Provider>> {
-    vec![
+    #[cfg_attr(
+        not(feature = "sqlite"),
+        allow(unused_mut, reason = "database providers are added only with `sqlite`")
+    )]
+    let mut list: Vec<Box<dyn Provider>> = vec![
         Box::new(codex::Codex::new()),
         Box::new(qwen::Qwen::new()),
         Box::new(gemini::Gemini::new()),
@@ -174,7 +180,10 @@ pub fn others() -> Vec<Box<dyn Provider>> {
         Box::new(kiro::Kiro::new()),
         Box::new(cursor::Cursor::new()),
         Box::new(aider::Aider::new()),
-    ]
+    ];
+    #[cfg(feature = "sqlite")]
+    list.push(Box::new(opencode::Opencode::new()));
+    list
 }
 
 /// Ids of every provider, in the order the app lists them.
