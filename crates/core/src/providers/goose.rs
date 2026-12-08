@@ -483,7 +483,7 @@ mod tests {
     fn adds_the_ledger_and_what_the_totals_hold_beyond_it() {
         let dir = temp("goose");
         let db = database(&dir);
-        let before = names(&db.parent().unwrap().to_path_buf());
+        let before = names(db.parent().unwrap());
         let goose = Goose::at(Some(dir.clone()));
         assert!(goose.found());
         let archive = goose.archive();
