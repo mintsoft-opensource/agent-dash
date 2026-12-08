@@ -15,6 +15,7 @@ pub mod claude;
 pub mod cline;
 pub mod codex;
 mod common;
+pub mod continue_cli;
 pub mod copilot;
 pub mod cursor;
 pub mod gemini;
@@ -176,6 +177,7 @@ pub fn others() -> Vec<Box<dyn Provider>> {
         Box::new(cursor::Cursor::new()),
         Box::new(aider::Aider::new()),
         Box::new(pi::Pi::new()),
+        Box::new(continue_cli::Continue::new()),
     ]
 }
 
