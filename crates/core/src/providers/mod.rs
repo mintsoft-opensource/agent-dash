@@ -19,6 +19,7 @@ pub mod copilot;
 pub mod cursor;
 pub mod gemini;
 pub mod kiro;
+pub mod pi;
 mod process;
 pub mod qwen;
 #[cfg(feature = "sqlite")]
@@ -174,6 +175,7 @@ pub fn others() -> Vec<Box<dyn Provider>> {
         Box::new(kiro::Kiro::new()),
         Box::new(cursor::Cursor::new()),
         Box::new(aider::Aider::new()),
+        Box::new(pi::Pi::new()),
     ]
 }
 
