@@ -36,19 +36,19 @@ pub fn size(path: &Path) -> u64 {
 
 /// Whether `path` is `dir` or below it. Compares resolved paths when they exist and normalized ones otherwise.
 pub fn inside(path: &Path, dir: &Path) -> bool {
+    // Links are resolved on the longest part of the path that exists (so /var and /private/var compare equal on
+    // macOS); the rest, which may hold `..`, is then folded lexically.
     let resolve = |path: &Path| {
-        let (mut existing, mut rest) = (path.to_path_buf(), Vec::new());
-        while !existing.exists() {
-            let Some(name) = existing.file_name().map(ToOwned::to_owned) else {
-                break;
-            };
-            rest.push(name);
-            if !existing.pop() {
-                break;
+        let existing = path
+            .ancestors()
+            .find(|ancestor| !ancestor.as_os_str().is_empty() && ancestor.exists());
+        let resolved = match existing {
+            Some(existing) => {
+                let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
+                fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf()).join(rest)
             }
-        }
-        let mut resolved = fs::canonicalize(&existing).unwrap_or(existing);
-        rest.into_iter().rev().for_each(|name| resolved.push(name));
+            None => path.to_path_buf(),
+        };
         normalize(&resolved)
     };
     resolve(path).starts_with(resolve(dir))

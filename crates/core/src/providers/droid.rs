@@ -171,7 +171,6 @@ fn settings_of(transcript: &Path) -> Option<PathBuf> {
 struct DroidReader {
     lines: JsonlReader<DroidParser>,
     settings: Option<PathBuf>,
-    stamp: Option<(u64, u64)>,
     total: Option<(String, Usage)>,
 }
 
@@ -180,7 +179,6 @@ impl DroidReader {
         Box::new(DroidReader {
             lines: JsonlReader::new(transcript.to_path_buf()),
             settings: settings_of(transcript),
-            stamp: None,
             total: None,
         })
     }
@@ -189,11 +187,9 @@ impl DroidReader {
 impl Reader for DroidReader {
     fn refresh(&mut self, budget: u64, sink: &mut Stats) -> io::Result<()> {
         self.lines.refresh(budget, sink)?;
-        let stamp = self.settings.as_deref().and_then(file_stamp);
-        if stamp != self.stamp {
-            self.stamp = stamp;
-            self.total = self.settings.as_deref().and_then(read_settings);
-        }
+        // The settings file is a few hundred bytes and is rewritten in place, often with the same size within one
+        // timestamp tick, so it is read again on every refresh instead of trusting its size and modified time.
+        self.total = self.settings.as_deref().and_then(read_settings);
         // Booked again after the transcript was read from the start, which also starts `sink` over.
         if let Some((model, total)) = &self.total {
             sink.set_cumulative(model, *total, sink.last_activity);
