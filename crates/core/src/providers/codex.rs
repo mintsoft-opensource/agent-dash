@@ -259,10 +259,16 @@ impl LineParser for CodexParser {
     }
 }
 
-/// A text block Codex itself puts into the user's turn (`<environment_context>…`, `<image …>`), not a prompt.
+/// What Codex writes in place of an image it could not open (`protocol/src/models.rs`).
+const UNREADABLE_IMAGE: &str = "Codex could not read the local image at ";
+
+/// A text block Codex itself puts into the user's turn (`<environment_context>…`, `<image …>`, `</image>`, the note
+/// about an image it could not read), not a prompt.
 fn is_markup(text: &str) -> bool {
     let text = text.trim();
-    text.starts_with('<') && text.ends_with('>') && text[1..].starts_with(|first: char| first.is_ascii_alphabetic())
+    let tag =
+        text.starts_with('<') && text.ends_with('>') && text[1..].starts_with(|first: char| first.is_ascii_alphabetic() || first == '/');
+    tag || text.starts_with(UNREADABLE_IMAGE)
 }
 
 fn call_summary(arguments: &serde_json::Map<String, Value>) -> Option<String> {
@@ -610,7 +616,7 @@ mod tests {
             r#"{"timestamp":"2026-12-05T09:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"id":"01a00000-0000-7000-8000-000000000001","session_id":"01a00000-0000-7000-8000-000000000001","timestamp":"2026-12-05T09:00:00.000Z","cwd":"/tmp/demo","originator":"codex-tui","cli_version":"0.169.0","source":"cli","model_provider":"openai","creator_user_id":"user-SECRET","creator_account_id":"acct-SECRET","git":{"branch":"main"}}}"#,
             r#"{"timestamp":"2026-12-05T09:00:01.000Z","ordinal":1,"type":"event_msg","payload":{"type":"task_started","turn_id":"t1","started_at":1796461201,"model_context_window":258400}}"#,
             r#"{"timestamp":"2026-12-05T09:00:01.100Z","ordinal":2,"type":"turn_context","payload":{"turn_id":"t1","cwd":"/tmp/demo","model":"gpt-6-astra","approval_policy":"on-request"}}"#,
-            r#"{"timestamp":"2026-12-05T09:00:01.200Z","ordinal":3,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/tmp/demo</cwd>\n</environment_context>"},{"type":"input_text","text":"list the files"}]}}"#,
+            r#"{"timestamp":"2026-12-05T09:00:01.200Z","ordinal":3,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/tmp/demo</cwd>\n</environment_context>"},{"type":"input_text","text":"<image name=[Image #1]>"},{"type":"input_text","text":"Codex could not read the local image at `/tmp/a.png`: not found"},{"type":"input_text","text":"</image>"},{"type":"input_text","text":"list the files"}]}}"#,
             r#"{"timestamp":"2026-12-05T09:00:02.000Z","ordinal":4,"type":"response_item","payload":{"type":"custom_tool_call","status":"completed","call_id":"c1","name":"exec","input":"ls"}}"#,
             r#"{"timestamp":"2026-12-05T09:00:03.000Z","ordinal":5,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"cache_write_input_tokens":0,"output_tokens":50,"reasoning_output_tokens":10,"total_tokens":1050},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"cache_write_input_tokens":0,"output_tokens":50,"reasoning_output_tokens":10,"total_tokens":1050},"model_context_window":258400}}}"#,
             r#"{"timestamp":"2026-12-05T09:00:04.000Z","ordinal":6,"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"done","duration_ms":3000}}"#,
