@@ -80,6 +80,22 @@ impl ProcessTable {
     /// `python`, …) whose command line names `tool` as a path segment or a script (`…/qwen-code/cli.js`, `qwen`).
     /// Each comes with its working folder when the system lets it be read.
     pub fn of_tool(&mut self, tool: &str, markers: &[&str]) -> Vec<Proc> {
+        self.find(tool, markers, |cmd| {
+            names_tool(cmd, tool) || markers.iter().any(|marker| names_tool(cmd, marker))
+        })
+    }
+
+    /// Like [`ProcessTable::of_tool`], for a tool whose name is too short to look for in every folder of a command
+    /// line (`pi`, `cn`: `/home/pi/…` is any process of a user called `pi`). A runtime's process counts only when
+    /// its script is called `tool` (`/usr/local/bin/pi`, `pi.js`) or has a folder named like one of `markers`
+    /// (`…/pi-coding-agent/dist/cli.js`).
+    pub fn of_short_tool(&mut self, tool: &str, markers: &[&str]) -> Vec<Proc> {
+        self.find(tool, markers, |cmd| {
+            runs_script(cmd, tool) || markers.iter().any(|marker| names_tool(cmd, marker))
+        })
+    }
+
+    fn find(&mut self, tool: &str, markers: &[&str], runs: impl Fn(&str) -> bool) -> Vec<Proc> {
         self.list();
         let candidates: Vec<(u32, u64, bool)> = self
             .names
@@ -118,7 +134,7 @@ impl ProcessTable {
             .into_iter()
             .filter_map(|(pid, started, direct)| {
                 let (cmd, cwd) = self.details.get(&(pid, started))?;
-                (direct || names_tool(cmd, tool) || markers.iter().any(|marker| names_tool(cmd, marker))).then(|| Proc {
+                (direct || runs(cmd)).then(|| Proc {
                     pid,
                     started,
                     cwd: cwd.clone(),
@@ -146,6 +162,21 @@ pub(crate) fn names_tool(cmd: &str, tool: &str) -> bool {
                     .is_some_and(|rest| rest.starts_with('.') && !rest[1..].contains('.'))
         })
     })
+}
+
+/// Whether the script a runtime runs (its first argument that is not an option) is the file `tool`, optionally with
+/// one extension (`pi`, `pi.js`, `pi.cmd`). Folders in its path do not count.
+pub(crate) fn runs_script(cmd: &str, tool: &str) -> bool {
+    cmd.lines()
+        .skip(1)
+        .find(|arg| !arg.starts_with('-'))
+        .and_then(|script| script.rsplit(['/', '\\']).next())
+        .is_some_and(|file| {
+            file == tool
+                || file
+                    .strip_prefix(tool)
+                    .is_some_and(|rest| rest.starts_with('.') && !rest[1..].contains('.'))
+        })
 }
 
 /// A path as a key for comparing folders: no trailing separator, `/` separators, and no case on Windows.
@@ -320,5 +351,15 @@ mod tests {
         );
         assert!(!names_tool("node\n/work/app/qwen.config.test.js", "qwen"));
         assert!(!names_tool("qwen", "qwen"), "the first entry is the runtime itself");
+    }
+
+    #[test]
+    fn finds_a_short_tool_name_only_as_the_script_a_runtime_runs() {
+        assert!(runs_script("node\n/usr/local/bin/pi", "pi"));
+        assert!(runs_script("node\n--no-warnings\nc:\\npm\\pi.js\n--session\nx", "pi"));
+        assert!(!runs_script("node\n/home/pi/app/server.js", "pi"), "a folder called like the tool");
+        assert!(!runs_script("node\n/work/app.js\npi", "pi"), "an argument after the script");
+        assert!(!runs_script("node\n/work/pi.config.test.js", "pi"));
+        assert!(!runs_script("pi", "pi"));
     }
 }

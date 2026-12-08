@@ -15,18 +15,22 @@ pub mod claude;
 pub mod cline;
 pub mod codex;
 mod common;
+pub mod continue_cli;
 pub mod copilot;
 #[cfg(feature = "sqlite")]
 pub mod crush;
 pub mod cursor;
+pub mod droid;
 pub mod gemini;
 #[cfg(feature = "sqlite")]
 pub mod goose;
 pub mod kiro;
 #[cfg(feature = "sqlite")]
 pub mod opencode;
+pub mod pi;
 mod process;
 pub mod qwen;
+pub mod roo;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 
@@ -169,28 +173,31 @@ pub fn all(claude_dir: Option<PathBuf>) -> Vec<Box<dyn Provider>> {
 }
 
 /// Every provider but Claude Code's: what the usage index and the list of ended sessions read besides Claude Code.
+/// The order is the one the app lists them in. The three that read a database exist only with `sqlite`.
 pub fn others() -> Vec<Box<dyn Provider>> {
-    #[cfg_attr(
-        not(feature = "sqlite"),
-        allow(unused_mut, reason = "database providers are added only with `sqlite`")
-    )]
     let mut list: Vec<Box<dyn Provider>> = vec![
         Box::new(codex::Codex::new()),
         Box::new(qwen::Qwen::new()),
         Box::new(gemini::Gemini::new()),
         Box::new(cline::Cline::new()),
-        Box::new(copilot::Copilot::new()),
+    ];
+    #[cfg(feature = "sqlite")]
+    {
+        list.push(Box::new(opencode::Opencode::new()));
+        list.push(Box::new(goose::Goose::new()));
+        list.push(Box::new(crush::Crush::new()));
+    }
+    list.extend([
+        Box::new(copilot::Copilot::new()) as Box<dyn Provider>,
+        Box::new(droid::Droid::new()),
+        Box::new(pi::Pi::new()),
+        Box::new(roo::Roo::new()),
+        Box::new(continue_cli::Continue::new()),
         Box::new(amp::Amp::new()),
         Box::new(kiro::Kiro::new()),
         Box::new(cursor::Cursor::new()),
         Box::new(aider::Aider::new()),
-    ];
-    #[cfg(feature = "sqlite")]
-    list.push(Box::new(opencode::Opencode::new()));
-    #[cfg(feature = "sqlite")]
-    list.push(Box::new(goose::Goose::new()));
-    #[cfg(feature = "sqlite")]
-    list.push(Box::new(crush::Crush::new()));
+    ]);
     list
 }
 
