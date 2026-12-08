@@ -18,6 +18,7 @@ mod common;
 pub mod continue_cli;
 pub mod copilot;
 pub mod cursor;
+pub mod droid;
 pub mod gemini;
 pub mod kiro;
 pub mod pi;
@@ -180,6 +181,7 @@ pub fn others() -> Vec<Box<dyn Provider>> {
         Box::new(pi::Pi::new()),
         Box::new(continue_cli::Continue::new()),
         Box::new(roo::Roo::new()),
+        Box::new(droid::Droid::new()),
     ]
 }
 
