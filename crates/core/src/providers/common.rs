@@ -288,7 +288,6 @@ pub(crate) fn dirs_in(dir: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// A time as tools write it: an RFC 3339 text, or a number of seconds or milliseconds since 1970.
-#[cfg_attr(not(test), allow(dead_code, reason = "for the providers whose tools store times as numbers"))]
 pub(crate) fn time_ms(value: &Value) -> Option<u64> {
     match value {
         Value::String(text) => iso_ms(text),
