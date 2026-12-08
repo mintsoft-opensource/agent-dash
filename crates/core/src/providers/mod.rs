@@ -9,12 +9,16 @@ use serde::Serialize;
 use crate::extensions::Extension;
 use crate::transcript::Stats;
 
+pub mod aider;
+pub mod amp;
 pub mod claude;
 pub mod cline;
 pub mod codex;
 mod common;
 pub mod copilot;
+pub mod cursor;
 pub mod gemini;
+pub mod kiro;
 mod process;
 pub mod qwen;
 #[cfg(feature = "sqlite")]
@@ -166,6 +170,10 @@ pub fn others() -> Vec<Box<dyn Provider>> {
         Box::new(gemini::Gemini::new()),
         Box::new(cline::Cline::new()),
         Box::new(copilot::Copilot::new()),
+        Box::new(amp::Amp::new()),
+        Box::new(kiro::Kiro::new()),
+        Box::new(cursor::Cursor::new()),
+        Box::new(aider::Aider::new()),
     ]
 }
 
