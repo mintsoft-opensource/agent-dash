@@ -373,7 +373,7 @@ impl Provider for Copilot {
         if self.state().is_none_or(|state| !state.is_dir()) {
             return Vec::new();
         }
-        let processes = procs.of_tool("copilot", &[]);
+        let processes = procs.of_tool("copilot", &["@github/copilot"]);
         self.running(&processes)
     }
 

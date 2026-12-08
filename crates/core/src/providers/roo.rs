@@ -295,7 +295,7 @@ impl Provider for Roo {
         if self.tasks().is_none_or(|tasks| !tasks.is_dir()) {
             return Vec::new();
         }
-        let processes = procs.of_short_tool("roo", &["@roo-code"]);
+        let processes = procs.of_tool("roo", &["@roo-code/cli"]);
         self.running(&processes)
     }
 

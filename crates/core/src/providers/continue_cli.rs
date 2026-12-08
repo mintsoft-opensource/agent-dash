@@ -249,7 +249,7 @@ impl Provider for Continue {
         if self.dir.as_ref().is_none_or(|dir| !dir.is_dir()) {
             return Vec::new();
         }
-        let processes = procs.of_short_tool("cn", &[]);
+        let processes = procs.of_tool("cn", &["@continuedev/cli"]);
         self.running(&processes)
     }
 

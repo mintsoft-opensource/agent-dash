@@ -12,6 +12,10 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 const LIST_EVERY: Duration = Duration::from_secs(10);
 /// Runtimes a CLI may be started through: its own name is then only in the command line.
 const RUNTIMES: &[&str] = &["node", "bun", "deno", "python", "python3", "pythonw"];
+/// Options of a runtime that are followed by their value, which is then not the script (`node -r ./hook.js cli.js`).
+const VALUE_OPTIONS: &[&str] = &["-r", "--require", "--import", "--loader", "--experimental-loader"];
+/// Options of a runtime that are followed by the code to run: there is no script (`node -e …`, `python -c …`).
+const CODE_OPTIONS: &[&str] = &["-e", "--eval", "-p", "--print", "-c"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {
@@ -77,31 +81,18 @@ impl ProcessTable {
     }
 
     /// Running processes of a tool: those whose executable is called `tool`, and those of a script runtime (`node`,
-    /// `python`, …) whose command line names `tool` as a path segment or a script (`…/qwen-code/cli.js`, `qwen`).
+    /// `python`, …) that runs it ([`runs_tool`]): the runtime's script is the file `tool` (`/usr/local/bin/qwen`,
+    /// `pi.js`) or lies in one of `packages`, the folders the tool is installed as (`@qwen-code/qwen-code`). The
+    /// tool's name anywhere else in a command line says nothing: `node ~/src/gemini/node_modules/.bin/next` is not
+    /// Gemini CLI, and `/home/pi/…` is any process of a user called `pi`.
     /// Each comes with its working folder when the system lets it be read.
-    pub fn of_tool(&mut self, tool: &str, markers: &[&str]) -> Vec<Proc> {
-        self.find(tool, markers, |cmd| {
-            names_tool(cmd, tool) || markers.iter().any(|marker| names_tool(cmd, marker))
-        })
-    }
-
-    /// Like [`ProcessTable::of_tool`], for a tool whose name is too short to look for in every folder of a command
-    /// line (`pi`, `cn`: `/home/pi/…` is any process of a user called `pi`). A runtime's process counts only when
-    /// its script is called `tool` (`/usr/local/bin/pi`, `pi.js`) or has a folder named like one of `markers`
-    /// (`…/pi-coding-agent/dist/cli.js`).
-    pub fn of_short_tool(&mut self, tool: &str, markers: &[&str]) -> Vec<Proc> {
-        self.find(tool, markers, |cmd| {
-            runs_script(cmd, tool) || markers.iter().any(|marker| names_tool(cmd, marker))
-        })
-    }
-
-    fn find(&mut self, tool: &str, markers: &[&str], runs: impl Fn(&str) -> bool) -> Vec<Proc> {
+    pub fn of_tool(&mut self, tool: &str, packages: &[&str]) -> Vec<Proc> {
         self.list();
         let candidates: Vec<(u32, u64, bool)> = self
             .names
             .iter()
             .filter_map(|(pid, (name, started))| {
-                let direct = name == tool || markers.contains(&name.as_str());
+                let direct = name == tool;
                 (direct || RUNTIMES.contains(&name.as_str())).then_some((*pid, *started, direct))
             })
             .collect();
@@ -134,7 +125,7 @@ impl ProcessTable {
             .into_iter()
             .filter_map(|(pid, started, direct)| {
                 let (cmd, cwd) = self.details.get(&(pid, started))?;
-                (direct || runs(cmd)).then(|| Proc {
+                (direct || runs_tool(cmd, tool, packages)).then(|| Proc {
                     pid,
                     started,
                     cwd: cwd.clone(),
@@ -151,31 +142,46 @@ pub(crate) fn started_in_time(process_start_secs: u64, started_at_ms: Option<u64
     started_at_ms.is_none_or(|ms| process_start_secs <= ms / 1000 + 5)
 }
 
-/// Whether a lowercase command line (one argument per line) runs `tool`: an argument is `tool`, ends in a path
-/// segment `tool` (optionally `.js`, `.cmd`, …), or has a folder called `tool` in its path.
-pub(crate) fn names_tool(cmd: &str, tool: &str) -> bool {
-    cmd.lines().skip(1).any(|arg| {
-        arg.split(['/', '\\']).any(|segment| {
-            segment == tool
-                || segment
-                    .strip_prefix(tool)
-                    .is_some_and(|rest| rest.starts_with('.') && !rest[1..].contains('.'))
-        })
-    })
+/// The script a runtime runs, from its lowercase command line (one argument per line, the runtime first): the first
+/// argument that is neither an option nor the value of one. `python -m aider.main` runs the package `aider`, and
+/// `bun run x` and `deno run x` run `x`. Code given on the command line is no script.
+fn script(cmd: &str) -> Option<&str> {
+    let mut args = cmd.lines();
+    let runtime = args.next()?.rsplit(['/', '\\']).next().unwrap_or_default();
+    let mut subcommand = runtime.starts_with("bun") || runtime.starts_with("deno");
+    while let Some(arg) = args.next() {
+        match arg {
+            "--" => return args.next(),
+            "-m" => return args.next().and_then(|module| module.split('.').next()),
+            _ if CODE_OPTIONS.contains(&arg) => return None,
+            _ if VALUE_OPTIONS.contains(&arg) => {
+                args.next();
+            }
+            _ if arg.starts_with('-') => {}
+            "run" if subcommand => subcommand = false,
+            _ => return Some(arg),
+        }
+    }
+    None
 }
 
-/// Whether the script a runtime runs (its first argument that is not an option) is the file `tool`, optionally with
-/// one extension (`pi`, `pi.js`, `pi.cmd`). Folders in its path do not count.
-pub(crate) fn runs_script(cmd: &str, tool: &str) -> bool {
-    cmd.lines()
-        .skip(1)
-        .find(|arg| !arg.starts_with('-'))
-        .and_then(|script| script.rsplit(['/', '\\']).next())
-        .is_some_and(|file| {
-            file == tool
-                || file
-                    .strip_prefix(tool)
-                    .is_some_and(|rest| rest.starts_with('.') && !rest[1..].contains('.'))
+/// Whether a runtime with this lowercase command line (one argument per line) runs `tool`: its script ([`script`])
+/// is the file `tool`, optionally with one extension (`qwen`, `qwen.js`, `aider.exe`), or lies in one of
+/// `packages`, each a run of whole folders of the script's path (`@google/gemini-cli`). The other arguments and
+/// the other folders of the path do not count.
+pub(crate) fn runs_tool(cmd: &str, tool: &str, packages: &[&str]) -> bool {
+    let Some(script) = script(cmd) else { return false };
+    let path: Vec<&str> = script.split(['/', '\\']).collect();
+    let named = path.last().is_some_and(|file| {
+        *file == tool
+            || file
+                .strip_prefix(tool)
+                .is_some_and(|rest| rest.starts_with('.') && !rest[1..].contains('.'))
+    });
+    named
+        || packages.iter().any(|package| {
+            let folders: Vec<&str> = package.split('/').collect();
+            path.windows(folders.len()).any(|run| run == folders)
         })
 }
 
@@ -334,32 +340,107 @@ mod tests {
     }
 
     #[test]
-    fn finds_a_tool_in_the_command_line_of_a_runtime() {
-        assert!(names_tool(
-            "node\nc:\\users\\me\\appdata\\roaming\\npm\\node_modules\\@qwen-code\\qwen-code\\cli.js",
-            "qwen-code"
+    fn finds_a_tool_as_the_script_a_runtime_runs() {
+        const GEMINI: &[&str] = &["@google/gemini-cli"];
+        assert!(runs_tool("node\n/usr/local/bin/qwen", "qwen", &[]));
+        assert!(runs_tool("node\n--no-warnings\nc:\\npm\\pi.js\n--session\nx", "pi", &[]));
+        assert!(runs_tool("python\nc:\\tools\\aider.exe", "aider", &[]));
+        assert!(runs_tool(
+            "c:\\program files\\nodejs\\node.exe\n/opt/homebrew/bin/gemini\n--yolo",
+            "gemini",
+            GEMINI
         ));
-        assert!(names_tool("node\n/usr/local/bin/qwen", "qwen"));
-        assert!(names_tool(
-            "node\n/usr/local/lib/node_modules/@google/gemini-cli/dist/index.js\n--yolo",
-            "gemini-cli"
+        // The script is told from the runtime's own options and their values.
+        assert!(runs_tool(
+            "node\n-r\n/work/hook.js\n--max-old-space-size=4096\n/usr/local/bin/gemini",
+            "gemini",
+            GEMINI
         ));
-        assert!(names_tool("python\nc:\\tools\\aider.exe", "aider"));
+        assert!(runs_tool("node\n--\n/usr/local/bin/gemini", "gemini", GEMINI));
+        assert!(runs_tool("python3\n-m\naider", "aider", &[]));
+        assert!(runs_tool("python\n-u\n-m\naider.main\n--model\nx", "aider", &[]));
+        assert!(runs_tool("bun\nrun\n/home/me/.bun/bin/cn", "cn", &[]));
+        assert!(runs_tool("/usr/bin/deno\nrun\n-A\n/work/pi.ts", "pi", &[]));
+
         assert!(
-            !names_tool("node\n/work/qwen-notes/server.js", "qwen"),
+            !runs_tool("node\n/work/qwen-notes/server.js", "qwen", &[]),
             "a folder that only starts with the name"
         );
-        assert!(!names_tool("node\n/work/app/qwen.config.test.js", "qwen"));
-        assert!(!names_tool("qwen", "qwen"), "the first entry is the runtime itself");
+        assert!(!runs_tool("node\n/work/app/qwen.config.test.js", "qwen", &[]));
+        assert!(!runs_tool("node\n/work/pi.config.test.js", "pi", &[]));
+        assert!(
+            !runs_tool("node\n/home/pi/app/server.js", "pi", &[]),
+            "a folder called like the tool"
+        );
+        assert!(!runs_tool("node\n/work/app.js\npi", "pi", &[]), "an argument after the script");
+        assert!(
+            !runs_tool("node\n-r\n/usr/local/bin/gemini\n/work/app.js", "gemini", GEMINI),
+            "the value of an option"
+        );
+        assert!(
+            !runs_tool("node\n-e\nrequire('/x/@google/gemini-cli/y')\ngemini", "gemini", GEMINI),
+            "code, no script"
+        );
+        assert!(!runs_tool("python\n-m\npip\ninstall\naider", "aider", &[]));
+        assert!(!runs_tool("node\nrun\ngemini", "gemini", GEMINI), "only bun and deno have a `run`");
+        assert!(!runs_tool("qwen", "qwen", &[]), "the first entry is the runtime itself");
+        assert!(!runs_tool("node", "node", &[]));
+        assert!(!runs_tool("", "qwen", &[]), "a command line that could not be read");
     }
 
     #[test]
-    fn finds_a_short_tool_name_only_as_the_script_a_runtime_runs() {
-        assert!(runs_script("node\n/usr/local/bin/pi", "pi"));
-        assert!(runs_script("node\n--no-warnings\nc:\\npm\\pi.js\n--session\nx", "pi"));
-        assert!(!runs_script("node\n/home/pi/app/server.js", "pi"), "a folder called like the tool");
-        assert!(!runs_script("node\n/work/app.js\npi", "pi"), "an argument after the script");
-        assert!(!runs_script("node\n/work/pi.config.test.js", "pi"));
-        assert!(!runs_script("pi", "pi"));
+    fn finds_a_tool_by_the_package_its_script_lies_in() {
+        const GEMINI: &[&str] = &["@google/gemini-cli"];
+        assert!(runs_tool(
+            "node\nc:\\users\\me\\appdata\\roaming\\npm\\node_modules\\@qwen-code\\qwen-code\\cli-entry.js",
+            "qwen",
+            &["@qwen-code/qwen-code"]
+        ));
+        assert!(runs_tool(
+            "node\n--no-warnings\n/usr/local/lib/node_modules/@google/gemini-cli/bundle/main.js\n--yolo",
+            "gemini",
+            GEMINI
+        ));
+        assert!(runs_tool(
+            "node\n/usr/lib/node_modules/@github/copilot/npm-loader.js",
+            "copilot",
+            &["@github/copilot"]
+        ));
+        assert!(runs_tool(
+            "node\n/home/me/.npm/_npx/1a2b/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+            "pi",
+            &["@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"]
+        ));
+        assert!(runs_tool(
+            "node\n/usr/lib/node_modules/opencode-ai/bin/launch.js",
+            "opencode",
+            &["node_modules/opencode-ai"]
+        ));
+
+        // The tool's name, or part of its package, somewhere in the path of another program.
+        assert!(!runs_tool(
+            "node\n/home/me/src/gemini/node_modules/.bin/next\ndev",
+            "gemini",
+            GEMINI
+        ));
+        assert!(!runs_tool("node\n/home/me/src/gemini-cli/scripts/build.js", "gemini", GEMINI));
+        assert!(!runs_tool("node\n/work/node_modules/@google/genai/dist/index.js", "gemini", GEMINI));
+        assert!(!runs_tool("node\n/work/@google/gemini-cli-core/index.js", "gemini", GEMINI));
+        assert!(!runs_tool(
+            "node\n/work/opencode-ai/scripts/build.js",
+            "opencode",
+            &["node_modules/opencode-ai"]
+        ));
+        // The package as an argument of another program: npm installing it is not the tool running.
+        assert!(!runs_tool(
+            "node\n/usr/lib/node_modules/npm/bin/npm-cli.js\ninstall\n-g\n@google/gemini-cli",
+            "gemini",
+            GEMINI
+        ));
+        assert!(!runs_tool(
+            "node\n/work/app/server.js\n--config\n/usr/lib/node_modules/@google/gemini-cli/package.json",
+            "gemini",
+            GEMINI
+        ));
     }
 }

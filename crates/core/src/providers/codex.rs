@@ -466,7 +466,7 @@ impl Provider for Codex {
 
     fn discover(&mut self, procs: &mut ProcessTable) -> Vec<Live> {
         let Some(home) = self.home.clone() else { return Vec::new() };
-        let processes = procs.of_tool("codex", &[]);
+        let processes = procs.of_tool("codex", &["@openai/codex"]);
         if processes.is_empty() {
             // A lock left behind by a crash has no process to go with it.
             return Vec::new();
@@ -690,6 +690,24 @@ mod tests {
             "the session's model carries no tier mark"
         );
         assert_eq!(stats.events.back().map(|event| event.text.as_str()), Some("spawn_agent · review"));
+    }
+
+    #[test]
+    fn counts_a_running_total_that_started_again_as_new() {
+        // The rollout's total stands at 1000 input (400 of it cached) and 50 output. A thread taken up without its
+        // earlier count reports its first request as the total again.
+        let more = [
+            r#"{"timestamp":"2026-12-05T09:10:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":20},"last_token_usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":20}}}}"#,
+            r#"{"timestamp":"2026-12-05T09:11:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":700,"cached_input_tokens":300,"output_tokens":60},"last_token_usage":{"input_tokens":400,"cached_input_tokens":200,"output_tokens":40}}}}"#,
+        ]
+        .join("\n");
+        let stats = parse(&(rollout() + &more + "\n"));
+        let usage = stats.usage();
+        assert_eq!(
+            (usage.input, usage.cache_read, usage.output),
+            (600 + 200 + 200, 400 + 100 + 200, 50 + 20 + 40),
+            "the lower total is new usage, not a total that shrank to nothing"
+        );
     }
 
     #[test]

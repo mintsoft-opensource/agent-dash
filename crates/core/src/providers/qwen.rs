@@ -188,7 +188,7 @@ impl Provider for Qwen {
 
     fn discover(&mut self, procs: &mut ProcessTable) -> Vec<Live> {
         let Some(projects) = self.projects() else { return Vec::new() };
-        let processes = procs.of_tool("qwen", &["qwen-code"]);
+        let processes = procs.of_tool("qwen", &["@qwen-code/qwen-code"]);
         self.sessions.running(&processes, || chats(&projects), read_head, Source::Jsonl)
     }
 

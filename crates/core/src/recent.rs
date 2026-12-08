@@ -4,6 +4,7 @@
 //! Lines without a session id (older Claude Code versions) or with broken JSON are skipped.
 //! The title is the last `{"type":"ai-title","aiTitle":…}` record of the transcript, read from its tail only.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -119,7 +120,7 @@ fn group(bytes: &[u8]) -> Vec<Group> {
         }
         group.prompts.push(prompt);
     }
-    groups.sort_by(|a, b| b.at.cmp(&a.at));
+    groups.sort_by_key(|group| Reverse(group.at));
     groups
 }
 
@@ -277,7 +278,7 @@ impl Recent {
             None => Vec::new(),
         };
         rows.extend(self.others(running, hidden, query));
-        rows.sort_by(|a, b| b.at.cmp(&a.at));
+        rows.sort_by_key(|row| Reverse(row.at));
         rows.truncate(limit);
         rows
     }
@@ -293,7 +294,7 @@ impl Recent {
                 continue;
             }
             let mut archive = provider.archive();
-            archive.sort_by(|a, b| b.modified.cmp(&a.modified));
+            archive.sort_by_key(|item| Reverse(item.modified));
             let mut seen = HashSet::new();
             archive.retain(|item| seen.insert(item.session_id.clone()));
             for item in archive.into_iter().take(FILES_PER_TOOL) {

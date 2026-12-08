@@ -317,7 +317,7 @@ impl Provider for Crush {
     }
 
     fn discover(&mut self, procs: &mut ProcessTable) -> Vec<Live> {
-        let processes = procs.of_tool("crush", &[]);
+        let processes = procs.of_tool("crush", &["@charmland/crush"]);
         if processes.is_empty() {
             return Vec::new();
         }

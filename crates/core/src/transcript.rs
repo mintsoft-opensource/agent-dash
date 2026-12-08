@@ -430,10 +430,14 @@ impl Stats {
     }
 
     /// The session's running total, for tools that report only that (Codex `total_token_usage`, Goose). What was
-    /// added since the last total goes to `model` and to the activity bucket of `at`.
+    /// added since the last total goes to `model` and to the activity bucket of `at`. A total with a part below the
+    /// last one is a count that started again (a thread taken up without its earlier count): all of it is new.
     pub fn set_cumulative(&mut self, model: &str, total: Usage, at: Option<u64>) {
+        let last = std::mem::replace(&mut self.cumulative, total);
         let mut added = total;
-        added.sub(&std::mem::replace(&mut self.cumulative, total));
+        if total.covers(&last) {
+            added.sub(&last);
+        }
         self.model = Some(base_model(model).to_string());
         if added.is_empty() {
             return;
@@ -1166,6 +1170,42 @@ mod tests {
             18,
             "a forgotten file frees its messages for the next reader"
         );
+    }
+
+    #[test]
+    fn counts_what_a_running_total_grew_by_and_all_of_one_that_started_again() {
+        let total = |input, cache_read, output| Usage {
+            input,
+            cache_read,
+            output,
+            ..Usage::default()
+        };
+        let mut stats = Stats::default();
+        stats.set_cumulative("gpt-6-astra", total(600, 400, 50), Some(1_000));
+        stats.set_cumulative("gpt-6-astra", total(900, 400, 80), Some(2_000));
+        stats.set_cumulative("gpt-6-astra", total(900, 400, 80), Some(3_000));
+        assert_eq!(stats.usage(), total(900, 400, 80), "the same total again adds nothing");
+        assert_eq!(stats.requests.values().sum::<u32>(), 2);
+
+        // Every part below the last total: the count started again, and what it says now was not counted yet.
+        stats.set_cumulative("gpt-6-astra", total(200, 100, 20), Some(4_000));
+        assert_eq!(stats.usage(), total(1100, 500, 100));
+        stats.set_cumulative("gpt-6-astra", total(250, 300, 30), Some(5_000));
+        assert_eq!(stats.usage(), total(1150, 700, 110), "and it is the total to go on from");
+
+        // One part below is enough: a total never loses tokens it has counted.
+        stats.set_cumulative("gpt-6-astra", total(5000, 100, 40), Some(6_000));
+        assert_eq!(stats.usage(), total(6150, 800, 150));
+        assert_eq!(stats.requests.values().sum::<u32>(), 5);
+        let by_time: Usage = stats
+            .activity
+            .values()
+            .flat_map(HashMap::values)
+            .fold(Usage::default(), |mut sum, usage| {
+                sum.add(usage);
+                sum
+            });
+        assert_eq!(by_time, stats.usage(), "the usage index reads the same amounts by time");
     }
 
     #[test]

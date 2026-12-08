@@ -351,7 +351,7 @@ impl Provider for Gemini {
 
     fn discover(&mut self, procs: &mut ProcessTable) -> Vec<Live> {
         let Some(dir) = self.dir.clone() else { return Vec::new() };
-        let processes = procs.of_tool("gemini", &["gemini-cli"]);
+        let processes = procs.of_tool("gemini", &["@google/gemini-cli"]);
         if processes.is_empty() {
             return Vec::new();
         }

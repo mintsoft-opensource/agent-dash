@@ -412,7 +412,7 @@ impl Provider for Opencode {
 
     fn discover(&mut self, procs: &mut ProcessTable) -> Vec<Live> {
         let Some(db) = self.db.clone() else { return Vec::new() };
-        let processes = procs.of_tool("opencode", &[]);
+        let processes = procs.of_tool("opencode", &["node_modules/opencode-ai"]);
         if processes.is_empty() {
             return Vec::new();
         }

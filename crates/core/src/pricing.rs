@@ -27,6 +27,15 @@ impl Usage {
         self.cache_write_1h = self.cache_write_1h.saturating_sub(other.cache_write_1h);
     }
 
+    /// Whether no part is smaller than in `other`: a running total that only grew since `other`.
+    pub fn covers(&self, other: &Usage) -> bool {
+        self.input >= other.input
+            && self.output >= other.output
+            && self.cache_read >= other.cache_read
+            && self.cache_write_5m >= other.cache_write_5m
+            && self.cache_write_1h >= other.cache_write_1h
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Usage::default()
     }
@@ -281,6 +290,33 @@ mod tests {
             Some("claude-opus-5-5")
         );
         assert_eq!(price_row("mystery-1"), None);
+    }
+
+    #[test]
+    fn tells_a_total_that_only_grew() {
+        let total = Usage {
+            input: 10,
+            output: 5,
+            cache_read: 100,
+            ..Usage::default()
+        };
+        assert!(total.covers(&total));
+        assert!(total.covers(&Usage::default()));
+        assert!(Usage { input: 11, ..total }.covers(&total));
+        assert!(
+            !Usage {
+                cache_read: 99,
+                input: 500,
+                ..total
+            }
+            .covers(&total),
+            "one part below is enough"
+        );
+        assert!(!Usage::default().covers(&total));
+        assert!(!total.covers(&Usage {
+            cache_write_1h: 1,
+            ..total
+        }));
     }
 
     #[test]

@@ -1,11 +1,22 @@
 //! Reading another tool's SQLite database without touching it.
 //!
-//! The database is opened read-only. A database in WAL mode needs its `-shm` file to be read consistently, and
-//! SQLite creates that file when it is missing, even for a read-only connection. So the database is opened with
-//! `mode=ro` only while its `-shm` already exists (the tool has it open); otherwise with `immutable=1`, which reads
-//! the main file alone and creates nothing. Every query is its own short transaction: no statement is kept open.
+//! The database is opened read-only, in the way that creates no file next to it. Which way that is depends on how
+//! the database keeps its transactions, which its header tells ([`journal`]):
+//! - a rollback journal: `mode=ro`. A query holds the database's shared lock while it runs, so a transaction the
+//!   tool is committing is never read half written, and nothing is created.
+//! - a write-ahead log whose `-wal` and `-shm` are both there (the tool has the database open): `mode=ro`, which
+//!   reads what is committed to the log through the `-shm` that exists.
+//! - a write-ahead log with either file missing: `immutable=1`, which reads the main file alone and takes no lock.
+//!   With `mode=ro` SQLite creates the missing `-shm` and `-wal` even for a read-only connection and leaves them
+//!   behind (measured: the test below fails with it). The price is paid when a `-wal` lies there without its
+//!   `-shm` (a database copied without it): what is committed to that log and not yet moved into the main file is
+//!   not read until the tool opens the database again.
+//!
+//! Every query is its own short transaction: no statement is kept open.
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,23 +33,60 @@ const BUSY: Duration = Duration::from_millis(150);
 /// Size and time of a database and of its write-ahead log.
 type Stamp = (u64, u64, u64, u64);
 
-/// `file:` URI of a database. `?`, `#` and `%` in the path are escaped, a Windows drive gets its leading slash.
+/// The prefix of a Windows path that names a network share in its long form: `\\?\UNC\server\share\…`.
+const VERBATIM_UNC: &str = "\\\\?\\UNC\\";
+
+/// `file:` URI of a database, with an empty authority: `file:///home/me/data.db`, `file:///C:/x/data.db` for a
+/// Windows drive and `file:////server/share/data.db` for a Windows network share. The long form of a Windows path
+/// (`\\?\C:\…`, `\\?\UNC\server\share\…`) is written as the short one, and what a URI gives a meaning (`%`, `?`, `#`)
+/// and spaces are percent-encoded.
 fn uri(db: &Path, immutable: bool) -> String {
     let plain = db.to_string_lossy();
-    let mut path = String::new();
-    for ch in plain.strip_prefix("\\\\?\\").unwrap_or(&plain).chars() {
+    let (share, rest) = match plain.get(..VERBATIM_UNC.len()) {
+        Some(prefix) if prefix.eq_ignore_ascii_case(VERBATIM_UNC) => (true, &plain[VERBATIM_UNC.len()..]),
+        _ => (false, plain.strip_prefix("\\\\?\\").unwrap_or(&plain)),
+    };
+    let drive = rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && rest.as_bytes().get(1) == Some(&b':');
+    // Elsewhere a backslash is a character of a file's name.
+    let windows = cfg!(windows) || share || drive || rest.starts_with("\\\\");
+    let mut path = String::from(if share { "//" } else { "" });
+    for ch in rest.chars() {
         match ch {
-            '\\' => path.push('/'),
-            '?' => path.push_str("%3f"),
-            '#' => path.push_str("%23"),
+            '\\' if windows => path.push('/'),
             '%' => path.push_str("%25"),
+            '?' => path.push_str("%3F"),
+            '#' => path.push_str("%23"),
+            ' ' => path.push_str("%20"),
             other => path.push(other),
         }
     }
     if !path.starts_with('/') {
         path.insert(0, '/');
     }
-    format!("file:{path}?{}", if immutable { "immutable=1" } else { "mode=ro" })
+    format!("file://{path}?{}", if immutable { "immutable=1" } else { "mode=ro" })
+}
+
+/// How a database keeps its transactions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Journal {
+    Rollback,
+    Wal,
+}
+
+/// Read from the header of the database: after the 16 bytes `SQLite format 3\0` and the page size, bytes 18 and 19
+/// are the write and read version of the file format, both 1 with a rollback journal and 2 with a write-ahead log.
+/// `None` for an empty file, for one that is no database and for a version this does not know.
+fn journal(db: &Path) -> Option<Journal> {
+    let mut header = [0u8; 20];
+    File::open(db).ok()?.read_exact(&mut header).ok()?;
+    if !header.starts_with(b"SQLite format 3\0") {
+        return None;
+    }
+    match (header[18], header[19]) {
+        (1, 1) => Some(Journal::Rollback),
+        (1 | 2, 1 | 2) => Some(Journal::Wal),
+        _ => None,
+    }
 }
 
 fn sidecar(db: &Path, suffix: &str) -> PathBuf {
@@ -47,15 +95,29 @@ fn sidecar(db: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Opens `db` for reading only, or `None` when it is not there or not a database.
+/// Whether `db` is opened with `immutable=1` (the main file alone, no locks) and not with `mode=ro`: see the module
+/// doc. A file whose header tells nothing is opened the way that can create nothing.
+fn immutable(db: &Path) -> bool {
+    match journal(db) {
+        Some(Journal::Rollback) => false,
+        Some(Journal::Wal) => !(sidecar(db, "-wal").is_file() && sidecar(db, "-shm").is_file()),
+        None => true,
+    }
+}
+
+/// Opens `db` for reading only, or `None` when it is not there, not a database, or cannot be read right now: the
+/// tool holds its write lock for longer than [`BUSY`], or left a journal that only a writer can roll back. Told
+/// here, once, so that a query that finds nothing means there is nothing.
 pub(crate) fn open(db: &Path) -> Option<Connection> {
     if !db.is_file() {
         return None;
     }
-    let live = sidecar(db, "-shm").is_file();
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let connection = Connection::open_with_flags(uri(db, !live), flags).ok()?;
+    let connection = Connection::open_with_flags(uri(db, immutable(db)), flags).ok()?;
     connection.busy_timeout(BUSY).ok()?;
+    connection
+        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
+        .ok()?;
     Some(connection)
 }
 
@@ -265,17 +327,124 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The rows of the table `t`, or `None` when the database cannot be opened.
+    fn count(db: &Path) -> Option<u64> {
+        let connection = open(db)?;
+        query(&connection, "SELECT count(*) FROM t", &[], |row| number(row, 0))
+            .first()
+            .copied()
+    }
+
     #[test]
     fn builds_file_uris() {
-        assert_eq!(uri(Path::new("/home/me/data.db"), true), "file:/home/me/data.db?immutable=1");
+        assert_eq!(uri(Path::new("/home/me/data.db"), true), "file:///home/me/data.db?immutable=1");
         assert_eq!(
             uri(Path::new("C:\\Users\\me\\a b\\data.db"), false),
-            "file:/C:/Users/me/a b/data.db?mode=ro"
+            "file:///C:/Users/me/a%20b/data.db?mode=ro"
         );
+        assert_eq!(uri(Path::new("\\\\?\\C:\\x"), false), "file:///C:/x?mode=ro");
         assert_eq!(
             uri(Path::new("\\\\?\\C:\\x\\50%#1?.db"), true),
-            "file:/C:/x/50%25%231%3f.db?immutable=1"
+            "file:///C:/x/50%25%231%3F.db?immutable=1"
         );
+        // A network share, in its short and in its long form: four slashes, or SQLite takes the server for a URI
+        // authority and refuses it.
+        assert_eq!(uri(Path::new("\\\\srv\\share\\x.db"), false), "file:////srv/share/x.db?mode=ro");
+        assert_eq!(
+            uri(Path::new("\\\\?\\UNC\\srv\\share\\x.db"), false),
+            "file:////srv/share/x.db?mode=ro"
+        );
+        assert_eq!(
+            uri(Path::new("\\\\?\\unc\\srv\\my share\\a#b.db"), true),
+            "file:////srv/my%20share/a%23b.db?immutable=1"
+        );
+        if !cfg!(windows) {
+            assert_eq!(uri(Path::new("/data/a\\b.db"), true), "file:///data/a\\b.db?immutable=1");
+        }
+    }
+
+    #[test]
+    fn reads_a_rollback_journal_database_under_its_lock() {
+        let dir = temp("sqlite-rollback");
+        let db = dir.join("r.db");
+        let writer = Connection::open(&db).unwrap();
+        writer.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);").unwrap();
+        assert_eq!(journal(&db), Some(Journal::Rollback));
+        assert!(!immutable(&db), "opened with mode=ro");
+        let before = names(&dir);
+        assert_eq!(count(&db), Some(1));
+        assert_eq!(names(&dir), before, "no journal appeared");
+
+        // While the tool holds its write lock the database is not read: better than read half written, and
+        // better than a query that finds nothing.
+        writer.execute_batch("BEGIN EXCLUSIVE; INSERT INTO t VALUES (2);").unwrap();
+        assert!(open(&db).is_none());
+        writer.execute_batch("COMMIT;").unwrap();
+        assert_eq!(count(&db), Some(2));
+        assert_eq!(names(&dir), before);
+        drop(writer);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_a_write_ahead_log_database_without_creating_files() {
+        let dir = temp("sqlite-wal");
+        let live = dir.join("live");
+        fs::create_dir_all(&live).unwrap();
+        let db = live.join("w.db");
+        let writer = Connection::open(&db).unwrap();
+        let mode: String = writer.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)).unwrap();
+        assert_eq!(mode, "wal");
+        // The first row is moved into the main file, the second stays in the log.
+        writer.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);").unwrap();
+        writer.execute_batch("PRAGMA wal_checkpoint(FULL);").unwrap();
+        writer
+            .execute_batch("PRAGMA wal_autocheckpoint=0; INSERT INTO t VALUES (2);")
+            .unwrap();
+        assert_eq!(journal(&db), Some(Journal::Wal));
+
+        // The tool has it open: `-wal` and `-shm` are there, and what is committed to the log is read.
+        let before = names(&live);
+        assert_eq!(before, ["w.db", "w.db-shm", "w.db-wal"]);
+        assert!(!immutable(&db), "opened with mode=ro");
+        assert_eq!(count(&db), Some(2));
+        assert_eq!(names(&live), before);
+
+        // A file is missing: SQLite would create it, so the main file is read alone. With the log but without its
+        // `-shm` that leaves out the row that is only in the log.
+        for (wal, shm) in [(true, false), (false, true), (false, false)] {
+            let copy = dir.join(format!("copy-{wal}-{shm}"));
+            fs::create_dir_all(&copy).unwrap();
+            let db_copy = copy.join("w.db");
+            fs::copy(&db, &db_copy).unwrap();
+            if wal {
+                fs::copy(sidecar(&db, "-wal"), sidecar(&db_copy, "-wal")).unwrap();
+            }
+            if shm {
+                fs::write(sidecar(&db_copy, "-shm"), b"").unwrap();
+            }
+            let before = names(&copy);
+            assert!(immutable(&db_copy), "wal {wal}, shm {shm}");
+            assert_eq!(count(&db_copy), Some(1), "wal {wal}, shm {shm}");
+            assert_eq!(names(&copy), before, "no -wal or -shm appeared (wal {wal}, shm {shm})");
+        }
+
+        // Closed by the tool: the log is gone and everything is in the main file.
+        drop(writer);
+        assert_eq!(names(&live), ["w.db"]);
+        assert_eq!(count(&db), Some(2));
+        assert_eq!(names(&live), ["w.db"]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -291,7 +460,8 @@ mod tests {
                 )
                 .unwrap();
         }
-        let before: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        let before = names(&dir);
+        assert!(open(&db.canonicalize().unwrap()).is_some(), "the long form of a Windows path");
         let connection = open(&db).unwrap();
         assert_eq!(columns(&connection, "sessions"), ["id", "tokens", "cost", "note"]);
         assert!(columns(&connection, "nothing; DROP TABLE sessions").is_empty());
@@ -312,8 +482,7 @@ mod tests {
             "the connection cannot write"
         );
         drop(connection);
-        let after: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|entry| entry.file_name()).collect();
-        assert_eq!(before, after, "no journal, -wal or -shm appeared");
+        assert_eq!(names(&dir), before, "no journal, -wal or -shm appeared");
 
         let mut reader = SqliteReader::new(db.clone(), "s-1".into(), |connection: &Connection, id: &str, sink: &mut Stats| {
             for tokens in query(connection, "SELECT tokens FROM sessions WHERE id = ?1", &[&id], |row| {
@@ -331,9 +500,12 @@ mod tests {
             "an unchanged database is not read again"
         );
         assert!(open(&dir.join("missing.db")).is_none());
-        fs::write(dir.join("text.db"), "not a database").unwrap();
-        let broken = open(&dir.join("text.db"));
-        assert!(broken.is_none_or(|connection| columns(&connection, "sessions").is_empty()));
+        fs::write(dir.join("text.db"), "not a database, though long enough for a header").unwrap();
+        assert_eq!(journal(&dir.join("text.db")), None);
+        assert!(open(&dir.join("text.db")).is_none());
+        fs::write(dir.join("empty.db"), "").unwrap();
+        assert_eq!(journal(&dir.join("empty.db")), None);
+        assert!(open(&dir.join("empty.db")).is_some_and(|connection| columns(&connection, "sessions").is_empty()));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -583,11 +583,20 @@ fn periods(from: i32, to: i32, group: Grouping) -> Vec<(String, i32, i32)> {
     out
 }
 
+/// A text column of the CSV export. A spreadsheet runs a cell that starts with `=`, `+`, `-`, `@`, a tab or a
+/// carriage return as a formula, and a folder or a model can be called anything, so such a text gets a `'` in front
+/// (the sheet then shows it as text). The number columns are written by the export itself and do not come through
+/// here.
 fn csv_field(text: &str) -> String {
+    let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{text}")
+    } else {
+        text.to_string()
+    };
     if text.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
-        text.to_string()
+        text
     }
 }
 
@@ -2091,6 +2100,43 @@ mod tests {
         write_export(&file, &csv).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), csv);
         assert!(matches!(serde_json::from_str::<ExportFormat>("\"csv\""), Ok(ExportFormat::Csv)));
+    }
+
+    #[test]
+    fn keeps_exported_text_from_running_as_a_formula() {
+        assert_eq!(csv_field("=1+1"), "'=1+1");
+        assert_eq!(csv_field("+1"), "'+1");
+        assert_eq!(csv_field("-2+3"), "'-2+3");
+        assert_eq!(csv_field("@SUM(A1)"), "'@SUM(A1)");
+        assert_eq!(csv_field("\t=1"), "'\t=1");
+        assert_eq!(csv_field("\r=1"), "\"'\r=1\"");
+        assert_eq!(
+            csv_field("=HYPERLINK(\"http://x\",\"y\")"),
+            "\"'=HYPERLINK(\"\"http://x\"\",\"\"y\"\")\""
+        );
+        // Only the first character makes a formula.
+        assert_eq!(csv_field("D:\\work\\a=b"), "D:\\work\\a=b");
+        assert_eq!(csv_field("/home/me/-x"), "/home/me/-x");
+        assert_eq!(csv_field("claude-opus-4-8"), "claude-opus-4-8");
+        assert_eq!(csv_field(""), "");
+
+        // In an export the folder and the model are guarded; the numbers, which the export writes itself, are not.
+        let temp = Temp::new("formula");
+        write(
+            &temp.session("p", "s1"),
+            &[record("m1", "2026-12-05T09:00:00Z", "=cmd|' /C calc'!A0", "@model", 10, 1)],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        let q = query("2026-12-01", "2026-12-31", Grouping::Day);
+        let csv = index.export(&q, ExportFormat::Csv, &fixed(0)).unwrap();
+        assert!(
+            csv.ends_with("\n2026-12-05,'=cmd|' /C calc'!A0,'@model,10,1,0,0,0,11,,1\n"),
+            "{csv}"
+        );
+        let json = index.export(&q, ExportFormat::Json, &fixed(0)).unwrap();
+        let rows: Vec<Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(rows[0]["project"], "=cmd|' /C calc'!A0", "JSON is data, not a sheet");
     }
 
     #[test]

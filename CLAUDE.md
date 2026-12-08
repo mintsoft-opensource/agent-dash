@@ -12,8 +12,8 @@
 | `crates/core/src/providers/claude/` | Claude Code: `registry.rs`(`sessions/<pid>.json`, PID 재사용 판정: 프로세스 시작 시각 ≤ `startedAt`+5초), `transcript.rs`(레코드 파서), `subagents.rs`(`subagents/*.jsonl`: 타입·설명·모델·토큰·실행 여부) |
 | `crates/core/src/providers/<tool>.rs` | `codex`·`qwen`·`gemini`·`cline`·`copilot`·`droid`·`pi`·`roo`·`continue_cli`·`amp`·`kiro`·`cursor`·`aider`, 그리고 `sqlite` feature가 켜졌을 때만 `opencode`·`goose`·`crush`. 형식의 근거(upstream 소스 파일, 공개 schema, 서드파티 파서)는 각 파일의 모듈 doc에 적는다 |
 | `crates/core/src/providers/common.rs` | 공용 reader: `JsonlReader`(offset 증분), `DocReader`(통째로 다시 쓰는 JSON), `StreamReader`(`.zst`를 줄 단위로), 시각·경로 helper, 테스트용 `testing::temp` |
-| `crates/core/src/providers/process.rs` | `ProcessTable`: 도구 이름으로 프로세스 찾기(`of_tool`, 짧은 이름은 `of_short_tool`), cwd와 수정 시각으로 실행 중 세션 짝짓기(`match_running`) |
-| `crates/core/src/providers/sqlite.rs` | SQLite 읽기 전용 열기(`-shm`이 있으면 `mode=ro`, 없으면 `immutable=1`), 짧은 query, `SqliteReader`, 세션 행 캐시 `Rows` |
+| `crates/core/src/providers/process.rs` | `ProcessTable`: 도구의 프로세스 찾기(`of_tool`: 실행 파일 이름이 도구 이름이거나, `node`·`python` 같은 runtime이 실행하는 **스크립트**가 그 도구일 때만. 스크립트 파일 이름이 도구 이름이거나 경로가 `@google/gemini-cli` 같은 패키지 폴더 안. 다른 인자나 경로 중간 폴더 이름은 보지 않는다), cwd와 수정 시각으로 실행 중 세션 짝짓기(`match_running`) |
+| `crates/core/src/providers/sqlite.rs` | SQLite 읽기 전용 열기(헤더 18–19바이트로 journal mode 판정: rollback journal은 `mode=ro`, WAL은 `-wal`·`-shm`이 둘 다 있을 때만 `mode=ro`, 아니면 `immutable=1`. `mode=ro`는 빠진 `-shm`·`-wal`을 만들기 때문), `file:` URI(UNC 포함), 짧은 query, `SqliteReader`, 세션 행 캐시 `Rows` |
 | `crates/core/src/transcript.rs` | `Tail`(바이트 offset 증분 읽기, 파일이 줄면 처음부터) + `Stats`(모든 provider가 채우는 공통 모델: usage를 message id로 중복 제거, 타임라인 최근 400개, 턴·툴·파일·실패 호출·context 크기·compaction 기록) |
 | `crates/core/src/stats.rs` | `Stats` → `SessionStats`(세션 상세가 쓰는 파생 값 전부: 현재 턴, 5분 bucket 활동·context 시리즈, 모델별 비용과 적용 단가, 비용 속도) |
 | `crates/core/src/monitor.rs` | provider들의 `discover` + 세션별 `Reader` → `Snapshot`. 세션의 `agent`는 provider id, `key`는 `<agent>:<session id>`, 도구가 상태를 기록하지 않으면 `status_inferred`. `Snapshot.providers`에 found·data_dir·enabled·세션 수. 꺼진 provider(`set_disabled`)는 읽지 않는다. `extension_sources()`로 스킬 목록을 락 밖에서 읽는다 |
@@ -44,6 +44,7 @@ Tauri 이벤트: `snapshot`, `system`(샘플링을 끄면 `null` 한 번), `noti
 ## 데이터 사실 (2026-12 Windows 실측, macOS·Linux 미검증)
 - 실데이터로 확인한 도구는 Claude Code, Codex CLI(끝난 세션·사용량), Qwen Code(끝난 세션·사용량)뿐이다. 나머지는 upstream 소스나 서드파티 파서를 근거로 합성 fixture로만 검증했다(근거는 각 provider 파일 doc, 사용자용 표는 README).
 - Codex: `sessions/YYYY/MM/DD/rollout-*-<thread id>.jsonl`, 일주일 지나면 `.jsonl.zst`(수백 MB로 풀리므로 반드시 스트리밍). 실행 중 판정은 `thread-writer-locks/<id>.lock`의 **파일 이름**(열면 writer가 깨진다)이나 그 폴더의 `codex` 프로세스. 승인 대기는 rollout에 없어 `busy`/`idle`만 추정한다. 제목은 `session_index.jsonl`에 있을 때만. 사용자 턴에는 `<environment_context>`, `<image …>`, `</image>`, "Codex could not read the local image at …" 같은 표식이 섞여 있어 프롬프트에서 뺀다. `session_meta`의 `creator_user_id`·`creator_account_id`는 읽지 않는다.
+- Codex 토큰 누적(rollout 644개·`token_count` 4,434개 실측): thread id 하나에 파일 하나, 누적(`total_token_usage`)이 줄어든 기록 0건. fork된 서브에이전트(`forked_from_id`, 11개)의 rollout은 부모 기록 9–26줄(`ordinal` < `subagent_history_start_ordinal`: `session_meta`·메시지·tool call)을 다시 적지만 `token_count`는 다시 적지 않고 누적도 0에서 시작한다 → 사용량 중복 없음, 인덱스에 dedupe를 두지 않는다. 사용자 수준 `codex fork`·resume 세션은 이 데이터에 없어 미검증. 누적이 줄면(`Stats::set_cumulative`) 다시 세기 시작한 것으로 보고 새 누적 전체를 더한다.
 - 상태를 기록하지 않는 도구(Codex, Qwen, Gemini 등 대부분)는 "그 도구의 프로세스가 세션 폴더에 있고 파일이 프로세스 시작 뒤에 쓰였다"로 실행 중을 판정하고 상태는 마지막 레코드로 추정한다(`status_inferred`, UI는 속이 빈 램프).
 - 첫 사용량 인덱싱은 다른 도구 694파일·1.4GB에 약 39초(백그라운드 1회), 끝난 세션 목록 첫 호출은 2–4초, 이후는 캐시로 100ms 안쪽이다.
 - `sessions/<pid>.json`의 `status`: `busy`, `idle`, `waiting`(입력·승인 대기). 모르는 값은 그대로 표시.

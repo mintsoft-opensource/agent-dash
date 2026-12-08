@@ -249,7 +249,7 @@ impl Provider for Pi {
         let Some(dir) = self.dir.clone().filter(|dir| dir.is_dir()) else {
             return Vec::new();
         };
-        let processes = procs.of_short_tool("pi", &["pi-coding-agent"]);
+        let processes = procs.of_tool("pi", &["@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"]);
         self.sessions.running(&processes, || session_files(&dir), read_head, Source::Jsonl)
     }
 

@@ -266,7 +266,7 @@ impl Provider for Droid {
         if self.dir.as_ref().is_none_or(|dir| !dir.is_dir()) {
             return Vec::new();
         }
-        let processes = procs.of_short_tool("droid", &[]);
+        let processes = procs.of_tool("droid", &["@factory/cli"]);
         self.running(&processes)
     }
 

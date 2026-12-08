@@ -50,7 +50,7 @@
 |---|---|---|
 | 줄 단위 JSONL | Codex CLI(`.zst` 포함), Qwen Code, Gemini CLI, Copilot CLI, pi, Factory Droid, Kiro CLI, Cursor CLI | offset 증분 또는 스트리밍 |
 | 통째로 다시 쓰는 JSON | Cline CLI, Continue CLI, Roo Code CLI, Amp | 바뀌면 전체를 다시 읽음 |
-| SQLite | opencode, Goose, Crush | 읽기 전용(`-shm`이 있으면 `mode=ro`, 없으면 `immutable=1`), query마다 짧은 트랜잭션. cargo feature `sqlite`(기본 on, bundled) |
+| SQLite | opencode, Goose, Crush | 읽기 전용(rollback journal DB는 `mode=ro`, WAL DB는 `-wal`·`-shm`이 둘 다 있을 때만 `mode=ro`, 아니면 `immutable=1`), query마다 짧은 트랜잭션. cargo feature `sqlite`(기본 on, bundled) |
 | markdown | Aider | 실행 중인 `aider`의 `.aider.chat.history.md` 끝부분만 |
 
 - 실행 중 판정: 도구가 pid·상태를 기록하면(Claude Code, Cline) 그것을 쓰고, 아니면 "그 도구의 프로세스가 세션 폴더에 있고 파일이 프로세스 시작 뒤에 쓰였다"로 판정한다. 이때 상태는 마지막 레코드로 추정한 값이고 UI에 추정임을 표시한다(속이 빈 램프). Amp·Cursor CLI는 폴더를 알 수 없어 끝난 세션으로만 나온다.
