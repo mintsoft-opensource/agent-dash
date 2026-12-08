@@ -183,6 +183,11 @@ impl Rows {
         self.cache.insert(db.to_path_buf(), (stamp, rows.clone()));
         rows
     }
+
+    /// Forgets the databases that are no longer listed.
+    pub(crate) fn keep(&mut self, dbs: &[PathBuf]) {
+        self.cache.retain(|db, _| dbs.contains(db));
+    }
 }
 
 /// The sessions of `rows` that run now: a process of the tool sits in the session's folder and the session changed

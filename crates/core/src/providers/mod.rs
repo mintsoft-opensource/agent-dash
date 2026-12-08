@@ -16,6 +16,8 @@ pub mod cline;
 pub mod codex;
 mod common;
 pub mod copilot;
+#[cfg(feature = "sqlite")]
+pub mod crush;
 pub mod cursor;
 pub mod gemini;
 #[cfg(feature = "sqlite")]
@@ -187,6 +189,8 @@ pub fn others() -> Vec<Box<dyn Provider>> {
     list.push(Box::new(opencode::Opencode::new()));
     #[cfg(feature = "sqlite")]
     list.push(Box::new(goose::Goose::new()));
+    #[cfg(feature = "sqlite")]
+    list.push(Box::new(crush::Crush::new()));
     list
 }
 
