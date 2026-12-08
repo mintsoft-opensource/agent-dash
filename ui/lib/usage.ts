@@ -8,8 +8,8 @@ export type GroupBy = 'day' | 'week' | 'month';
 export interface UsageQuery { from: string; to: string; group: GroupBy } // local days "YYYY-MM-DD", inclusive
 export interface Period { label: string; start: string; end: string; usage: Usage; cost: number | null; costPartial: boolean; messages: number }
 export interface Group { name: string; usage: Usage; cost: number | null; costPartial: boolean; messages: number; lastAt: number | null }
-export interface SessionUse { sessionId: string; project: string; usage: Usage; cost: number | null; costPartial: boolean; messages: number; firstAt: number; lastAt: number }
-export interface UsageReport { from: string; to: string; group: GroupBy; total: Totals; series: Period[]; projects: Group[]; models: Group[]; sources: Group[]; sessions: SessionUse[]; heatmap: { cost: number[][]; tokens: number[][] } } // heatmap[weekday 0=Mon][hour 0-23]
+export interface SessionUse { agent: string; sessionId: string; resumeCommand: string | null; project: string; usage: Usage; cost: number | null; costPartial: boolean; messages: number; firstAt: number; lastAt: number }
+export interface UsageReport { from: string; to: string; group: GroupBy; total: Totals; series: Period[]; projects: Group[]; models: Group[]; sources: Group[] /* name = provider id */; sessions: SessionUse[]; heatmap: { cost: number[][]; tokens: number[][] } } // heatmap[weekday 0=Mon][hour 0-23]
 export interface UsageProgress { running: boolean; filesDone: number; filesTotal: number; bytesDone: number; bytesTotal: number; indexedFiles: number; cacheBytes: number; updatedAt: number | null; error: string | null }
 export type ExportFormat = 'csv' | 'json';
 export interface UsageApi {
@@ -37,7 +37,7 @@ export const METRICS: { id: Metric; label: string }[] = [
   { id: 'all', label: 'ALL TOKENS' },
 ];
 export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-export const ESTIMATE_NOTE = 'Estimate at Anthropic API list prices; subscription plans are billed differently';
+export const ESTIMATE_NOTE = 'Estimate at API list prices; subscription plans are billed differently';
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const pad = (value: number) => String(value).padStart(2, '0');

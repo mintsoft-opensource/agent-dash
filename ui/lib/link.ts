@@ -1,7 +1,7 @@
 import { MAX_EVENTS, diffSessions, type SessionEvent } from './events';
 import type { ExtensionUse } from './extensions';
 import { enabledNotices, mutedReason, watchSessions, type Notice, type Watches } from './notify';
-import { enabledSessions, getSettings } from './settings';
+import { getSettings } from './settings';
 import { pushSample, type SystemSample } from './system';
 import { trackTapes, type Tapes } from './tape';
 import type { AppInfo, AppLinkId, Extension, LinkStatus, OpenTarget, PriceRow, RecentSession, SessionDetailData, Snapshot, TrashItem, WindowPrefs } from './types';
@@ -19,7 +19,7 @@ export interface LinkState {
   /** Unix ms until which notifications are paused; 0 when they are not. */
   pausedUntil: number;
   /** A session picked outside the page (the tray menu), with the time it was picked. */
-  focus: { sessionId: string; at: number } | null;
+  focus: { key: string; at: number } | null;
 }
 
 const initialState: LinkState = { status: 'connecting', error: null, snapshot: null, tapes: new Map(), events: [], system: [], pausedUntil: 0, focus: null };
@@ -52,9 +52,8 @@ export class AgentLink {
     this.listeners.forEach((listener) => listener());
   }
 
-  private receive(raw: Snapshot) {
+  private receive(snapshot: Snapshot) {
     const settings = getSettings();
-    const snapshot = { ...raw, sessions: enabledSessions(raw.sessions, settings) };
     const previous = this.state.snapshot;
     const fresh = diffSessions(previous?.sessions ?? null, snapshot.sessions, snapshot.at);
     const watched = watchSessions(this.watches, snapshot.sessions, snapshot.at, {
@@ -89,7 +88,7 @@ export class AgentLink {
         listen<Snapshot>('snapshot', ({ payload }) => this.receive(payload)),
         listen<SystemSample | null>('system', ({ payload }) => this.update({ system: payload ? pushSample(this.state.system, payload) : [] })),
         listen<number>('notifications-paused', ({ payload }) => this.update({ pausedUntil: payload })),
-        listen<string>('select-session', ({ payload }) => this.update({ focus: { sessionId: payload, at: Date.now() } })),
+        listen<string>('select-session', ({ payload }) => this.update({ focus: { key: payload, at: Date.now() } })),
       ]);
       const unlisten = () => stops.forEach((stop) => stop());
       if (this.closed) unlisten();
@@ -105,16 +104,16 @@ export class AgentLink {
   setSystemSampling = (enabled: boolean) => call<void>('set_system_sampling', { enabled });
   /** Scales the whole page (the font size setting); Rust checks the range. */
   setZoom = (scale: number) => call<number>('set_zoom', { scale });
-  /** Stats, subagents and the latest timeline events of one running session. */
-  detail = (sessionId: string) => call<SessionDetailData>('session_detail', { sessionId });
-  open = (sessionId: string, target: OpenTarget) => call<void>('open_in', { sessionId, target });
+  /** Stats, subagents and the latest timeline events of one running session, by its key. */
+  detail = (key: string) => call<SessionDetailData>('session_detail', { key });
+  open = (key: string, target: OpenTarget) => call<void>('open_in', { key, target });
   extensions = () => call<Extension[]>('list_extensions');
   removeExtension = (id: string) => call<TrashItem>('remove_extension', { id });
   trash = () => call<TrashItem[]>('list_trash');
   restoreExtension = (id: string) => call<void>('restore_extension', { id });
   /** Ended sessions from the prompt history; the query is matched in Rust. */
   recent = (query: string) => call<RecentSession[]>('recent_sessions', { query });
-  openRecent = (sessionId: string) => call<void>('open_recent', { sessionId });
+  openRecent = (key: string) => call<void>('open_recent', { key });
   /** Skill and subagent calls of the last 30 days, from the usage index. */
   toolUses = () => call<ExtensionUse[]>('usage_tool_uses');
 
@@ -122,6 +121,8 @@ export class AgentLink {
   info = () => call<AppInfo>('app_info');
   setPrefs = (prefs: Partial<Pick<WindowPrefs, 'startMinimized' | 'closeToTray' | 'alwaysOnTop'>>) => call<WindowPrefs>('set_prefs', prefs);
   setAutostart = (enabled: boolean) => call<boolean>('set_autostart', { enabled });
+  /** Switches reading one agent CLI on or off; Rust checks the id and returns the new preferences. */
+  setAgentEnabled = (id: string, enabled: boolean) => call<WindowPrefs>('set_agent_enabled', { id, enabled });
   /** Rust opens the folder picker and checks the folder; null when it was cancelled. */
   chooseConfigDir = () => call<string | null>('choose_config_dir');
   resetConfigDir = () => call<string | null>('reset_config_dir');

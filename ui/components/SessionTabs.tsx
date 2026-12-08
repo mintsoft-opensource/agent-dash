@@ -2,7 +2,8 @@
 
 import type { ReactNode } from 'react';
 import { cacheHitRatio, countNames, cumulative, modeLabel, percentOf, recap, shareOfToday, subagentName, subagentTotals, tokenKinds, tokenRows, turnView } from '@/lib/detail';
-import { clockTime, duration, shortModel, shortPath, since, tokens, totalTokens, usd } from '@/lib/format';
+import { agentLabel } from '@/lib/agents';
+import { NO_CACHE_WRITE, NO_COST, clockTime, duration, priceCell, priceModel, shortModel, shortPath, since, tokens, totalTokens, usd } from '@/lib/format';
 import { contextGauge, statusLabel, statusTone } from '@/lib/sessions';
 import { LOAD_TEXT, bytes, loadLevel, peak, sessionSeries, shareOfLoad, type SystemSample } from '@/lib/system';
 import type { Span } from '@/lib/tape';
@@ -14,7 +15,7 @@ import { Timeline } from './Timeline';
 import { TurnTape } from './TurnTape';
 import { Meter, Pill, Section, button, caption, cx } from './ui';
 
-export const ESTIMATE = 'Estimate at Anthropic API list prices; subscription plans are billed differently';
+export const ESTIMATE = 'Estimate at API list prices; subscription plans are billed differently';
 
 const STATE_TEXT: Record<SubagentState, string> = { running: 'text-work', finished: 'text-muted', unknown: 'text-muted' };
 const STATE_LABEL: Record<SubagentState, string> = { running: 'running', finished: 'finished', unknown: '—' };
@@ -150,12 +151,12 @@ export function ActivityTab({ session, now, spans, data, pending }: TabProps & {
         </p>
       )}
       <MiddleEllipsis
-        text={`${shortPath(session.cwd)} · pid ${session.pid} · v${session.version ?? '?'} · started ${clockTime(session.startedAt)}`}
+        text={`${shortPath(session.cwd)} · pid ${session.pid ?? '—'} · v${session.version ?? '?'} · started ${clockTime(session.startedAt)}`}
         className="shrink-0 text-[10.5px] text-muted select-text"
       />
 
       <Section title="TIMELINE" meta={data ? `latest ${plural(data.timeline.length, 'event')}` : undefined} className="flex min-h-[280px] flex-1 flex-col">
-        {data ? <Timeline sessionId={session.sessionId} events={data.timeline} /> : <Note>{pending}</Note>}
+        {data ? <Timeline sessionKey={session.key} events={data.timeline} /> : <Note>{pending}</Note>}
       </Section>
     </div>
   );
@@ -335,10 +336,10 @@ export function CostTab({ data, pending, todayCost, onShowPrices }: TabProps & {
             <table className={TABLE}>
               <tbody>
                 {stats.models.map((model) => (
-                  <tr key={model.model} title={model.cost === null ? `${model.model}: no list price known, so it is not in the estimate` : `${model.model}: ${ESTIMATE}`}>
+                  <tr key={model.model} title={model.cost === null ? `${model.model}: ${NO_COST}` : `${model.model}: ${ESTIMATE}`}>
                     <td className={cx(ROW, 'w-[13ch] truncate pr-2')}>{shortModel(model.model)}</td>
                     <td className={ROW}><Meter value={percentOf(model.cost ?? 0, total)} /></td>
-                    <td className={cx(ROW, 'w-[9ch] text-right', model.cost === null && 'text-muted')}>{model.cost === null ? 'no price' : usd(model.cost)}</td>
+                    <td className={cx(ROW, 'w-[9ch] text-right', model.cost === null && 'text-muted')}>{usd(model.cost)}</td>
                     <td className={cx(ROW, 'w-[8ch] text-right text-muted')}>{tokens(totalTokens(model.usage))}</td>
                   </tr>
                 ))}
@@ -388,12 +389,12 @@ export function CostTab({ data, pending, todayCost, onShowPrices }: TabProps & {
               {priced.map(({ model, price }) =>
                 price ? (
                   <tr key={model} className="border-b border-line/40" title={model}>
-                    <td className={CELL}>{shortModel(model)}</td>
+                    <td className={cx(CELL, 'truncate')}>{priceModel(price)}</td>
                     <td className={cx(CELL, 'text-right')}>{price.input.toFixed(2)}</td>
                     <td className={cx(CELL, 'text-right')}>{price.output.toFixed(2)}</td>
                     <td className={cx(CELL, 'text-right')}>{price.cacheRead.toFixed(2)}</td>
-                    <td className={cx(CELL, 'text-right @max-[460px]:hidden')}>{price.cacheWrite5m.toFixed(2)}</td>
-                    <td className={cx(CELL, 'text-right @max-[460px]:hidden')}>{price.cacheWrite1h.toFixed(2)}</td>
+                    <td className={cx(CELL, 'text-right @max-[460px]:hidden')} title={price.cacheWrite5m === null ? NO_CACHE_WRITE : undefined}>{priceCell(price.cacheWrite5m)}</td>
+                    <td className={cx(CELL, 'text-right @max-[460px]:hidden')} title={price.cacheWrite1h === null ? NO_CACHE_WRITE : undefined}>{priceCell(price.cacheWrite1h)}</td>
                   </tr>
                 ) : null,
               )}
@@ -443,7 +444,7 @@ export function AgentsTab({ session, data, pending }: TabProps & { session: Sess
                 <td className={cx(CELL, 'text-muted', wider)} title={subagent.description ?? undefined}>{subagent.description ?? '—'}</td>
                 <td className={cx(CELL, 'text-muted', wide)} title={subagent.model ?? undefined}>{shortModel(subagent.model)}</td>
                 <td className={cx(CELL, 'text-right')}>{tokens(totalTokens(subagent.usage))}</td>
-                <td className={cx(CELL, 'text-right')}>{usd(subagent.cost, subagent.costPartial)}</td>
+                <td className={cx(CELL, 'text-right')} title={subagent.cost === null ? NO_COST : undefined}>{usd(subagent.cost, subagent.costPartial)}</td>
                 <td className={cx(CELL, STATE_TEXT[subagent.state])} title={subagent.state === 'unknown' ? 'No finished flag and no activity for 10 minutes' : `last activity ${clockTime(subagent.lastActivity)}`}>{STATE_LABEL[subagent.state]}</td>
               </tr>
             ))}
@@ -529,7 +530,8 @@ export function ToolsTab({ data, pending }: TabProps) {
 
 export function SystemTab({ session, system }: { session: Session; system: SystemSample[] | null }) {
   if (system === null) return <Note>System sampling is off. Turn it on in Settings, under GENERAL, to see this session&apos;s processes.</Note>;
-  const series = sessionSeries(system, session.sessionId);
+  if (session.pid === null) return <Note>{agentLabel(session.agent)} runs this session without a process the app can see, so there is nothing to sample.</Note>;
+  const series = sessionSeries(system, session.key);
   const latest = series.latest;
   const last = system[system.length - 1];
   if (!latest || !last) return <Note>{system.length < 2 ? 'Collecting the first samples…' : 'No process sample for this session yet.'}</Note>;

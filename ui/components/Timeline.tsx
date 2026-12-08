@@ -32,11 +32,11 @@ function Row({ event }: { event: TimelineEvent }) {
 
 interface Props {
   /** Resets filters and what is expanded when another session is shown. */
-  sessionId: string;
+  sessionKey: string;
   events: TimelineEvent[];
 }
 
-export function Timeline({ sessionId, events }: Props) {
+export function Timeline({ sessionKey, events }: Props) {
   const [chips, setChips] = useState<ReadonlySet<Chip>>(new Set());
   const [toggled, setToggled] = useState<ReadonlyMap<number, boolean>>(new Map());
   const scroller = useRef<HTMLDivElement>(null);
@@ -46,7 +46,7 @@ export function Timeline({ sessionId, events }: Props) {
     setChips(new Set());
     setToggled(new Map());
     stick.current = true;
-  }, [sessionId]);
+  }, [sessionKey]);
 
   const turns = useMemo(() => groupTurns(events), [events]);
   const filtering = chips.size > 0;

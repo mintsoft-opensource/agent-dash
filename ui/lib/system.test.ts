@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  agentRows, agentSplit, bytes, bytesPair, chartCapacity, coreSeries, cpuSeries, diskPercent, loadLevel, LOAD_TEXT, memorySeries, peak, percent, pushSample,
+  agentRows, agentSplit, keyAgent, bytes, bytesPair, chartCapacity, coreSeries, cpuSeries, diskPercent, loadLevel, LOAD_TEXT, memorySeries, peak, percent, pushSample,
   rate, rxSeries, sessionSeries, shareOfLoad, swapSeries, SYSTEM_HISTORY_MS, txSeries, uptime, type AgentProcess, type SystemSample,
 } from './system';
 
@@ -11,7 +11,7 @@ const sample = (at: number, patch: Partial<SystemSample> = {}): SystemSample => 
   loadAverage: null, uptimeSecs: 3600, agents: [], agentsCpu: 0, agentsMemory: 0, sampleMs: 12, ...patch,
 });
 
-const proc = (sessionId: string, cpu: number, memory = GB): AgentProcess => ({ sessionId, pid: 42, cpu, memory, children: 2, memoryShare: 3, processes: [] });
+const proc = (key: string, cpu: number, memory = GB): AgentProcess => ({ key, pid: 42, cpu, memory, children: 2, memoryShare: 3, processes: [] });
 
 describe('pushSample', () => {
   it('keeps the process lists only on the newest sample', () => {
@@ -140,8 +140,16 @@ describe('system series', () => {
   });
 
   it('joins sessions with process samples', () => {
-    const rows = agentRows([{ sessionId: 'a', name: 'alpha', agent: 'claude', pid: 1 }, { sessionId: 'z', name: 'zed', agent: 'codex', pid: 2 }], history[2]);
+    const rows = agentRows([{ key: 'a', name: 'alpha', agent: 'claude', pid: 1 }, { key: 'z', name: 'zed', agent: 'codex', pid: null }], history[2]);
     expect(rows.map((row) => [row.name, row.process?.cpu ?? null])).toEqual([['alpha', 12], ['zed', null], ['b', 1]]);
-    expect(agentRows([{ sessionId: 'a', name: 'alpha', agent: 'claude', pid: 1 }], undefined)[0].process).toBeNull();
+    expect(agentRows([{ key: 'a', name: 'alpha', agent: 'claude', pid: 1 }], undefined)[0].process).toBeNull();
+    const unknown = agentRows([], sample(1, { agents: [proc('codex:0199abcdef12', 3)] }))[0];
+    expect([unknown.key, unknown.agent, unknown.name, unknown.pid]).toEqual(['codex:0199abcdef12', 'codex', '0199abcd', 42]);
+  });
+
+  it('reads the agent of a session key', () => {
+    expect(keyAgent('codex:abc')).toBe('codex');
+    expect(keyAgent('claude:a:b')).toBe('claude');
+    expect(keyAgent('plain')).toBe('');
   });
 });

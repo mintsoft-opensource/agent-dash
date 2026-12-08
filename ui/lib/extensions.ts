@@ -1,3 +1,4 @@
+import { AGENTS, agentLabel } from './agents';
 import type { Extension, ExtensionKind, ExtensionScope } from './types';
 
 export type KindFilter = ExtensionKind | 'all';
@@ -33,15 +34,39 @@ export interface ExtensionGroup {
 
 export type VisibleRow = { type: 'group'; key: string } | { type: 'item'; id: string };
 
-export function filterExtensions(items: Extension[], text: string, kind: KindFilter, scope: ScopeFilter, unusedIn: UsageMap | null = null): Extension[] {
+/** The tools that load an item; the tool it was found under when Rust sent no list. */
+export function usedBy(item: Pick<Extension, 'agent' | 'usedBy'>): string[] {
+  return item.usedBy.length ? item.usedBy : [item.agent];
+}
+
+/** `agent` null keeps the items of every tool; otherwise only the items that tool loads. */
+export function filterExtensions(items: Extension[], text: string, kind: KindFilter, scope: ScopeFilter, unusedIn: UsageMap | null = null, agent: string | null = null): Extension[] {
   const needle = text.trim().toLowerCase();
   return items.filter(
     (item) =>
       (kind === 'all' || item.kind === kind) &&
       (scope === 'all' || item.scope === scope) &&
+      (agent === null || usedBy(item).includes(agent)) &&
       (!unusedIn || !unusedIn.has(item.id)) &&
-      (!needle || [item.name, item.description, item.owner].some((value) => value?.toLowerCase().includes(needle))),
+      (!needle || [item.name, item.description, item.owner, ...usedBy(item).map(agentLabel)].some((value) => value?.toLowerCase().includes(needle))),
   );
+}
+
+/** Every tool that loads at least one item, with how many it loads: known tools in the app's order, then the rest by id. */
+export function extensionAgents(items: Pick<Extension, 'agent' | 'usedBy'>[]): { id: string; count: number }[] {
+  const found = new Map<string, number>();
+  for (const item of items) for (const id of new Set(usedBy(item))) found.set(id, (found.get(id) ?? 0) + 1);
+  const rank = (id: string) => {
+    const index = AGENTS.findIndex((agent) => agent.id === id);
+    return index < 0 ? AGENTS.length : index;
+  };
+  return [...found].map(([id, count]) => ({ id, count })).sort((a, b) => rank(a.id) - rank(b.id) || a.id.localeCompare(b.id));
+}
+
+/** Why an item has no delete action because another tool owns it; null when it can be deleted or is a plugin item. */
+export function ownerNote(item: Pick<Extension, 'agent' | 'kind' | 'removable' | 'scope'>): string | null {
+  if (item.removable || item.scope === 'plugin' || item.agent === 'claude') return null;
+  return `${agentLabel(item.agent)} owns this ${item.kind}; remove it with ${agentLabel(item.agent)}. Only Claude Code items can be deleted here.`;
 }
 
 export function scopeLabel(item: Pick<Extension, 'scope' | 'owner'>): string {

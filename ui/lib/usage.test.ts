@@ -14,7 +14,7 @@ const progress = (patch: Partial<UsageProgress> = {}): UsageProgress => ({
   running: false, filesDone: 0, filesTotal: 0, bytesDone: 0, bytesTotal: 0, indexedFiles: 0, cacheBytes: 0, updatedAt: null, error: null, ...patch,
 });
 const sessionUse = (sessionId: string, cost: number | null, output = 0): SessionUse => ({
-  sessionId, project: `/p/${sessionId}`, usage: use({ output }), cost, costPartial: false, messages: 1, firstAt: 0, lastAt: 0,
+  agent: 'claude', sessionId, resumeCommand: null, project: `/p/${sessionId}`, usage: use({ output }), cost, costPartial: false, messages: 1, firstAt: 0, lastAt: 0,
 });
 
 describe('usage ranges', () => {

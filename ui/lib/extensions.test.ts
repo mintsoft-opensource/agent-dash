@@ -1,22 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
   collapsedByDefault,
+  extensionAgents,
   filterExtensions,
   groupExtensions,
   lastUsedText,
   moveSelection,
+  ownerNote,
   pluginName,
   rowKey,
   sortExtensions,
   usageMap,
   usageOf,
+  usedBy,
   visibleRows,
   type ExtensionUse,
 } from './extensions';
 import type { Extension } from './types';
 
 const ext = (name: string, patch: Partial<Extension> = {}): Extension => ({
-  id: `/c/${patch.owner ?? 'user'}/${patch.kind ?? 'skill'}/${name}`, kind: 'skill', name, description: null, scope: 'user', owner: 'user', path: `/c/${name}`, linkTarget: null, removable: true, ...patch,
+  id: `/c/${patch.owner ?? 'user'}/${patch.kind ?? 'skill'}/${name}`, agent: 'claude', usedBy: ['claude'], kind: 'skill', name, description: null, scope: 'user', owner: 'user', path: `/c/${name}`, linkTarget: null, removable: true, ...patch,
 });
 const use = (name: string, count: number, lastUsed: number, kind: ExtensionUse['kind'] = 'skill'): ExtensionUse => ({ kind, name, count, lastUsed });
 
@@ -116,5 +119,42 @@ describe('last used text', () => {
     expect(lastUsedText(now - 5 * 60_000, now)).toBe('5m ago');
     expect(lastUsedText(now - 3 * 3_600_000, now)).toBe('3h ago');
     expect(lastUsedText(now - 3 * DAY - 1000, now)).toBe('3d ago');
+  });
+});
+
+describe('extensions of several agent CLIs', () => {
+  const shared = ext('review', { usedBy: ['codex', 'claude', 'gemini'] });
+  const codex = ext('plan', { agent: 'codex', usedBy: ['codex'], removable: false });
+  const bare = ext('old', { usedBy: [] });
+
+  it('falls back to the tool an item was found under', () => {
+    expect(usedBy(bare)).toEqual(['claude']);
+    expect(usedBy(shared)).toEqual(['codex', 'claude', 'gemini']);
+  });
+
+  it('filters by the tools that load an item and finds it by tool name', () => {
+    const items = [shared, codex, bare];
+    expect(filterExtensions(items, '', 'all', 'all', null, null)).toEqual(items);
+    expect(filterExtensions(items, '', 'all', 'all', null, 'codex').map((item) => item.name)).toEqual(['review', 'plan']);
+    expect(filterExtensions(items, '', 'all', 'all', null, 'gemini').map((item) => item.name)).toEqual(['review']);
+    expect(filterExtensions(items, '', 'all', 'all', null, 'qwen')).toEqual([]);
+    expect(filterExtensions(items, 'gemini cli', 'all', 'all').map((item) => item.name)).toEqual(['review']);
+  });
+
+  it('counts the items per tool in the app order', () => {
+    expect(extensionAgents([shared, codex, bare, ext('x', { usedBy: ['zzz', 'claude', 'claude'] })])).toEqual([
+      { id: 'claude', count: 3 },
+      { id: 'codex', count: 2 },
+      { id: 'gemini', count: 1 },
+      { id: 'zzz', count: 1 },
+    ]);
+    expect(extensionAgents([])).toEqual([]);
+  });
+
+  it('explains why another tool’s item cannot be deleted', () => {
+    expect(ownerNote(codex)).toBe('Codex CLI owns this skill; remove it with Codex CLI. Only Claude Code items can be deleted here.');
+    expect(ownerNote(shared)).toBeNull();
+    expect(ownerNote(ext('p', { scope: 'plugin', removable: false }))).toBeNull();
+    expect(ownerNote(ext('locked', { removable: false }))).toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { since, tokens, totalTokens, usd } from '@/lib/format';
+import { NO_COST, resumeTitle, since, tokens, totalTokens, usd } from '@/lib/format';
 import { DETAIL_TABS, DETAIL_TAB_LABEL, stepDetailTab, type DetailTab } from '@/lib/layout';
 import { agentLabel } from '@/lib/agents';
 import type { AgentLink } from '@/lib/link';
@@ -12,7 +12,7 @@ import type { OpenTarget, Session, SessionDetailData } from '@/lib/types';
 import { ContextGauge } from './ContextGauge';
 import { AgentGlyph, Icon, type IconName } from './icons';
 import { ActivityTab, AgentsTab, CostTab, ESTIMATE, SystemTab, TokensTab, ToolsTab } from './SessionTabs';
-import { LAMP, STATUS_TEXT } from './status';
+import { INFERRED_TITLE, STATUS_TEXT, lamp } from './status';
 import { Panel, button, caption, cx } from './ui';
 
 const LEVEL_TEXT: Record<Level, string> = { ok: 'text-fg', warn: 'text-amber', crit: 'text-red' };
@@ -43,7 +43,7 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
   const [data, setData] = useState<SessionDetailData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  const id = session.sessionId;
+  const id = session.key;
 
   useEffect(() => {
     setData(null);
@@ -89,13 +89,14 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
   return (
     <Panel className="@container flex min-h-0 flex-1 flex-col">
       <header className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-        <h2 className="flex min-w-0 flex-[1_1_220px] items-center gap-2" title={`${agentLabel(session.agent)} session ${id}`}>
+        <h2 className="flex min-w-0 flex-[1_1_220px] items-center gap-2" title={`${agentLabel(session.agent)} session ${session.sessionId}`}>
           <AgentGlyph agent={session.agent} size={18} />
+          <span className="shrink-0 font-display text-[10.5px] tracking-[0.12em] text-muted">{agentLabel(session.agent)}</span>
           <span className="max-w-[55%] shrink-0 truncate font-display text-[13px] font-semibold tracking-[0.12em] text-fg">{session.name}</span>
           {session.title && <span className="min-w-0 truncate text-[11.5px] text-muted" title={session.title}>{session.title}</span>}
         </h2>
         <div className="flex min-w-0 flex-wrap gap-1.5">
-          <button className={cx(button('on'), ACTION)} onClick={onCopyResume} title="Copy `claude --resume <id>` (c)"><Icon name="copy" size={13} />COPY RESUME</button>
+          <button className={cx(button('on'), ACTION)} disabled={!session.resumeCommand} onClick={onCopyResume} title={`${resumeTitle(agentLabel(session.agent), session.resumeCommand)}${session.resumeCommand ? ' (c)' : ''}`}><Icon name="copy" size={13} />COPY RESUME</button>
           <button className={cx(button(), ACTION)} onClick={() => onOpen('terminal')} title="Open a terminal in this folder (t)"><Icon name="terminal" size={13} />TERMINAL</button>
           <button className={cx(button(), ACTION)} onClick={() => onOpen('folder')} title="Show this folder (o)"><Icon name="folder" size={13} />FOLDER</button>
         </div>
@@ -103,7 +104,7 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
 
       <div className="mt-2 flex min-w-0 shrink-0 flex-wrap items-center gap-x-5 gap-y-1 text-[11px] tabular-nums">
         <span className={METRIC}>
-          <i className={cx('size-[7px] shrink-0 rounded-full', LAMP[tone])} aria-hidden />
+          <i className={cx('size-[7px] shrink-0 rounded-full', lamp(tone, session.statusInferred))} title={session.statusInferred ? INFERRED_TITLE : undefined} aria-hidden={!session.statusInferred} role={session.statusInferred ? 'img' : undefined} aria-label={session.statusInferred ? INFERRED_TITLE : undefined} />
           <b className={cx('truncate font-display text-[12px] tracking-[0.14em] uppercase', STATUS_TEXT[tone])}>{statusLabel(session.status)}</b>
           <span className="shrink-0 text-muted">for {since(session.statusSince, now)}</span>
         </span>
@@ -119,7 +120,7 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
             <span className="text-muted">—</span>
           )}
         </span>
-        <span className={METRIC} title={ESTIMATE}>
+        <span className={METRIC} title={session.cost === null ? NO_COST : ESTIMATE}>
           <span className={caption}>EST. COST</span>
           <b className="font-normal text-fg">{usd(session.cost, session.costPartial)}</b>
           <span className="truncate text-muted @max-[560px]:hidden">{tokens(totalTokens(session.usage))} tokens</span>

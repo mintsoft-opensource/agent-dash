@@ -19,7 +19,7 @@ const HEAD_TONE = {
   idle: ['bg-ice', 'text-ice'],
   none: ['bg-muted', 'text-muted'],
 } as const;
-const ESTIMATE = 'Estimate at Anthropic API list prices; subscription plans are billed differently';
+const ESTIMATE = 'Estimate at API list prices; subscription plans are billed differently';
 
 interface Props {
   summary: Summary;

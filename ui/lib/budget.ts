@@ -70,7 +70,7 @@ export function budgetNotices(seen: BudgetSeen, lines: BudgetLine[]): { seen: Bu
     if (previous !== null && RANK[line.level] > RANK[previous]) {
       notices.push({
         kind: 'budget',
-        sessionId: '',
+        key: '',
         title: line.level === 'crit' ? `${NAME[line.period]} budget is used up` : `${NAME[line.period]} budget is at ${Math.round(line.ratio * 100)}%`,
         body: `${budgetText(line)} · estimate at API list prices`,
       });

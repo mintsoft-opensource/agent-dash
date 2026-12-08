@@ -3,14 +3,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { budgetLines, budgetNotices, budgetText, worstLevel, type BudgetSeen } from '@/lib/budget';
 import type { ExtensionUse } from '@/lib/extensions';
-import { resumeCommand, shortPath } from '@/lib/format';
+import { agentLabel } from '@/lib/agents';
+import { shortPath } from '@/lib/format';
 import { shortcutKey } from '@/lib/keys';
 import { DETAIL_TABS, DETAIL_TAB_LABEL, LIST_DEFAULT, LIST_MAX, LIST_MIN, TABS, TAB_LABEL, clampListWidth, getLayout, getServerLayout, stepDetailTab, subscribeLayout, toggleCollapsed, updateLayout, type DetailTab, type Tab } from '@/lib/layout';
 import { AgentLink, copyText, isTauri, type LinkState } from '@/lib/link';
 import type { Command } from '@/lib/palette';
-import { arrange, pickSession, statusLabel, summarize, type SortKey } from '@/lib/sessions';
+import { activeAgent, agentChips, arrange, byAgent, pickSession, statusLabel, summarize, type SortKey } from '@/lib/sessions';
 import { getServerSettings, getSettings, subscribeSettings, updateSettings } from '@/lib/settings';
-import type { OpenTarget } from '@/lib/types';
+import type { OpenTarget, Session } from '@/lib/types';
 import { localDay, type UsageOverview } from '@/lib/usage';
 import { CommandPalette } from './CommandPalette';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -142,7 +143,7 @@ export function Dashboard() {
   const systemReducedMotion = useMedia(REDUCED_MOTION_QUERY, false);
   const budgetSeen = useRef<BudgetSeen>({});
   const colorMode = settings.appearance === 'system' ? (systemDark ? 'dark' : 'light') : settings.appearance;
-  const { tab, selected, sort, reverse, collapsed, detailTab } = layout;
+  const { tab, selected, sort, reverse, collapsed, detailTab, agentFilter } = layout;
   const setTab = useCallback((next: Tab) => updateLayout({ tab: next }), []);
   const setDetailTab = useCallback((next: DetailTab) => updateLayout({ detailTab: next }), []);
   const select = useCallback((id: string | null) => updateLayout({ selected: id }), []);
@@ -174,15 +175,22 @@ export function Dashboard() {
   const snapshot = state?.snapshot ?? null;
   const all = useMemo(() => snapshot?.sessions ?? [], [snapshot]);
   const now = snapshot?.at ?? 0;
-  const rows = useMemo(() => arrange(all, filter, sort, reverse), [all, filter, sort, reverse]);
+  const chips = useMemo(() => agentChips(snapshot?.providers ?? [], all.length), [snapshot, all.length]);
+  const agent = activeAgent(agentFilter, chips);
+  const rows = useMemo(() => arrange(byAgent(all, agent), filter, sort, reverse), [all, agent, filter, sort, reverse]);
   const summary = useMemo(() => summarize(all), [all]);
-  const current = all.find((session) => session.sessionId === selected) ?? null;
+  const current = all.find((session) => session.key === selected) ?? null;
   const projectKey = useMemo(() => [...new Set(all.map((session) => session.cwd))].sort().join('|'), [all]);
-  const runningKey = useMemo(() => all.map((session) => session.sessionId).sort().join('|'), [all]);
+  const runningKey = useMemo(() => all.map((session) => session.key).sort().join('|'), [all]);
+
+  // The chosen agent has no chip any more (switched off, or only one agent is left): back to All.
+  useEffect(() => {
+    if (snapshot && agentFilter !== null && agent === null) updateLayout({ agentFilter: null });
+  }, [snapshot, agentFilter, agent]);
 
   // Nothing selected, or the selected session ended: show the first one that needs input, else the latest active one.
   useEffect(() => {
-    if (!snapshot || all.some((session) => session.sessionId === selected)) return;
+    if (!snapshot || all.some((session) => session.key === selected)) return;
     const next = pickSession(rows.length ? rows : all);
     if (next !== selected) select(next);
   }, [snapshot, all, rows, selected, select]);
@@ -215,7 +223,7 @@ export function Dashboard() {
   // A session picked in the tray menu.
   const focus = state?.focus ?? null;
   useEffect(() => {
-    if (focus) updateLayout({ tab: 'sessions', selected: focus.sessionId });
+    if (focus) updateLayout({ tab: 'sessions', selected: focus.key });
   }, [focus]);
 
   const budget = useMemo(() => budgetLines(overview, settings, localDay(new Date(now || Date.now()))), [overview, settings, now]);
@@ -234,11 +242,20 @@ export function Dashboard() {
     [push],
   );
 
+  /** Copies the session's resume command, or says that its tool has none. */
+  const copyResume = useCallback(
+    (session: Session) => {
+      if (session.resumeCommand) void copy(session.resumeCommand, 'Resume command');
+      else push({ ok: false, message: `${agentLabel(session.agent)} has no resume command.` });
+    },
+    [copy, push],
+  );
+
   const openIn = useCallback(
-    async (sessionId: string, target: OpenTarget) => {
+    async (key: string, target: OpenTarget) => {
       if (!link) return;
       try {
-        await link.open(sessionId, target);
+        await link.open(key, target);
       } catch (reason) {
         push({ ok: false, message: String(reason) });
       }
@@ -250,22 +267,25 @@ export function Dashboard() {
   const paused = pausedUntil > (now || Date.now());
   const commands = useMemo<Command[]>(() => {
     const list: Command[] = all.map((session) => ({
-      id: `session-${session.sessionId}`,
+      id: `session-${session.key}`,
       group: 'Session',
       label: `${session.name}${session.title ? ` — ${session.title}` : ''}`,
       hint: statusLabel(session.status),
-      keywords: `${session.cwd} ${session.branch ?? ''} ${session.model ?? ''} ${session.agent}`,
-      run: () => updateLayout({ tab: 'sessions', selected: session.sessionId }),
+      keywords: `${session.cwd} ${session.branch ?? ''} ${session.model ?? ''} ${session.agent} ${agentLabel(session.agent)}`,
+      run: () => updateLayout({ tab: 'sessions', selected: session.key }),
     }));
     TABS.forEach((item, index) => list.push({ id: `tab-${item}`, group: 'Go to', label: TAB_LABEL[item].toLowerCase().replace(/^./, (letter) => letter.toUpperCase()), hint: String(index + 1), run: () => setTab(item) }));
     if (current) {
       DETAIL_TABS.forEach((item, index) =>
         list.push({ id: `detail-${item}`, group: 'Go to', label: `Session detail: ${DETAIL_TAB_LABEL[item].toLowerCase()}`, hint: `Ctrl ${index + 1}`, keywords: 'tab', run: () => updateLayout({ tab: 'sessions', detailTab: item }) }),
       );
+      if (current.resumeCommand) {
+        const command = current.resumeCommand;
+        list.push({ id: 'copy-resume', group: 'Action', label: `Copy resume command of ${current.name}`, hint: 'c', keywords: `resume continue ${command}`, run: () => void copy(command, 'Resume command') });
+      }
       list.push(
-        { id: 'copy-resume', group: 'Action', label: `Copy resume command of ${current.name}`, hint: 'c', keywords: 'claude --resume', run: () => void copy(resumeCommand(current.sessionId), 'Resume command') },
-        { id: 'open-terminal', group: 'Action', label: `Open a terminal in ${current.name}`, hint: 't', keywords: 'shell folder', run: () => void openIn(current.sessionId, 'terminal') },
-        { id: 'open-folder', group: 'Action', label: `Show the folder of ${current.name}`, hint: 'o', keywords: 'explorer finder files', run: () => void openIn(current.sessionId, 'folder') },
+        { id: 'open-terminal', group: 'Action', label: `Open a terminal in ${current.name}`, hint: 't', keywords: 'shell folder', run: () => void openIn(current.key, 'terminal') },
+        { id: 'open-folder', group: 'Action', label: `Show the folder of ${current.name}`, hint: 'o', keywords: 'explorer finder files', run: () => void openIn(current.key, 'folder') },
       );
     }
     list.push(
@@ -315,17 +335,17 @@ export function Dashboard() {
       } else if (tab === 'sessions' && (key === 'ArrowDown' || key === 'ArrowUp')) {
         event.preventDefault();
         if (rows.length === 0) return;
-        const at = rows.findIndex((session) => session.sessionId === selected);
+        const at = rows.findIndex((session) => session.key === selected);
         const delta = key === 'ArrowDown' ? 1 : -1;
-        select(rows[at < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, at + delta))].sessionId);
+        select(rows[at < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, at + delta))].key);
       } else if (tab === 'sessions' && current && (key === '[' || key === ']')) setDetailTab(stepDetailTab(getLayout().detailTab, key === ']' ? 1 : -1));
-      else if (tab === 'sessions' && current && key === 'c') void copy(resumeCommand(current.sessionId), 'Resume command');
-      else if (tab === 'sessions' && current && key === 't') void openIn(current.sessionId, 'terminal');
-      else if (tab === 'sessions' && current && key === 'o') void openIn(current.sessionId, 'folder');
+      else if (tab === 'sessions' && current && key === 'c') copyResume(current);
+      else if (tab === 'sessions' && current && key === 't') void openIn(current.key, 'terminal');
+      else if (tab === 'sessions' && current && key === 'o') void openIn(current.key, 'folder');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dialog, tab, rows, selected, current, copy, openIn, select, setTab, setDetailTab]);
+  }, [dialog, tab, rows, selected, current, copyResume, openIn, select, setTab, setDetailTab]);
 
   const status = state?.status ?? 'connecting';
   const ready = snapshot && snapshot.found && link && state;
@@ -398,16 +418,18 @@ export function Dashboard() {
 
       {desktop && !snapshot && (
         <main className={EMPTY}>
-          <p>{status === 'offline' ? 'Could not start.' : 'Reading Claude Code sessions…'}</p>
+          <p>{status === 'offline' ? 'Could not start.' : 'Reading agent sessions…'}</p>
           {state?.error && <p className="text-red">{state.error}</p>}
         </main>
       )}
 
       {snapshot && !snapshot.found && (
         <main className={EMPTY}>
-          <p className="font-display text-base tracking-[0.2em] text-amber">CLAUDE CODE NOT FOUND</p>
-          <p className="text-muted">No sessions folder in <code>{snapshot.configDir ?? '~/.claude'}</code>. Start Claude Code once, or choose its folder in the settings.</p>
-          <button className={button('plain')} onClick={() => setDialog('settings')}>OPEN SETTINGS</button>
+          <p className="font-display text-base tracking-[0.2em] text-amber">NO AGENT DATA FOUND</p>
+          <p className="max-w-[520px] text-muted">
+            None of the agent CLIs that are switched on has a data folder on this computer. Run one of them once, or check which ones are on in Settings → AGENTS. Claude Code&apos;s folder is chosen in Settings → DATA.
+          </p>
+          <button className={button('plain')} onClick={() => { setSettingsStart('agents'); setDialog('settings'); }}>OPEN SETTINGS</button>
         </main>
       )}
 
@@ -425,12 +447,15 @@ export function Dashboard() {
                 sort={sort}
                 reverse={reverse}
                 filter={filter}
+                chips={chips}
+                agent={agent}
                 selected={selected}
                 compact={narrow}
                 fill={narrow || recentFolded}
                 onSort={(key: SortKey) => updateLayout({ sort: key })}
                 onReverse={() => updateLayout({ reverse: !reverse })}
                 onFilter={setFilter}
+                onAgent={(next) => updateLayout({ agentFilter: next })}
                 onSelect={select}
               />
               {!narrow && (
@@ -459,7 +484,7 @@ export function Dashboard() {
                     session={current}
                     now={now}
                     intervalMs={settings.intervalMs}
-                    spans={state.tapes.get(current.sessionId) ?? []}
+                    spans={state.tapes.get(current.key) ?? []}
                     system={settings.systemSampling ? state.system : null}
                     tab={detailTab}
                     onTab={setDetailTab}
@@ -468,14 +493,14 @@ export function Dashboard() {
                       setSettingsStart('data');
                       setDialog('settings');
                     }}
-                    onCopyResume={() => void copy(resumeCommand(current.sessionId), 'Resume command')}
-                    onOpen={(target) => void openIn(current.sessionId, target)}
+                    onCopyResume={() => copyResume(current)}
+                    onOpen={(target) => void openIn(current.key, target)}
                   />
                 ) : (
                   <Panel className="grid min-h-0 flex-1 place-content-center justify-items-center gap-2 text-center">
                     <p className="font-display text-base tracking-[0.2em] text-muted">NO RUNNING SESSIONS</p>
                     <p className="max-w-[420px] text-[11.5px] text-muted">
-                      Start one with <code>claude</code> in a terminal and it appears here within a refresh. Sessions that ended are in RECENT on the left: open one and copy its resume command.
+                      Start an agent CLI in a terminal and its session appears here within a refresh. Sessions that ended are in RECENT on the left: open one and copy its resume command.
                     </p>
                   </Panel>
                 )}
@@ -524,7 +549,7 @@ export function Dashboard() {
         </span>
       </footer>
 
-      {dialog === 'settings' && <SettingsDialog link={link} settings={settings} overview={overview} pausedUntil={pausedUntil} onChange={updateSettings} onToast={push} start={settingsStart} onClose={() => { setDialog(null); setSettingsStart('general'); }} />}
+      {dialog === 'settings' && <SettingsDialog link={link} providers={snapshot?.providers ?? null} settings={settings} overview={overview} pausedUntil={pausedUntil} onChange={updateSettings} onToast={push} start={settingsStart} onClose={() => { setDialog(null); setSettingsStart('general'); }} />}
       {dialog === 'palette' && <CommandPalette commands={commands} onClose={() => setDialog(null)} />}
       {dialog === 'help' && <HelpOverlay onClose={() => setDialog(null)} />}
       <Toasts toasts={toasts} onDismiss={dismiss} />

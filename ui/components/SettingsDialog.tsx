@@ -2,17 +2,22 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { budgetLines, budgetText } from '@/lib/budget';
-import { usd } from '@/lib/format';
+import { agentLabel } from '@/lib/agents';
+import { NO_CACHE_WRITE, priceCell, priceModel, usd } from '@/lib/format';
 import { playChime, type AgentLink } from '@/lib/link';
-import { ACCENTS, APPEARANCES, BUDGET_WARN_PERCENTS, DENSITIES, ERROR_STREAKS, FONT_SCALES, INTERVALS, MIN_BUSY_SECONDS, SOURCES, THEMES, money, resetSettings, type Settings } from '@/lib/settings';
-import type { AppInfo, AppLinkId, PriceRow } from '@/lib/types';
+import { ACCENTS, APPEARANCES, BUDGET_WARN_PERCENTS, DENSITIES, ERROR_STREAKS, FONT_SCALES, INTERVALS, MIN_BUSY_SECONDS, THEMES, money, resetSettings, type Settings } from '@/lib/settings';
+import type { AppInfo, AppLinkId, PriceRow, ProviderInfo } from '@/lib/types';
 import { checkForUpdate, type UpdateCheck } from '@/lib/update';
 import { bytesLabel, hourMinute, localDay, progressLabel, type UsageOverview, type UsageProgress } from '@/lib/usage';
+import { AgentGlyph } from './icons';
+import { MiddleEllipsis } from './MiddleEllipsis';
 import type { ToastInput } from './Toasts';
 import { Dialog, button, caption, cx, fieldInput } from './ui';
 
 interface Props {
   link: AgentLink | null;
+  /** Every agent CLI the app knows, from the latest snapshot; null before the first one. */
+  providers: ProviderInfo[] | null;
   settings: Settings;
   /** Today's and this month's estimated cost, for the budget section. */
   overview: UsageOverview | null;
@@ -106,7 +111,7 @@ function MoneyField({ value, label, onCommit }: { value: number; label: string; 
   );
 }
 
-export function SettingsDialog({ link, settings, overview, pausedUntil, onChange, onToast, onClose, start = 'general' }: Props) {
+export function SettingsDialog({ link, providers, settings, overview, pausedUntil, onChange, onToast, onClose, start = 'general' }: Props) {
   const [section, setSection] = useState<SectionId>(start);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -114,6 +119,7 @@ export function SettingsDialog({ link, settings, overview, pausedUntil, onChange
   const [progress, setProgress] = useState<UsageProgress | null>(null);
   const [update, setUpdate] = useState<UpdateCheck | 'checking' | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [busyAgent, setBusyAgent] = useState<string | null>(null);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -168,8 +174,24 @@ export function SettingsDialog({ link, settings, overview, pausedUntil, onChange
       await link.setPrefs({ startMinimized: false, closeToTray: false, alwaysOnTop: false });
       if (info?.autostart) await link.setAutostart(false);
       if (info?.prefs.configDir) await link.resetConfigDir();
+      for (const id of info?.prefs.disabledAgents ?? []) await link.setAgentEnabled(id, true);
     }, 'Settings are back to their defaults.');
   };
+
+  /** Rust answers with the new preferences; until the next snapshot they are what the toggles show. */
+  const setAgent = async (id: string, enabled: boolean) => {
+    if (!link) return;
+    setBusyAgent(id);
+    try {
+      const prefs = await link.setAgentEnabled(id, enabled);
+      setInfo((before) => (before ? { ...before, prefs } : before));
+    } catch (reason) {
+      onToast({ ok: false, message: String(reason) });
+    } finally {
+      setBusyAgent(null);
+    }
+  };
+  const agentEnabled = (provider: ProviderInfo) => (info ? !info.prefs.disabledAgents.includes(provider.id) : provider.enabled);
 
   const paused = pausedUntil > Date.now();
   const lines = budgetLines(overview, settings, localDay(new Date()));
@@ -316,14 +338,14 @@ export function SettingsDialog({ link, settings, overview, pausedUntil, onChange
                 ) : (
                   <span className="text-[11.5px] text-muted">The usage index has not answered yet.</span>
                 )}
-                <p className={NOTE}>Costs are estimates at Anthropic API list prices; subscription plans are billed differently.</p>
+                <p className={NOTE}>Costs are estimates at API list prices; subscription plans are billed differently.</p>
               </Row>
             </>
           )}
 
           {section === 'data' && (
             <>
-              <Row label="CLAUDE FOLDER" hint="Default: $CLAUDE_CONFIG_DIR, else ~/.claude. A chosen folder must contain projects or sessions. It is only read.">
+              <Row label="CLAUDE FOLDER" hint="Claude Code's folder. Default: $CLAUDE_CONFIG_DIR, else ~/.claude. A chosen folder must contain projects or sessions. It is only read. Other agent CLIs are listed under AGENTS.">
                 <span className={PATH}>{info?.configDir ?? '—'}</span>
                 {info?.configDirError && <p className="text-[11px] text-red select-text">The chosen folder is not used: {info.configDirError}</p>}
                 <div className="flex flex-wrap gap-1.5">
@@ -336,7 +358,7 @@ export function SettingsDialog({ link, settings, overview, pausedUntil, onChange
                   <button type="button" className={button('quiet')} disabled={!link || !info?.prefs.configDir} onClick={() => void act(() => link!.resetConfigDir(), 'Reading the default Claude Code folder.')}>USE DEFAULT</button>
                 </div>
               </Row>
-              <Row label="USAGE INDEX" hint="A cache in the app's own data folder, never inside the Claude Code folder. Rebuilding reads every transcript again.">
+              <Row label="USAGE INDEX" hint="A cache in the app's own data folder, never inside an agent CLI's folder. Rebuilding reads every transcript again.">
                 <span className={PATH}>{info?.usageCache ?? '—'}</span>
                 <span className="text-[11px] text-muted tabular-nums">
                   {bytesLabel(progress?.cacheBytes ?? info?.usageCacheBytes ?? 0)} · {progress ? `${progress.indexedFiles} transcripts` : '…'}
@@ -354,16 +376,16 @@ export function SettingsDialog({ link, settings, overview, pausedUntil, onChange
                   <button type="button" className={button('plain')} disabled={!link || !info?.trashDirs.length} onClick={() => void act(() => link!.openTrash())}>OPEN TRASH FOLDER</button>
                 </div>
               </Row>
-              <Row label="PRICES" hint="US dollars per million tokens, as used for every estimate. Read-only: the list is part of the app.">
+              <Row label="PRICES" hint="API list prices in US dollars per million tokens, as used for every estimate. Read-only: the list is part of the app. “—” means the vendor does not bill cache writes.">
                 {prices ? (
                   <div className="grid w-full grid-cols-[minmax(0,1fr)_repeat(5,auto)] gap-x-4 gap-y-[3px] text-[10.5px] tabular-nums select-text" role="table" aria-label="Price list">
                     {['MODEL', 'IN', 'OUT', 'CACHE RD', 'WR 5M', 'WR 1H'].map((head, column) => (
                       <span key={head} className={cx(caption, column > 0 && 'text-right')}>{head}</span>
                     ))}
                     {prices.flatMap((row) => [
-                      <span key={row.model} className="truncate" title={row.model}>{row.model.replace(/^claude-/, '')}</span>,
+                      <span key={row.model} className="truncate" title={row.longAbove === null ? row.model : `${row.model}: prices for requests over ${row.longAbove.toLocaleString('en-US')} input tokens`}>{priceModel(row)}</span>,
                       ...[row.input, row.output, row.cacheRead, row.cacheWrite5m, row.cacheWrite1h].map((value, column) => (
-                        <span key={`${row.model}-${column}`} className="text-right">{value.toFixed(2)}</span>
+                        <span key={`${row.model}-${column}`} className={cx('text-right', value === null && 'text-muted')} title={value === null ? NO_CACHE_WRITE : undefined}>{priceCell(value)}</span>
                       )),
                     ])}
                   </div>
@@ -376,15 +398,30 @@ export function SettingsDialog({ link, settings, overview, pausedUntil, onChange
 
           {section === 'agents' && (
             <>
-              {SOURCES.map((source) => {
-                const on = !settings.disabledSources.includes(source.id);
+              <p className={cx(NOTE, 'pb-1.5')}>A tool that is off is not read at all: no sessions, usage or skills. Claude Code&apos;s folder is chosen under DATA.</p>
+              {!providers && <p className="text-[11px] text-muted">{link ? 'Waiting for the first snapshot…' : 'Shown in the desktop app.'}</p>}
+              {providers?.map((provider) => {
+                const enabled = agentEnabled(provider);
                 return (
-                  <Row key={source.id} label={source.label.toUpperCase()} hint={`${source.note}. Off, its sessions are hidden here and send no notifications; the tray still counts them.`}>
-                    <Toggle on={on} label={`Read ${source.label} sessions`} onChange={(enable) => onChange({ disabledSources: enable ? settings.disabledSources.filter((id) => id !== source.id) : [...settings.disabledSources, source.id] })} />
-                  </Row>
+                  <div key={provider.id} className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 border-b border-line py-2 last:border-b-0">
+                    <AgentGlyph agent={provider.id} />
+                    <div className="grid min-w-0 gap-0.5">
+                      <span className="flex min-w-0 items-baseline gap-2">
+                        <span className="truncate text-[12px]">{agentLabel(provider.id)}</span>
+                        <span className={cx('shrink-0 text-[10px] tracking-[0.1em]', provider.found ? 'text-phosphor-dim' : 'text-muted')}>{provider.found ? 'FOUND' : 'NOT FOUND'}</span>
+                        {enabled && provider.found && <span className="shrink-0 text-[10px] text-muted tabular-nums">{provider.sessions} running</span>}
+                      </span>
+                      {provider.dataDir ? <MiddleEllipsis text={provider.dataDir} className="text-[10.5px] text-muted select-text" /> : <span className="text-[10.5px] text-muted">No data folder known</span>}
+                    </div>
+                    <Toggle
+                      on={enabled}
+                      label={`Read ${agentLabel(provider.id)}`}
+                      disabled={!link || busyAgent !== null}
+                      onChange={(next) => void setAgent(provider.id, next)}
+                    />
+                  </div>
                 );
               })}
-              <p className={cx(NOTE, 'pt-2.5')}>Claude Code is the only source for now. Other agent CLIs (Codex, Gemini, Qwen) are not read yet; each session already carries the source it came from.</p>
             </>
           )}
 
@@ -392,7 +429,7 @@ export function SettingsDialog({ link, settings, overview, pausedUntil, onChange
             <>
               <Row label="VERSION">
                 <span className="font-display text-[13px] tracking-[0.2em] text-phosphor">{info ? `${info.name} v${info.version}` : 'AGENT-DASH'}</span>
-                <p className={NOTE}>A desktop dashboard for local agent sessions. It only reads the Claude Code folder; the one thing it moves is a skill or agent you delete, into a trash folder.</p>
+                <p className={NOTE}>A desktop dashboard for local coding-agent sessions. It only reads the agent CLIs&apos; folders; the one thing it moves is a Claude Code skill or agent you delete, into a trash folder.</p>
               </Row>
               <Row label="UPDATES" hint="Asks GitHub for the latest release when you press the button. Nothing is downloaded or installed.">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -427,7 +464,7 @@ export function SettingsDialog({ link, settings, overview, pausedUntil, onChange
             <>
               <button type="button" className={button('crit')} onClick={resetAll}>RESET EVERYTHING</button>
               <button type="button" className={button('quiet')} onClick={() => setConfirmReset(false)}>KEEP</button>
-              <span className={NOTE}>All sections, launch at login and the chosen folder go back to their defaults.</span>
+              <span className={NOTE}>All sections, launch at login, the chosen folder and the agents that are off go back to their defaults.</span>
             </>
           ) : (
             <button type="button" className={button('quiet')} onClick={() => setConfirmReset(true)}>RESET TO DEFAULTS</button>

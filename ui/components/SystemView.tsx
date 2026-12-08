@@ -1,11 +1,13 @@
 'use client';
 
+import { agentLabel, agentShort } from '@/lib/agents';
 import { clockTime } from '@/lib/format';
 import {
   agentRows, agentSplit, bytes, bytesPair, chartCapacity, coreSeries, cpuSeries, diskPercent, LOAD_TEXT, loadLevel, memorySeries, peak, percent, rate, rxSeries,
   swapSeries, SYSTEM_HISTORY_MS, txSeries, uptime, type SystemSample,
 } from '@/lib/system';
 import { BarChart, LineChart, Spark } from './charts';
+import { AgentGlyph } from './icons';
 import { Bar, Panel, Stats, caption, cx } from './ui';
 
 const GLOW = '[&_polyline]:drop-shadow-[0_0_3px_currentColor]';
@@ -14,7 +16,7 @@ const HEAD = cx(CELL, 'border-b border-line-strong font-semibold');
 const MINUTES = Math.round(SYSTEM_HISTORY_MS / 60_000);
 const AXIS = [`-${MINUTES}m`, `-${Math.round(MINUTES / 2)}m`, 'now'];
 
-interface SessionRef { sessionId: string; name: string; agent: string; pid: number }
+interface SessionRef { key: string; name: string; agent: string; pid: number | null }
 
 interface Props {
   history: SystemSample[];
@@ -256,7 +258,7 @@ function AgentsPanel({ history, sessions, capacity }: { history: SystemSample[];
               <thead className="sticky top-0 z-1 bg-surface text-left font-display text-[9.5px] tracking-[0.2em] text-muted">
                 <tr>
                   <th className={HEAD}>SESSION</th>
-                  <th className={cx(HEAD, 'w-[10ch] @max-[480px]:hidden')}>AGENT</th>
+                  <th className={cx(HEAD, 'w-[11ch] @max-[480px]:hidden')}>AGENT</th>
                   <th className={cx(HEAD, 'w-[8ch] text-right @max-[400px]:hidden')}>PID</th>
                   <th className={cx(HEAD, 'w-[8ch] text-right')}>CPU</th>
                   <th className={cx(HEAD, 'w-[10ch] text-right')}>MEMORY</th>
@@ -265,10 +267,15 @@ function AgentsPanel({ history, sessions, capacity }: { history: SystemSample[];
               </thead>
               <tbody>
                 {rows.map((row) => (
-                  <tr key={row.sessionId} className="border-b border-line/40">
-                    <td className={CELL} title={`${row.name}\n${row.sessionId}`}>{row.name}</td>
-                    <td className={cx(CELL, 'text-muted @max-[480px]:hidden')}>{row.agent}</td>
-                    <td className={cx(CELL, 'text-right text-muted @max-[400px]:hidden')}>{row.process?.pid ?? row.pid}</td>
+                  <tr key={row.key} className="border-b border-line/40">
+                    <td className={CELL} title={`${row.name}\n${row.key}`}>{row.name}</td>
+                    <td className={cx(CELL, 'text-muted @max-[480px]:hidden')} title={agentLabel(row.agent)}>
+                      <span className="flex min-w-0 items-center gap-1">
+                        <AgentGlyph agent={row.agent} />
+                        <span className="truncate">{agentShort(row.agent)}</span>
+                      </span>
+                    </td>
+                    <td className={cx(CELL, 'text-right text-muted @max-[400px]:hidden')}>{row.process?.pid ?? row.pid ?? '—'}</td>
                     <td className={cx(CELL, 'text-right', row.process ? LOAD_TEXT[loadLevel(row.process.cpu)] : 'text-muted')}>{row.process ? pct(row.process.cpu) : '—'}</td>
                     <td className={cx(CELL, 'text-right', !row.process && 'text-muted')}>{row.process ? bytes(row.process.memory) : '—'}</td>
                     <td className={cx(CELL, 'text-right @max-[400px]:hidden', !row.process && 'text-muted')}>{row.process ? row.process.children : '—'}</td>

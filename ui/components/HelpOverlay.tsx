@@ -22,7 +22,7 @@ export const SHORTCUTS: { group: string; items: [string[], string][] }[] = [
     group: 'SESSIONS',
     items: [
       [['↑', '↓'], 'Select the previous or next session'],
-      [['c'], 'Copy the resume command'],
+      [['c'], "Copy the session's resume command, for tools that have one"],
       [['t'], 'Open a terminal in the session folder'],
       [['o'], 'Show the session folder'],
       [['Ctrl', '1–6'], 'Detail tab: activity, tokens, cost, agents, tools & files, system'],

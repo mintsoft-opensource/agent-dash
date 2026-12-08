@@ -13,12 +13,12 @@ export interface Span {
 export type Tapes = Map<string, Span[]>;
 
 /** Adds a span whenever a session's status changed, and forgets spans that ended before the window and sessions that are gone. */
-export function trackTapes(tapes: Tapes, sessions: Pick<Session, 'sessionId' | 'status' | 'statusSince'>[], at: number, windowMs = TAPE_WINDOW_MS): Tapes {
+export function trackTapes(tapes: Tapes, sessions: Pick<Session, 'key' | 'status' | 'statusSince'>[], at: number, windowMs = TAPE_WINDOW_MS): Tapes {
   const next: Tapes = new Map();
   const edge = at - windowMs;
   for (const session of sessions) {
     const tone = statusTone(session.status);
-    let spans = tapes.get(session.sessionId) ?? [];
+    let spans = tapes.get(session.key) ?? [];
     const last = spans[spans.length - 1];
     if (!last || last.tone !== tone) {
       const since = session.statusSince;
@@ -26,7 +26,7 @@ export function trackTapes(tapes: Tapes, sessions: Pick<Session, 'sessionId' | '
     }
     let first = 0;
     while (first < spans.length - 1 && spans[first + 1].from <= edge) first += 1;
-    next.set(session.sessionId, first > 0 ? spans.slice(first) : spans);
+    next.set(session.key, first > 0 ? spans.slice(first) : spans);
   }
   return next;
 }

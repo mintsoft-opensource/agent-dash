@@ -4,7 +4,7 @@ export interface DiskSample { name: string; mount: string; total: number; availa
 export interface ProcessUse { pid: number; name: string; cpu: number; memory: number } // cpu = % of the whole machine, memory = RSS bytes
 // cpu = % of the whole machine, memory = RSS bytes, both summed over the session's process tree; memoryShare = % of the machine's memory;
 // processes = the tree, busiest first, kept only on the newest sample of a history
-export interface AgentProcess { sessionId: string; pid: number; cpu: number; memory: number; children: number; memoryShare: number; processes: ProcessUse[] }
+export interface AgentProcess { key: string; pid: number; cpu: number; memory: number; children: number; memoryShare: number; processes: ProcessUse[] }
 export interface SystemSample {
   at: number; cpu: number; cores: number[];                       // percent 0-100
   memoryUsed: number; memoryTotal: number; swapUsed: number; swapTotal: number;
@@ -138,8 +138,8 @@ export function agentSplit(history: SystemSample[]): { agents: number[]; rest: n
  * One session's CPU and memory over the history, from the first sample that has it; samples where it is
  * missing read 0. `latest` is its entry in the newest sample, or null.
  */
-export function sessionSeries(history: SystemSample[], sessionId: string): { cpu: number[]; memory: number[]; latest: AgentProcess | null } {
-  const found = history.map((sample) => sample.agents.find((agent) => agent.sessionId === sessionId) ?? null);
+export function sessionSeries(history: SystemSample[], key: string): { cpu: number[]; memory: number[]; latest: AgentProcess | null } {
+  const found = history.map((sample) => sample.agents.find((agent) => agent.key === key) ?? null);
   const first = found.findIndex(Boolean);
   const span = first < 0 ? [] : found.slice(first);
   return {
@@ -149,15 +149,23 @@ export function sessionSeries(history: SystemSample[], sessionId: string): { cpu
   };
 }
 
-export interface AgentRow { sessionId: string; name: string; agent: string; pid: number; process: AgentProcess | null }
+export interface AgentRow { key: string; name: string; agent: string; pid: number | null; process: AgentProcess | null }
+
+/** The agent id of a session key, `<agent>:<session id>`. */
+export function keyAgent(key: string): string {
+  const cut = key.indexOf(':');
+  return cut > 0 ? key.slice(0, cut) : '';
+}
 
 /** A row per known session joined with its process sample, then processes of sessions the list does not know. */
-export function agentRows(sessions: { sessionId: string; name: string; agent: string; pid: number }[], sample: SystemSample | undefined): AgentRow[] {
+export function agentRows(sessions: { key: string; name: string; agent: string; pid: number | null }[], sample: SystemSample | undefined): AgentRow[] {
   const processes = sample?.agents ?? [];
-  const rows: AgentRow[] = sessions.map((session) => ({ ...session, process: processes.find((item) => item.sessionId === session.sessionId) ?? null }));
-  const known = new Set(sessions.map((session) => session.sessionId));
+  const rows: AgentRow[] = sessions.map(({ key, name, agent, pid }) => ({ key, name, agent, pid, process: processes.find((item) => item.key === key) ?? null }));
+  const known = new Set(sessions.map((session) => session.key));
   for (const item of processes) {
-    if (!known.has(item.sessionId)) rows.push({ sessionId: item.sessionId, name: item.sessionId.slice(0, 8), agent: '—', pid: item.pid, process: item });
+    if (known.has(item.key)) continue;
+    const agent = keyAgent(item.key);
+    rows.push({ key: item.key, name: item.key.slice(agent ? agent.length + 1 : 0).slice(0, 8), agent, pid: item.pid, process: item });
   }
   return rows;
 }

@@ -33,9 +33,11 @@ export interface Layout {
   /** Ids of the panels and sections the user folded away. */
   collapsed: string[];
   detailTab: DetailTab;
+  /** The agent chip above the session list; null is "All". */
+  agentFilter: string | null;
 }
 
-export const DEFAULT_LAYOUT: Layout = { tab: 'sessions', listWidth: LIST_DEFAULT, selected: null, sort: 'started', reverse: false, collapsed: ['events'], detailTab: 'activity' };
+export const DEFAULT_LAYOUT: Layout = { tab: 'sessions', listWidth: LIST_DEFAULT, selected: null, sort: 'started', reverse: false, collapsed: ['events'], detailTab: 'activity', agentFilter: null };
 
 export function clampListWidth(width: number): number {
   return Number.isFinite(width) ? Math.round(Math.max(LIST_MIN, Math.min(LIST_MAX, width))) : LIST_DEFAULT;
@@ -51,6 +53,7 @@ export function sanitizeLayout(input: unknown): Layout {
     reverse: raw.reverse === true,
     collapsed: Array.isArray(raw.collapsed) ? [...new Set(raw.collapsed.filter((id): id is string => typeof id === 'string' && id.length <= 64))].slice(0, 64) : DEFAULT_LAYOUT.collapsed,
     detailTab: DETAIL_TABS.includes(raw.detailTab as DetailTab) ? (raw.detailTab as DetailTab) : DEFAULT_LAYOUT.detailTab,
+    agentFilter: typeof raw.agentFilter === 'string' && /^[a-z0-9_-]{1,32}$/.test(raw.agentFilter) ? raw.agentFilter : null,
   };
 }
 

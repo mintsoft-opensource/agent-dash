@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { clockTime, resumeCommand, shortModel, shortPath, since, tokens, usd } from '@/lib/format';
+import { agentLabel } from '@/lib/agents';
+import { NO_COST, clockTime, resumeTitle, shortModel, shortPath, since, tokens, usd } from '@/lib/format';
 import type { Usage } from '@/lib/types';
 import {
   ESTIMATE_NOTE, METRICS, PRESETS, WEEKDAYS, allowedGroups, blockState, buildQuery, cacheHitRatio, cacheTokens, folderName, formatMetric, freshTokens, splitProject,
@@ -11,6 +12,7 @@ import {
   type UsageProgress, type UsageReport,
 } from '@/lib/usage';
 import { BarChart, Heatmap } from './charts';
+import { AgentGlyph } from './icons';
 import { Bar, Panel, button, caption, cx, fieldInput } from './ui';
 
 const HERO = 'min-w-0 rounded-md border border-line bg-field/60 px-3 pt-2 pb-2.5';
@@ -259,7 +261,7 @@ export function UsageView({ api, onToast, onCopy }: Props) {
               <div className="grid grid-cols-3 gap-3 max-[1300px]:grid-cols-1">
                 <GroupTable title="BY PROJECT" groups={report.projects} metric={metric} now={now} name={shortPath} path />
                 <GroupTable title="BY MODEL" groups={report.models} metric={metric} now={now} name={shortModel} />
-                <GroupTable title="BY AGENT SOURCE" groups={report.sources} metric={metric} now={now} name={(value) => value} />
+                <GroupTable title="BY AGENT" groups={report.sources} metric={metric} now={now} name={agentLabel} agent />
               </div>
 
               <div className="grid grid-cols-[3fr_2fr] gap-3 max-[1300px]:grid-cols-1">
@@ -268,6 +270,7 @@ export function UsageView({ api, onToast, onCopy }: Props) {
                     <table className="w-full table-fixed border-collapse text-[11px] tabular-nums">
                       <thead className={HEAD}>
                         <tr>
+                          <th className={cx(CELL, TH, 'w-[30px]')}><span className="sr-only">Agent</span></th>
                           <th className={cx(CELL, TH)}>PROJECT</th>
                           <th className={cx(CELL, TH, 'w-[10ch]')}>SESSION</th>
                           <th className={cx(CELL, TH, 'w-[11ch] text-right')} title={ESTIMATE_NOTE}>EST. COST</th>
@@ -279,10 +282,11 @@ export function UsageView({ api, onToast, onCopy }: Props) {
                       </thead>
                       <tbody>
                         {topSessions(report.sessions, TOP_SESSIONS).map((session) => (
-                          <tr key={session.sessionId} className="border-b border-line/40">
-                            <td className={CELL} title={session.project}>{folderName(session.project)}</td>
+                          <tr key={`${session.agent}:${session.sessionId}`} className="border-b border-line/40">
+                            <td className="px-1.5 leading-none"><AgentGlyph agent={session.agent} /></td>
+                            <td className={CELL} title={`${agentLabel(session.agent)} · ${session.project}`}>{folderName(session.project)}</td>
                             <td className={cx(CELL, 'text-muted')} title={session.sessionId}>{shortId(session.sessionId)}</td>
-                            <td className={cx(CELL, 'text-right')}>{usd(session.cost, session.costPartial)}</td>
+                            <td className={cx(CELL, 'text-right')} title={session.cost === null ? NO_COST : undefined}>{usd(session.cost, session.costPartial)}</td>
                             <td className={cx(CELL, 'text-right')} title={usageTitle(session.usage)}>{tokens(freshTokens(session.usage) + cacheTokens(session.usage))}</td>
                             <td className={cx(CELL, 'text-right')}>{session.messages}</td>
                             <td className={cx(CELL, 'text-muted')} title={`${clockTime(session.firstAt)} – ${clockTime(session.lastAt)}`}>
@@ -290,9 +294,10 @@ export function UsageView({ api, onToast, onCopy }: Props) {
                             </td>
                             <td className="px-1.5 py-0.5 text-right">
                               <button
-                                className="cursor-pointer rounded-[4px] border border-line px-1.5 font-display text-[9.5px] tracking-[0.15em] text-muted hover:border-phosphor hover:text-phosphor"
-                                onClick={() => onCopy(resumeCommand(session.sessionId), 'Resume command')}
-                                title={`Copy ${resumeCommand(session.sessionId)}`}
+                                className="cursor-pointer rounded-[4px] border border-line px-1.5 font-display text-[9.5px] tracking-[0.15em] text-muted enabled:hover:border-phosphor enabled:hover:text-phosphor disabled:cursor-default disabled:opacity-35"
+                                disabled={!session.resumeCommand}
+                                onClick={() => session.resumeCommand && onCopy(session.resumeCommand, 'Resume command')}
+                                title={resumeTitle(agentLabel(session.agent), session.resumeCommand)}
                                 aria-label={`Copy resume command for session ${shortId(session.sessionId)}`}
                               >
                                 RESUME
@@ -443,7 +448,7 @@ function ProjectName({ path }: { path: string }): ReactNode {
   );
 }
 
-function GroupTable({ title, groups, metric, now, name, path }: { title: string; groups: Group[]; metric: Metric; now: number; name: (value: string) => string; path?: boolean }): ReactNode {
+function GroupTable({ title, groups, metric, now, name, path, agent }: { title: string; groups: Group[]; metric: Metric; now: number; name: (value: string) => string; path?: boolean; agent?: boolean }): ReactNode {
   const ranked = rankGroups(groups, metric);
   return (
     <Panel title={title} meta={`${groups.length}`}>
@@ -465,13 +470,24 @@ function GroupTable({ title, groups, metric, now, name, path }: { title: string;
             <tbody>
               {ranked.map(({ item, share }) => (
                 <tr key={item.name} className="border-b border-line/40">
-                  <td className={CELL} title={item.name}>{path ? <ProjectName path={name(item.name)} /> : name(item.name)}</td>
+                  <td className={CELL} title={agent ? name(item.name) : item.name}>
+                    {path ? (
+                      <ProjectName path={name(item.name)} />
+                    ) : agent ? (
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <AgentGlyph agent={item.name} />
+                        <span className="truncate">{name(item.name)}</span>
+                      </span>
+                    ) : (
+                      name(item.name)
+                    )}
+                  </td>
                   <td className="px-1.5" title={`${share.toFixed(1)}%`}>
                     <Bar value={share} />
                   </td>
                   <td className={cx(CELL, 'text-right')} title={usageTitle(item.usage)}>{tokens(freshTokens(item.usage))}</td>
                   <td className={cx(CELL, 'text-right')} title={usageTitle(item.usage)}>{tokens(cacheTokens(item.usage))}</td>
-                  <td className={cx(CELL, 'text-right')}>{usd(item.cost, item.costPartial)}</td>
+                  <td className={cx(CELL, 'text-right')} title={item.cost === null ? NO_COST : undefined}>{usd(item.cost, item.costPartial)}</td>
                   <td className={cx(CELL, 'text-right text-muted')} title={`last active ${clockTime(item.lastAt)}`}>{item.lastAt ? since(item.lastAt, now) : '—'}</td>
                 </tr>
               ))}

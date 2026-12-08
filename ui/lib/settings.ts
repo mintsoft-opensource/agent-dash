@@ -46,8 +46,6 @@ export interface Settings {
   systemSampling: boolean;
   /** Show the CPU, memory and network strip on the Sessions tab. */
   systemStrip: boolean;
-  /** Session sources (the `agent` of a session) that are switched off. */
-  disabledSources: string[];
 }
 
 export const THEMES: Theme[] = ['phosphor', 'amber', 'matrix'];
@@ -61,8 +59,6 @@ export const MIN_BUSY_SECONDS = [10, 30, 60, 120, 300];
 export const ERROR_STREAKS = [3, 5, 10];
 export const BUDGET_WARN_PERCENTS = [50, 75, 90];
 export const MAX_MONEY = 1_000_000;
-/** Session sources the app can read. Other agent CLIs are not supported yet. */
-export const SOURCES: { id: string; label: string; note: string }[] = [{ id: 'claude', label: 'Claude Code', note: 'Sessions, transcripts, skills and agents of the Claude Code folder' }];
 
 const STORAGE_KEY = 'agent-dash.settings';
 const LEGACY_STORAGE_KEY = 'agent-gui.settings';
@@ -95,7 +91,6 @@ export const DEFAULT_SETTINGS: Settings = {
   budgetWarnPercent: 75,
   systemSampling: true,
   systemStrip: true,
-  disabledSources: [],
 };
 
 /** An amount of money as typed by a person: a finite number from 0 to `MAX_MONEY`, in whole cents. */
@@ -111,7 +106,6 @@ export function sanitize(input: unknown): Settings {
   const flag = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback);
   const pick = <T>(value: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(value as T) ? (value as T) : fallback);
   const time = (value: unknown, fallback: string) => (typeof value === 'string' && TIME.test(value) ? value : fallback);
-  const known = SOURCES.map((source) => source.id);
   return {
     intervalMs: pick(raw.intervalMs, INTERVALS, base.intervalMs),
     theme: pick(raw.theme, THEMES, base.theme),
@@ -139,13 +133,7 @@ export function sanitize(input: unknown): Settings {
     budgetWarnPercent: pick(raw.budgetWarnPercent, BUDGET_WARN_PERCENTS, base.budgetWarnPercent),
     systemSampling: flag(raw.systemSampling, base.systemSampling),
     systemStrip: flag(raw.systemStrip, base.systemStrip),
-    disabledSources: Array.isArray(raw.disabledSources) ? known.filter((id) => (raw.disabledSources as unknown[]).includes(id)) : base.disabledSources,
   };
-}
-
-/** Sessions of the sources that are switched on. */
-export function enabledSessions<T extends { agent: string }>(sessions: T[], settings: Pick<Settings, 'disabledSources'>): T[] {
-  return settings.disabledSources.length ? sessions.filter((session) => !settings.disabledSources.includes(session.agent)) : sessions;
 }
 
 let current: Settings = DEFAULT_SETTINGS;

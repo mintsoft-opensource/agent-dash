@@ -1,17 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { budgetLevel, budgetLines, budgetNotices, budgetText, worstLevel } from './budget';
 import { enabledNotices, inQuietHours, minutesOf, mutedReason, watchSessions } from './notify';
-import { DEFAULT_SETTINGS, MAX_MONEY, enabledSessions, money, sanitize } from './settings';
+import { DEFAULT_SETTINGS, MAX_MONEY, money, sanitize } from './settings';
 import { readStored, type KeyValueStore } from './storage';
 import type { Session } from './types';
 import { compareVersions, parseVersion, readRelease } from './update';
 
 const usage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 });
 const session = (id: string, patch: Partial<Session> = {}): Session => ({
-  agent: 'claude', pid: 100, sessionId: id, name: id, title: null, cwd: `/home/u/${id}`, branch: null, status: 'idle', statusSince: null,
+  agent: 'claude', key: `claude:${id}`, pid: 100, sessionId: id, name: id, title: null, cwd: `/home/u/${id}`, branch: null, status: 'idle', statusInferred: false, statusSince: null,
   startedAt: 0, version: '2.1.0', kind: 'interactive', entrypoint: 'cli', model: 'claude-opus-5-5', usage: usage(), cost: null,
   costPartial: false, contextTokens: null, contextWindow: 200_000, lastActivity: null, prompts: 0, tools: 0, toolErrors: 0, errorStreak: 0, subagents: 0, subagentUsage: usage(), subagentCost: null, subagentCostPartial: false,
-  permissionMode: null, effort: null, awaySummary: null, lastPrompt: null, transcript: true, ...patch,
+  permissionMode: null, effort: null, awaySummary: null, lastPrompt: null, transcript: true, resumeCommand: `claude --resume ${id}`, ...patch,
 });
 
 /** A `localStorage` stand-in backed by a map. */
@@ -63,17 +63,12 @@ describe('settings', () => {
   });
 
   it('keeps valid new settings and replaces the rest', () => {
-    const kept = sanitize({ density: 'compact', fontScale: 1.25, accent: 'cyan', reduceMotion: true, minBusySec: 120, errorStreak: 5, costThreshold: '12.5', quietHours: true, quietFrom: '23:30', quietTo: '06:15', chime: true, budgetDaily: 50, budgetMonthly: 900.004, budgetWarnPercent: 90, disabledSources: ['claude', 'nope', 3] });
-    expect(kept).toEqual({ ...DEFAULT_SETTINGS, density: 'compact', fontScale: 1.25, accent: 'cyan', reduceMotion: true, minBusySec: 120, errorStreak: 5, costThreshold: 12.5, quietHours: true, quietFrom: '23:30', quietTo: '06:15', chime: true, budgetDaily: 50, budgetMonthly: 900, budgetWarnPercent: 90, disabledSources: ['claude'] });
-    const replaced = sanitize({ density: 'tiny', fontScale: 3, accent: 'amber', minBusySec: 7, errorStreak: 1, costThreshold: 0, quietFrom: '24:00', quietTo: '8:00', budgetDaily: -5, budgetWarnPercent: 10, language: 'xx', disabledSources: 'claude' });
+    const kept = sanitize({ density: 'compact', fontScale: 1.25, accent: 'cyan', reduceMotion: true, minBusySec: 120, errorStreak: 5, costThreshold: '12.5', quietHours: true, quietFrom: '23:30', quietTo: '06:15', chime: true, budgetDaily: 50, budgetMonthly: 900.004, budgetWarnPercent: 90 });
+    expect(kept).toEqual({ ...DEFAULT_SETTINGS, density: 'compact', fontScale: 1.25, accent: 'cyan', reduceMotion: true, minBusySec: 120, errorStreak: 5, costThreshold: 12.5, quietHours: true, quietFrom: '23:30', quietTo: '06:15', chime: true, budgetDaily: 50, budgetMonthly: 900, budgetWarnPercent: 90 });
+    const replaced = sanitize({ density: 'tiny', fontScale: 3, accent: 'amber', minBusySec: 7, errorStreak: 1, costThreshold: 0, quietFrom: '24:00', quietTo: '8:00', budgetDaily: -5, budgetWarnPercent: 10, language: 'xx' });
     expect(replaced).toEqual(DEFAULT_SETTINGS);
   });
 
-  it('hides the sessions of a source that is switched off', () => {
-    const sessions = [{ agent: 'claude', id: 1 }, { agent: 'codex', id: 2 }];
-    expect(enabledSessions(sessions, { disabledSources: [] })).toBe(sessions);
-    expect(enabledSessions(sessions, { disabledSources: ['claude'] })).toEqual([{ agent: 'codex', id: 2 }]);
-  });
 });
 
 describe('notification rules', () => {
@@ -83,17 +78,17 @@ describe('notification rules', () => {
     const first = watchSessions(null, [session('a', { errorStreak: 5 }), session('b', { errorStreak: 1 })], at);
     expect(first.notices).toEqual([]);
     const second = watchSessions(first.watches, [session('a', { errorStreak: 6 }), session('b', { errorStreak: 3 })], at + 2000);
-    expect(second.notices.map((notice) => [notice.kind, notice.sessionId, notice.title])).toEqual([['errors', 'b', 'b: 3 tool calls failed in a row']]);
+    expect(second.notices.map((notice) => [notice.kind, notice.key, notice.title])).toEqual([['errors', 'claude:b', 'b: 3 tool calls failed in a row']]);
     const third = watchSessions(second.watches, [session('a', { errorStreak: 0 }), session('b', { errorStreak: 4 })], at + 4000);
     expect(third.notices).toEqual([]);
     const again = watchSessions(third.watches, [session('a', { errorStreak: 5 }), session('b', { errorStreak: 4 })], at + 6000, { errorStreak: 5 });
-    expect(again.notices.map((notice) => notice.sessionId)).toEqual(['a']);
+    expect(again.notices.map((notice) => notice.key)).toEqual(['claude:a']);
   });
 
   it('notifies when a session crosses the cost threshold while it is watched', () => {
     const first = watchSessions(null, [session('a', { cost: 4 }), session('rich', { cost: 90 })], at, { costThreshold: 5 });
     const second = watchSessions(first.watches, [session('a', { cost: 5.2 }), session('rich', { cost: 95 }), session('resumed', { cost: 40 })], at + 2000, { costThreshold: 5 });
-    expect(second.notices.map((notice) => [notice.kind, notice.sessionId])).toEqual([['cost', 'a']]);
+    expect(second.notices.map((notice) => [notice.kind, notice.key])).toEqual([['cost', 'claude:a']]);
     expect(second.notices[0].title).toBe('a passed est. $5.00');
     expect(watchSessions(second.watches, [session('a', { cost: 9 })], at + 4000, { costThreshold: 5 }).notices).toEqual([]);
     expect(watchSessions(first.watches, [session('a', { cost: 500 })], at + 2000).notices).toEqual([]);
@@ -108,7 +103,7 @@ describe('notification rules', () => {
   });
 
   it('switches every kind on and off', () => {
-    const notices = (['waiting', 'finished', 'errors', 'cost', 'budget'] as const).map((kind) => ({ kind, sessionId: kind, title: '', body: '' }));
+    const notices = (['waiting', 'finished', 'errors', 'cost', 'budget'] as const).map((kind) => ({ kind, key: kind, title: '', body: '' }));
     expect(enabledNotices(notices, { notifyWaiting: true, notifyFinished: true }).map((notice) => notice.kind)).toEqual(['waiting', 'finished']);
     expect(enabledNotices(notices, { notifyWaiting: false, notifyFinished: false, notifyErrors: true, notifyCost: true, notifyBudget: true }).map((notice) => notice.kind)).toEqual(['errors', 'cost', 'budget']);
   });

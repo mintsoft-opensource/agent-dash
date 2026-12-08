@@ -1,12 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { resumeCommand, since } from '@/lib/format';
+import { agentLabel } from '@/lib/agents';
+import { resumeTitle, since } from '@/lib/format';
 import type { AgentLink } from '@/lib/link';
 import type { RecentSession } from '@/lib/types';
 import { Panel, button, cx } from './ui';
 import { MiddleEllipsis } from './MiddleEllipsis';
-import { Chevron, Icon } from './icons';
+import { AgentGlyph, Chevron, Icon } from './icons';
 
 const SMALL_BUTTON = cx(button('quiet'), 'flex items-center gap-1 px-2 py-[3px] text-[10px]');
 
@@ -23,7 +24,7 @@ interface Props {
   onError: (message: string) => void;
 }
 
-/** Sessions that ended, newest first, from Claude Code's prompt history. */
+/** Sessions that ended, newest first, from the agent CLIs' prompt histories. */
 export function RecentList({ link, filter, runningKey, now, collapsed, onToggle, onCopy, onError }: Props) {
   const [rows, setRows] = useState<RecentSession[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,11 +75,13 @@ export function RecentList({ link, filter, runningKey, now, collapsed, onToggle,
           {rows?.length === 0 && <p className="text-[11px] text-muted">{filter.trim() ? 'No ended session matches the filter.' : 'No ended sessions in the prompt history yet.'}</p>}
           <ul className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:thin]" aria-label="Recently ended sessions">
             {rows?.map((row) => {
-              const expanded = open === row.sessionId;
+              const expanded = open === row.key;
+              const resume = row.transcript ? row.resumeCommand : null;
               return (
-                <li key={row.sessionId} className={cx('min-w-0 overflow-hidden rounded-[5px] border px-2 py-[5px]', expanded ? 'border-line-strong bg-fg/5' : 'border-transparent hover:bg-fg/5')}>
-                  <button className="block w-full min-w-0 cursor-pointer text-left" onClick={() => setOpen(expanded ? null : row.sessionId)} aria-expanded={expanded} title={`${row.project}\n${row.prompts} prompt${row.prompts === 1 ? '' : 's'}`}>
-                    <span className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-2">
+                <li key={row.key} className={cx('min-w-0 overflow-hidden rounded-[5px] border px-2 py-[5px]', expanded ? 'border-line-strong bg-fg/5' : 'border-transparent hover:bg-fg/5')}>
+                  <button className="block w-full min-w-0 cursor-pointer text-left" onClick={() => setOpen(expanded ? null : row.key)} aria-expanded={expanded} title={`${agentLabel(row.agent)} · ${row.project}\n${row.prompts} prompt${row.prompts === 1 ? '' : 's'}`}>
+                    <span className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-2">
+                      <AgentGlyph agent={row.agent} />
                       <span className="truncate text-[11.5px]">{row.name}</span>
                       <span className="text-[10px] whitespace-nowrap text-muted tabular-nums">{since(row.at, now)} ago</span>
                     </span>
@@ -91,8 +94,8 @@ export function RecentList({ link, filter, runningKey, now, collapsed, onToggle,
                   </button>
                   {expanded && (
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      <button className={SMALL_BUTTON} disabled={!row.transcript} onClick={() => onCopy(resumeCommand(row.sessionId), 'Resume command')} title={row.transcript ? 'Copy `claude --resume <id>`' : 'The transcript file is gone'}><Icon name="copy" size={11} />COPY RESUME</button>
-                      <button className={SMALL_BUTTON} onClick={() => void link.openRecent(row.sessionId).catch((reason) => onError(String(reason)))} title="Show the project folder"><Icon name="folder" size={11} />FOLDER</button>
+                      <button className={SMALL_BUTTON} disabled={!resume} onClick={() => resume && onCopy(resume, 'Resume command')} title={row.transcript ? resumeTitle(agentLabel(row.agent), row.resumeCommand) : 'The transcript file is gone'}><Icon name="copy" size={11} />COPY RESUME</button>
+                      <button className={SMALL_BUTTON} onClick={() => void link.openRecent(row.key).catch((reason) => onError(String(reason)))} title="Show the project folder"><Icon name="folder" size={11} />FOLDER</button>
                     </div>
                   )}
                 </li>

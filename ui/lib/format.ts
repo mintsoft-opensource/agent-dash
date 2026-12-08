@@ -40,9 +40,36 @@ export function clockTime(unixMillis: number | null): string {
   return sameDay ? date.toTimeString().slice(0, 8) : `${date.toISOString().slice(0, 10)} ${date.toTimeString().slice(0, 5)}`;
 }
 
+/** The mark Rust puts after a model id whose long-context prices applied. */
+export const LONG_TIER = '[long]';
+
+/** A model id without `claude-`, a date suffix or the long-context mark; that mark reads " · long". */
 export function shortModel(model: string | null): string {
   if (!model) return '—';
-  return model.replace(/^claude-/, '').replace(/-(\d{8})$/, '');
+  const long = model.endsWith(LONG_TIER);
+  const base = (long ? model.slice(0, -LONG_TIER.length) : model).replace(/^claude-/, '').replace(/-(\d{8})$/, '');
+  return long ? `${base} · long` : base;
+}
+
+/** A price list line's model: "gpt-6-astra · over 272K input" for a long-context line. */
+export function priceModel(row: { model: string; longAbove: number | null }): string {
+  const base = shortModel(row.model.endsWith(LONG_TIER) ? row.model.slice(0, -LONG_TIER.length) : row.model);
+  return row.longAbove === null ? base : `${base} · over ${tokens(row.longAbove)} input`;
+}
+
+/** A price in dollars per million tokens; "—" where the vendor does not bill it. */
+export function priceCell(value: number | null): string {
+  return value === null ? '—' : value.toFixed(2);
+}
+
+export const NO_CACHE_WRITE = 'The vendor does not bill cache writes';
+
+/** Why a cost reads "—". */
+export const NO_COST = 'No estimate: the model has no list price, or the tool records no tokens';
+
+/** The title of a resume button: the command, or why there is none. */
+export function resumeTitle(agentLabel: string, command: string | null): string {
+  return command ? `Copy \`${command}\`` : `${agentLabel} has no resume command`;
 }
 
 export function shortPath(path: string): string {
@@ -51,8 +78,4 @@ export function shortPath(path: string): string {
   const windows = /^[A-Za-z]:\\Users\\[^\\]+/i.exec(path);
   if (windows) return `~${path.slice(windows[0].length)}`;
   return path;
-}
-
-export function resumeCommand(sessionId: string): string {
-  return `claude --resume ${sessionId}`;
 }

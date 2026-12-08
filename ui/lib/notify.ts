@@ -9,8 +9,8 @@ export type NoticeKind = 'waiting' | 'finished' | 'errors' | 'cost' | 'budget';
 
 export interface Notice {
   kind: NoticeKind;
-  /** The session the notice is about; empty for a budget notice. */
-  sessionId: string;
+  /** The key of the session the notice is about; empty for a budget notice. */
+  key: string;
   title: string;
   body: string;
 }
@@ -49,13 +49,13 @@ export function watchSessions(watches: Watches | null, sessions: Session[], at: 
   const notices: Notice[] = [];
   for (const session of sessions) {
     const tone = statusTone(session.status);
-    const before = watches?.get(session.sessionId);
+    const before = watches?.get(session.key);
     const cost = session.cost ?? 0;
     let busySince = before?.busySince ?? null;
     if (tone === 'busy') busySince ??= before ? at : Math.min(at, session.statusSince ?? at);
     else if (tone === 'idle') busySince = null;
     if (watches) {
-      const push = (kind: NoticeKind, title: string, body: string) => notices.push({ kind, sessionId: session.sessionId, title, body });
+      const push = (kind: NoticeKind, title: string, body: string) => notices.push({ kind, key: session.key, title, body });
       if (tone === 'waiting' && before?.tone !== 'waiting') push('waiting', `${session.name} needs your input`, describe(session));
       else if (tone === 'idle' && before?.tone === 'busy' && before.busySince !== null && at - before.busySince >= minBusyMs) {
         push('finished', `${session.name} finished`, `${describe(session)} · worked ${duration((at - before.busySince) / 1000)}`);
@@ -67,7 +67,7 @@ export function watchSessions(watches: Watches | null, sessions: Session[], at: 
         push('cost', `${session.name} passed est. ${usd(costThreshold)}`, `${describe(session)} · est. ${usd(cost, session.costPartial)} at API list prices`);
       }
     }
-    next.set(session.sessionId, { tone, busySince, errorStreak: session.errorStreak, cost });
+    next.set(session.key, { tone, busySince, errorStreak: session.errorStreak, cost });
   }
   return { watches: next, notices };
 }

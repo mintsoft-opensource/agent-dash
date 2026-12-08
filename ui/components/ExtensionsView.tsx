@@ -1,19 +1,23 @@
 'use client';
 
 import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { agentLabel, agentShort } from '@/lib/agents';
 import { clockTime, shortPath } from '@/lib/format';
 import {
   collapsedByDefault,
   counts,
+  extensionAgents,
   filterExtensions,
   groupExtensions,
   lastUsedText,
   moveSelection,
+  ownerNote,
   rowKey,
   scopeLabel,
   sortExtensions,
   uninstallHint,
   usageMap,
+  usedBy,
   visibleRows,
   type ExtensionGroup,
   type ExtensionSort,
@@ -25,7 +29,7 @@ import type { AgentLink } from '@/lib/link';
 import type { Extension, TrashItem } from '@/lib/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Panel, Pill, button, caption, cx, fieldInput } from './ui';
-import { Chevron, Icon } from './icons';
+import { AgentGlyph, Chevron, Icon } from './icons';
 
 const KINDS: [KindFilter, string][] = [['all', 'ALL'], ['skill', 'SKILLS'], ['agent', 'AGENTS']];
 const SCOPES: ScopeFilter[] = ['all', 'user', 'project', 'plugin'];
@@ -59,6 +63,8 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
   const [filter, setFilter] = useState('');
   const [kind, setKind] = useState<KindFilter>('all');
   const [scope, setScope] = useState<ScopeFilter>('all');
+  /** The tool chip that is on; null is every tool. */
+  const [agent, setAgent] = useState<string | null>(null);
   const [unused, setUnused] = useState(false);
   const [sort, setSort] = useState<ExtensionSort>('name');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -94,7 +100,10 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
   }, [uses]);
 
   const usage = useMemo(() => (uses ? usageMap(items ?? [], uses) : null), [items, uses]);
-  const rows = useMemo(() => filterExtensions(items ?? [], filter, kind, scope, unused ? usage : null), [items, filter, kind, scope, unused, usage]);
+  const tools = useMemo(() => extensionAgents(items ?? []), [items]);
+  // A chosen tool that no longer loads anything falls back to every tool.
+  const tool = agent !== null && tools.some((item) => item.id === agent) ? agent : null;
+  const rows = useMemo(() => filterExtensions(items ?? [], filter, kind, scope, unused ? usage : null, tool), [items, filter, kind, scope, unused, usage, tool]);
   const groups = useMemo(() => groupExtensions(sortExtensions(rows, sort, usage), usage, sort), [rows, sort, usage]);
   const pluginGroups = groups.filter((group) => group.scope === 'plugin').length;
   const isCollapsed = useCallback(
@@ -177,6 +186,7 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
     setFilter('');
     setKind('all');
     setScope('all');
+    setAgent(null);
     setUnused(false);
   };
 
@@ -217,6 +227,24 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
               <button key={option} className={button(scope === option ? 'on' : 'quiet')} aria-pressed={scope === option} onClick={() => setScope(option)}>{option.toUpperCase()}</button>
             ))}
           </div>
+          {tools.length > 1 && (
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
+              <span className={cx(caption, 'ml-1')}>TOOL</span>
+              <button className={button(tool === null ? 'on' : 'quiet')} aria-pressed={tool === null} onClick={() => setAgent(null)}>ALL</button>
+              {tools.map((item) => (
+                <button
+                  key={item.id}
+                  className={cx(button(tool === item.id ? 'on' : 'quiet'), 'flex items-center gap-1 px-2')}
+                  aria-pressed={tool === item.id}
+                  title={`${agentLabel(item.id)} loads ${item.count}`}
+                  onClick={() => setAgent(item.id)}
+                >
+                  <AgentGlyph agent={item.id} />
+                  {agentShort(item.id).toUpperCase()}
+                </button>
+              ))}
+            </div>
+          )}
           <button
             className={button(unused ? 'on' : 'quiet')}
             aria-pressed={unused}
@@ -351,6 +379,7 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
           }}
         >
           <p>Remove <b>{pending.name}</b> ({scopeLabel(pending)}) from Claude Code?</p>
+          {usedBy(pending).length > 1 && <p className="text-[11px] text-amber">{usedBy(pending).filter((id) => id !== 'claude').map(agentLabel).join(', ')} load{usedBy(pending).length === 2 ? 's' : ''} it from the same folder and lose{usedBy(pending).length === 2 ? 's' : ''} it too.</p>}
           <p className="text-[11px] break-all text-muted select-text">{pending.path}</p>
           {pending.linkTarget && <p className="text-[11px] text-muted">This is a link. Only the link moves; <span className="break-all">{pending.linkTarget}</span> stays.</p>}
           <p className="text-[11px] text-muted">It goes to the trash and can be restored.</p>
@@ -394,6 +423,8 @@ function Row({ item, usage, now, busy, selected, expanded, rowRef, onToggle, onD
   const last = usage ? lastUsedText(found?.lastUsed, now) : '…';
   const plugin = item.scope === 'plugin';
   const scopeTag = plugin ? 'PLUGIN' : item.scope === 'project' ? 'PROJECT' : 'USER';
+  const tools = usedBy(item);
+  const owned = ownerNote(item);
   const deleteButton = item.removable && (
     <button
       className={cx(button('crit'), SMALL_BUTTON, !expanded && 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100')}
@@ -412,9 +443,17 @@ function Row({ item, usage, now, busy, selected, expanded, rowRef, onToggle, onD
     <div ref={rowRef} role="listitem" className={cx('group border-b border-phosphor/5 text-[11.5px]', (selected || expanded) && 'bg-phosphor/5', selected && 'outline outline-1 -outline-offset-1 outline-phosphor/40')}>
       <div className={cx(COLUMNS, 'h-[26px] cursor-pointer hover:bg-phosphor/5')} onClick={onToggle} aria-expanded={expanded}>
         <span className={KIND_TEXT[item.kind]}>{item.kind}</span>
-        <span className="min-w-0 truncate" title={item.name}>
-          {item.name}
-          {item.linkTarget && <span className="ml-1.5 text-[9px] tracking-[0.15em] text-muted">LINK</span>}
+        <span className="flex min-w-0 items-center gap-1.5" title={tools.length > 1 ? `${item.name}\nUsed by ${tools.map(agentLabel).join(', ')}` : item.name}>
+          <span className="min-w-0 truncate">
+            {item.name}
+            {item.linkTarget && <span className="ml-1.5 text-[9px] tracking-[0.15em] text-muted">LINK</span>}
+          </span>
+          {tools.length > 1 && (
+            <span className="flex shrink-0 items-center text-muted" aria-label={`Used by ${tools.map(agentLabel).join(', ')}`}>
+              {tools.slice(0, 3).map((id) => <AgentGlyph key={id} agent={id} />)}
+              {tools.length > 3 && <span className="text-[9.5px] tabular-nums">+{tools.length - 3}</span>}
+            </span>
+          )}
         </span>
         <span className="min-w-0">
           <Pill className="text-[9px]! tracking-[0.15em] text-muted" title={scopeLabel(item)}>{scopeTag}</Pill>
@@ -422,7 +461,7 @@ function Row({ item, usage, now, busy, selected, expanded, rowRef, onToggle, onD
         <span className={cx('min-w-0 truncate text-[10.5px] text-muted', HIDE_NARROW)} title={item.description ?? undefined}>{item.description ?? ''}</span>
         <span className={cx('text-right tabular-nums', found ? 'text-fg' : 'text-muted')}>{count}</span>
         <span className={cx('text-right tabular-nums', found ? 'text-fg' : 'text-muted')} title={found ? clockTime(found.lastUsed) : undefined}>{last}</span>
-        <span className="flex justify-end">{!expanded && deleteButton}</span>
+        <span className="flex justify-end">{!expanded && (deleteButton || (owned && <span className="truncate text-[9.5px] tracking-[0.1em] text-muted" title={owned}>{agentShort(item.agent).toUpperCase()}</span>))}</span>
       </div>
       {expanded && (
         <div className="grid gap-1.5 px-1.5 pt-1 pb-2.5 pl-[calc(6ch+1.25rem)] text-[11px]">
@@ -430,6 +469,15 @@ function Row({ item, usage, now, busy, selected, expanded, rowRef, onToggle, onD
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-[10.5px]">
             <dt className={caption}>SCOPE</dt>
             <dd className="truncate" title={item.owner}>{scopeLabel(item)}</dd>
+            <dt className={caption}>USED BY</dt>
+            <dd className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
+              {tools.map((id) => (
+                <span key={id} className="flex items-center gap-1">
+                  <AgentGlyph agent={id} />
+                  {agentLabel(id)}
+                </span>
+              ))}
+            </dd>
             <dt className={caption}>PATH</dt>
             <dd className="truncate text-muted select-text" title={item.path}>{item.path}</dd>
             {item.linkTarget && (
@@ -445,6 +493,7 @@ function Row({ item, usage, now, busy, selected, expanded, rowRef, onToggle, onD
           </dl>
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             {deleteButton}
+            {owned && <span className="text-[10.5px] text-muted">{owned}</span>}
             {plugin && (
               <>
                 <button className={cx(button('quiet'), SMALL_BUTTON)} onClick={() => onCopy(uninstallHint(item.owner), 'Uninstall command')} title={uninstallHint(item.owner)}>

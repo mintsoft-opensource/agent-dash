@@ -7,15 +7,21 @@ export interface Usage {
 }
 
 export interface Session {
-  /** The agent CLI the session belongs to; only "claude" for now. */
+  /** The agent CLI the session belongs to (`claude`, `codex`, …): a provider id. */
   agent: string;
-  pid: number;
+  /** `<agent>:<session id>`: the identity of a running session everywhere in the app. */
+  key: string;
+  /** Null for tools whose sessions are not tied to a process the app can see. */
+  pid: number | null;
+  /** The tool's own id; for display and search only. */
   sessionId: string;
   name: string;
   title: string | null;
   cwd: string;
   branch: string | null;
   status: string;
+  /** The monitor guessed the status from the session file instead of reading it from the tool. */
+  statusInferred: boolean;
   statusSince: number | null;
   startedAt: number | null;
   version: string | null;
@@ -41,6 +47,8 @@ export interface Session {
   awaySummary: string | null;
   lastPrompt: string | null;
   transcript: boolean;
+  /** The command that continues the session; null for tools that have none. */
+  resumeCommand: string | null;
 }
 
 export type SubagentState = 'running' | 'finished' | 'unknown';
@@ -57,10 +65,25 @@ export interface Subagent {
   lastActivity: number | null;
 }
 
+/** An agent CLI the app knows, in display order. */
+export interface ProviderInfo {
+  id: string;
+  /** The tool's data folder exists on this machine. */
+  found: boolean;
+  /** Where the tool keeps its data, whether or not the folder exists. */
+  dataDir: string | null;
+  /** Switched on in the settings; a tool that is off is not read at all. */
+  enabled: boolean;
+  /** Running sessions in this snapshot. */
+  sessions: number;
+}
+
 export interface Snapshot {
   at: number;
   configDir: string | null;
+  /** At least one enabled provider was found. */
   found: boolean;
+  providers: ProviderInfo[];
   sessions: Session[];
 }
 
@@ -83,6 +106,10 @@ export type ExtensionScope = 'user' | 'project' | 'plugin';
 
 export interface Extension {
   id: string;
+  /** The agent CLI this entry was found under. */
+  agent: string;
+  /** Every agent CLI that loads it: more than one for a skill in a folder several tools share. */
+  usedBy: string[];
   kind: ExtensionKind;
   name: string;
   description: string | null;
@@ -228,6 +255,9 @@ export interface SessionDetailData {
 }
 
 export interface RecentSession {
+  agent: string;
+  /** `<agent>:<session id>`. */
+  key: string;
   sessionId: string;
   project: string;
   name: string;
@@ -237,6 +267,8 @@ export interface RecentSession {
   title: string | null;
   /** `false` when the transcript file is gone, so the session can no longer be resumed. */
   transcript: boolean;
+  /** The command that continues the session; null for tools that have none. */
+  resumeCommand: string | null;
 }
 
 /** Preferences Rust keeps, because it needs them before the page has loaded. */
@@ -246,6 +278,8 @@ export interface WindowPrefs {
   startMinimized: boolean;
   closeToTray: boolean;
   alwaysOnTop: boolean;
+  /** Ids of the agent CLIs that are switched off. */
+  disabledAgents: string[];
 }
 
 export interface AppInfo {
@@ -269,12 +303,16 @@ export interface AppInfo {
 
 /** US dollars per million tokens. */
 export interface PriceRow {
+  /** The model id; a long-context line ends with `[long]`. */
   model: string;
   input: number;
   output: number;
   cacheRead: number;
-  cacheWrite5m: number;
-  cacheWrite1h: number;
+  /** Null where the vendor does not bill cache writes. */
+  cacheWrite5m: number | null;
+  cacheWrite1h: number | null;
+  /** On a long-context line: the input tokens a request must exceed for these prices to apply. */
+  longAbove: number | null;
 }
 
 export type AppLinkId = 'repository' | 'releases' | 'issues';

@@ -8,6 +8,21 @@ export const LAMP: Record<Tone, string> = {
   other: 'bg-muted/60',
 };
 
+/** The same lamps drawn hollow, for a status the monitor estimated from the session file. */
+const HOLLOW: Record<Tone, string> = {
+  waiting: 'border-[1.5px] border-amber animate-blink-fast',
+  busy: 'border-[1.5px] border-work animate-blink',
+  idle: 'border-[1.5px] border-ice/80',
+  other: 'border-[1.5px] border-muted/60',
+};
+
+export const INFERRED_TITLE = 'Status estimated from the session file';
+
+/** The lamp classes of a session's status: filled when the tool reported it, hollow when it was estimated. */
+export function lamp(tone: Tone, inferred: boolean): string {
+  return inferred ? HOLLOW[tone] : LAMP[tone];
+}
+
 export const STATUS_TEXT: Record<Tone, string> = {
   waiting: 'text-amber',
   busy: 'text-work',
