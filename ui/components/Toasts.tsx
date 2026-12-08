@@ -47,16 +47,16 @@ export function useToasts() {
 
 export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number) => void }) {
   return (
-    <div className="fixed right-[18px] bottom-[34px] z-70 grid max-w-[min(520px,calc(100vw-36px))] gap-1.5" aria-live="polite">
+    <div className="fixed right-4 bottom-10 z-70 grid max-w-[min(520px,calc(100vw-32px))] gap-2" aria-live="polite">
       {toasts.map((toast) => (
         <button
           key={toast.id}
           role={toast.ok ? 'status' : 'alert'}
-          className={cx('grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2 rounded-md border bg-surface px-3.5 py-2.5 text-left break-words shadow-lg select-text', toast.ok ? 'border-ok/60 text-fg' : 'border-red text-red')}
+          className={cx('pop grid animate-rise cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 rounded-md px-3.5 py-2.5 text-left text-sm break-words select-text', toast.ok ? 'text-fg' : 'border-red/60! text-red')}
           onClick={() => onDismiss(toast.id)}
           title="Dismiss"
         >
-          <Icon name={toast.ok ? 'check' : 'error'} size={14} className={cx('mt-px', toast.ok && 'text-ok')} />
+          <Icon name={toast.ok ? 'check' : 'error'} size={15} className={cx('mt-[3px]', toast.ok && 'text-ok')} />
           <span className="min-w-0">{toast.message}</span>
         </button>
       ))}

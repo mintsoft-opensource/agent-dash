@@ -124,7 +124,7 @@ export function groupExtensions(items: Extension[], usage: UsageMap | null, sort
     const key = `${item.scope}:${item.scope === 'user' ? '' : item.owner}`;
     let group = groups.get(key);
     if (!group) {
-      const label = item.scope === 'user' ? 'USER' : item.scope === 'project' ? item.owner : pluginName(item.owner);
+      const label = item.scope === 'user' ? 'User' : item.scope === 'project' ? item.owner : pluginName(item.owner);
       group = { key, scope: item.scope, label, plugin: item.scope === 'plugin' ? item.owner : null, items: [], uses: 0, lastUsed: 0 };
       groups.set(key, group);
     }

@@ -5,7 +5,7 @@ import { Dialog, Kbd, button, caption } from './ui';
 
 export const SHORTCUTS: { group: string; items: [string[], string][] }[] = [
   {
-    group: 'EVERYWHERE',
+    group: 'Everywhere',
     items: [
       [['Ctrl', 'K'], 'Command palette (⌘K on macOS)'],
       [['1'], 'Sessions'],
@@ -19,7 +19,7 @@ export const SHORTCUTS: { group: string; items: [string[], string][] }[] = [
     ],
   },
   {
-    group: 'SESSIONS',
+    group: 'Sessions',
     items: [
       [['↑', '↓'], 'Select the previous or next session'],
       [['c'], "Copy the session's resume command, for tools that have one"],
@@ -41,16 +41,16 @@ export function HelpOverlay({ onClose }: { onClose: () => void }) {
   }, [onClose]);
 
   return (
-    <Dialog title="KEYBOARD SHORTCUTS" wide onClose={onClose}>
-      <div className="grid gap-4 sm:grid-cols-2">
+    <Dialog title="Keyboard shortcuts" wide onClose={onClose}>
+      <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
         {SHORTCUTS.map((section) => (
           <div key={section.group}>
             <p className={caption}>{section.group}</p>
-            <dl className="mt-1.5 grid gap-1.5">
+            <dl className="mt-2 grid gap-2">
               {section.items.map(([keys, text]) => (
-                <div key={text} className="flex items-baseline gap-2.5 text-[11.5px]">
-                  <dt className="flex w-[11ch] shrink-0 gap-1">{keys.map((key) => <Kbd key={key}>{key}</Kbd>)}</dt>
-                  <dd>{text}</dd>
+                <div key={text} className="flex items-baseline gap-3 text-xs">
+                  <dt className="flex w-[76px] shrink-0 gap-1">{keys.map((key) => <Kbd key={key}>{key}</Kbd>)}</dt>
+                  <dd className="text-soft">{text}</dd>
                 </div>
               ))}
             </dl>
@@ -58,7 +58,7 @@ export function HelpOverlay({ onClose }: { onClose: () => void }) {
         ))}
       </div>
       <div className="mt-1 flex justify-end">
-        <button className={button()} onClick={onClose} autoFocus>CLOSE</button>
+        <button className={button('primary')} onClick={onClose} autoFocus>Close</button>
       </div>
     </Dialog>
   );

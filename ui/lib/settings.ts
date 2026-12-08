@@ -62,13 +62,16 @@ export const MAX_MONEY = 1_000_000;
 
 const STORAGE_KEY = 'agent-dash.settings';
 const LEGACY_STORAGE_KEY = 'agent-gui.settings';
+const REVISION_KEY = 'agent-dash.settings-revision';
+/** Goes up when a default changes in a way that settings saved earlier should follow once. */
+export const SETTINGS_REVISION = 2;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export const DEFAULT_SETTINGS: Settings = {
   intervalMs: 2000,
   theme: 'phosphor',
   appearance: 'system',
-  scanlines: true,
+  scanlines: false,
   density: 'comfortable',
   fontScale: 1,
   accent: 'theme',
@@ -136,6 +139,15 @@ export function sanitize(input: unknown): Settings {
   };
 }
 
+/**
+ * Settings are saved whole, so those saved before revision 2 carry the old default "scanlines on" whether or not
+ * anybody chose it. They follow the new default once; scanlines switched on after that stay on.
+ */
+export function migrate(stored: unknown, revision: number): unknown {
+  if (revision >= 2 || !stored || typeof stored !== 'object') return stored;
+  return { ...stored, scanlines: false };
+}
+
 let current: Settings = DEFAULT_SETTINGS;
 let loaded = false;
 const listeners = new Set<() => void>();
@@ -144,7 +156,12 @@ export function getSettings(): Settings {
   if (!loaded && typeof window !== 'undefined') {
     loaded = true;
     try {
-      current = sanitize(JSON.parse(readStored(localStorage, STORAGE_KEY, LEGACY_STORAGE_KEY) ?? '{}'));
+      const revision = Number(localStorage.getItem(REVISION_KEY)) || 1;
+      current = sanitize(migrate(JSON.parse(readStored(localStorage, STORAGE_KEY, LEGACY_STORAGE_KEY) ?? '{}'), revision));
+      if (revision < SETTINGS_REVISION) {
+        localStorage.setItem(REVISION_KEY, String(SETTINGS_REVISION));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
+      }
     } catch {
       current = DEFAULT_SETTINGS;
     }

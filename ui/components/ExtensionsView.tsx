@@ -2,7 +2,7 @@
 
 import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { agentLabel, agentShort } from '@/lib/agents';
-import { clockTime, shortPath } from '@/lib/format';
+import { clockTime, sentence, shortPath } from '@/lib/format';
 import {
   collapsedByDefault,
   counts,
@@ -28,22 +28,22 @@ import {
 import type { AgentLink } from '@/lib/link';
 import type { Extension, TrashItem } from '@/lib/types';
 import { ConfirmDialog } from './ConfirmDialog';
-import { Panel, Pill, button, caption, cx, fieldInput } from './ui';
+import { Panel, Pill, Segmented, SkeletonRows, button, caption, cx, dataHead, fieldInput, iconButton } from './ui';
 import { AgentGlyph, Chevron, Icon } from './icons';
 
-const KINDS: [KindFilter, string][] = [['all', 'ALL'], ['skill', 'SKILLS'], ['agent', 'AGENTS']];
+const KINDS: [KindFilter, string][] = [['all', 'All'], ['skill', 'Skills'], ['agent', 'Agents']];
 const SCOPES: ScopeFilter[] = ['all', 'user', 'project', 'plugin'];
 /** kind · name · scope tag · description · uses · last used · action */
-const COLUMNS = 'grid grid-cols-[6ch_minmax(10ch,24ch)_9ch_minmax(0,1fr)_7ch_11ch_9ch] items-center gap-x-2 px-1.5 @max-[640px]:grid-cols-[6ch_minmax(0,1fr)_9ch_7ch_11ch_9ch]';
+const COLUMNS = 'grid grid-cols-[44px_minmax(96px,230px)_72px_minmax(0,1fr)_52px_92px_72px] items-center gap-x-2.5 px-1.5 @max-[640px]:grid-cols-[44px_minmax(0,1fr)_72px_52px_92px_72px]';
 const HIDE_NARROW = '@max-[640px]:hidden';
-const KIND_TEXT = { skill: 'text-phosphor', agent: 'text-ice' } as const;
-const SMALL_BUTTON = 'px-2! py-0! text-[10px]! leading-[18px]';
+/** Blue is kept for what is selected, so the two kinds are told apart by a quiet tone and by ice. */
+const KIND_TEXT = { skill: 'text-soft', agent: 'text-ice' } as const;
 const USES_HELP =
   'How often the model called each skill (Skill tool) or agent (Agent tool) in the last 30 days, read from transcripts. Skills you start yourself as slash commands are not recorded as tool calls, so "unused" means "not called by the model in 30 days".';
 const SORTS: [ExtensionSort, string, string][] = [
-  ['name', 'NAME', ''],
-  ['uses', 'USES', USES_HELP],
-  ['lastUsed', 'LAST USED', USES_HELP],
+  ['name', 'Name', ''],
+  ['uses', 'Uses', USES_HELP],
+  ['lastUsed', 'Last used', USES_HELP],
 ];
 
 interface Props {
@@ -205,90 +205,93 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
 
   return (
     <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] gap-3">
-      <Panel title="SKILLS & AGENTS" meta={meta} className="@container flex min-h-0 flex-col">
-        <div className="mb-2 flex flex-wrap items-center gap-2">
+      <Panel title="Skills & agents" meta={meta} className="@container flex min-h-0 flex-col">
+        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
           <input
             ref={filterRef}
             className={cx(fieldInput, 'min-w-[220px] flex-1')}
+            aria-label="Filter skills and agents"
             placeholder="Filter by name, description or plugin ( / )"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
             spellCheck={false}
           />
-          <div className="flex items-center gap-1">
-            <span className={caption}>KIND</span>
-            {KINDS.map(([option, label]) => (
-              <button key={option} className={button(kind === option ? 'on' : 'quiet')} aria-pressed={kind === option} onClick={() => setKind(option)}>{label}</button>
-            ))}
+          <div className="flex items-center gap-2">
+            <span className={caption}>Kind</span>
+            <Segmented label="Kind" items={KINDS.map(([value, label]) => ({ value, label }))} value={kind} onChange={setKind} />
           </div>
-          <div className="flex items-center gap-1">
-            <span className={cx(caption, 'ml-1')}>SCOPE</span>
-            {SCOPES.map((option) => (
-              <button key={option} className={button(scope === option ? 'on' : 'quiet')} aria-pressed={scope === option} onClick={() => setScope(option)}>{option.toUpperCase()}</button>
-            ))}
+          <div className="flex items-center gap-2">
+            <span className={caption}>Scope</span>
+            <Segmented label="Scope" items={SCOPES.map((value) => ({ value, label: sentence(value) }))} value={scope} onChange={setScope} />
           </div>
           {tools.length > 1 && (
-            <div className="flex min-w-0 flex-wrap items-center gap-1">
-              <span className={cx(caption, 'ml-1')}>TOOL</span>
-              <button className={button(tool === null ? 'on' : 'quiet')} aria-pressed={tool === null} onClick={() => setAgent(null)}>ALL</button>
-              {tools.map((item) => (
-                <button
-                  key={item.id}
-                  className={cx(button(tool === item.id ? 'on' : 'quiet'), 'flex items-center gap-1 px-2')}
-                  aria-pressed={tool === item.id}
-                  title={`${agentLabel(item.id)} loads ${item.count}`}
-                  onClick={() => setAgent(item.id)}
-                >
-                  <AgentGlyph agent={item.id} />
-                  {agentShort(item.id).toUpperCase()}
-                </button>
-              ))}
+            <div className="flex min-w-0 items-center gap-2">
+              <span className={caption}>Tool</span>
+              <Segmented
+                label="Loaded by"
+                wrap
+                value={tool}
+                onChange={setAgent}
+                items={[
+                  { value: null as string | null, label: 'All' },
+                  ...tools.map((item) => ({
+                    value: item.id as string | null,
+                    title: `${agentLabel(item.id)} loads ${item.count}`,
+                    label: (
+                      <>
+                        <AgentGlyph agent={item.id} />
+                        {agentShort(item.id)}
+                      </>
+                    ),
+                  })),
+                ]}
+              />
             </div>
           )}
           <button
-            className={button(unused ? 'on' : 'quiet')}
+            className={button(unused ? 'primary' : 'secondary')}
             aria-pressed={unused}
             disabled={uses === null}
             onClick={() => setUnused((value) => !value)}
             title={uses === null ? 'Usage is still being read from transcripts. This filter turns on when it is ready.' : `Only show entries with no recorded call in the last 30 days.\n${USES_HELP}`}
           >
-            UNUSED 30D
+            Unused 30d
           </button>
-          <button className={button('quiet')} onClick={() => void load()} title="Reload" aria-label="Reload"><Icon name="refresh" size={13} /></button>
+          <button className={iconButton} onClick={() => void load()} title="Reload" aria-label="Reload"><Icon name="refresh" size={14} /></button>
         </div>
 
         {error && items && (
-          <p className="mb-2 flex items-center gap-2 text-red">
+          <p className="mb-2 flex items-center gap-2 text-xs text-red">
             <span className="min-w-0 truncate" title={error}>{error}</span>
-            <button className={cx(button('quiet'), SMALL_BUTTON)} onClick={() => void load()}>RETRY</button>
+            <button className={button('secondary', 'sm')} onClick={() => void load()}>Retry</button>
           </p>
         )}
 
         <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:thin]" role="list" aria-label="Skills and agents">
-          <div className={cx(COLUMNS, 'sticky top-0 z-1 border-b border-line-strong bg-surface font-display text-[10px] leading-[24px] tracking-[0.2em] text-muted')}>
-            <span>KIND</span>
-            <SortHeader sort={sort} value="name" label="NAME" title="" onSort={setSort} />
-            <span>SCOPE</span>
-            <span className={HIDE_NARROW}>DESCRIPTION</span>
+          <div className={cx(COLUMNS, dataHead, 'sticky top-0 z-1 bg-panel leading-[26px]')}>
+            <span>Kind</span>
+            <SortHeader sort={sort} value="name" label="Name" title="" onSort={setSort} />
+            <span>Scope</span>
+            <span className={HIDE_NARROW}>Description</span>
             {SORTS.slice(1).map(([value, label, title]) => (
               <SortHeader key={value} sort={sort} value={value} label={label} title={title} onSort={setSort} right />
             ))}
             <span />
           </div>
 
-          {!items && !error && <p className="py-6 text-center text-muted">Loading skills and agents…</p>}
+          {!items && !error && <SkeletonRows rows={8} label="Loading skills and agents" className="px-1.5 pt-3" />}
           {!items && error && (
-            <div className="grid justify-items-center gap-2 py-6 text-center">
-              <p className="text-red">Could not read skills and agents.</p>
-              <p className="max-w-[70ch] text-[11px] break-all text-muted select-text">{error}</p>
-              <button className={button('plain')} onClick={() => void load()}>RETRY</button>
+            <div className="grid justify-items-center gap-2 py-8 text-center">
+              <p className="text-sm font-medium text-red">Could not read skills and agents.</p>
+              <p className="max-w-[70ch] font-mono text-xs break-all text-muted select-text">{error}</p>
+              <button className={button('secondary')} onClick={() => void load()}>Retry</button>
             </div>
           )}
-          {items && items.length === 0 && <p className="py-6 text-center text-muted">No skills or agents installed.</p>}
+          {items && items.length === 0 && <p className="py-8 text-center text-sm text-muted">No skills or agents installed.</p>}
           {items && items.length > 0 && rows.length === 0 && (
-            <div className="grid justify-items-center gap-2 py-6 text-center text-muted">
+            <div className="grid justify-items-center gap-2 py-8 text-center text-sm text-muted">
               <p>Nothing matches the filters.</p>
-              <button className={cx(button('quiet'), SMALL_BUTTON)} onClick={clearFilters}>CLEAR FILTERS</button>
+              <button className={button('secondary', 'sm')} onClick={clearFilters}>Clear filters</button>
             </div>
           )}
 
@@ -302,8 +305,8 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
                   tabIndex={-1}
                   aria-expanded={open}
                   className={cx(
-                    'flex w-full cursor-pointer items-center gap-2 border-b border-line px-1.5 text-left leading-[24px] hover:bg-phosphor/5',
-                    selected === groupKey && 'bg-phosphor/10 outline outline-1 -outline-offset-1 outline-phosphor/40',
+                    'mt-1 flex w-full cursor-pointer items-center gap-2 rounded-sm bg-fg/4 px-1.5 text-left leading-[26px] transition-colors duration-150 hover:bg-fg/8',
+                    selected === groupKey && 'bg-phosphor/10 inset-ring inset-ring-phosphor/35 hover:bg-phosphor/14',
                   )}
                   onClick={() => {
                     setSelected(groupKey);
@@ -311,10 +314,10 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
                   }}
                 >
                   <Chevron open={open} className="w-[1.5ch] text-muted" />
-                  <span className={cx(caption, 'shrink-0 tracking-[0.2em]')}>{group.scope.toUpperCase()}</span>
-                  <span className="min-w-0 truncate font-display text-[11.5px] tracking-[0.08em]" title={group.plugin ?? group.label}>{group.label}</span>
-                  <span className="shrink-0 text-[10.5px] text-muted">{group.items.length}</span>
-                  <span className="ml-auto shrink-0 text-[10.5px] text-muted tabular-nums" title={USES_HELP}>
+                  {group.scope !== 'user' && <span className={cx(caption, 'shrink-0')}>{group.scope}</span>}
+                  <span className="min-w-0 truncate text-xs font-medium" title={group.plugin ?? group.label}>{group.label}</span>
+                  <span className="num shrink-0 text-2xs text-muted">{group.items.length}</span>
+                  <span className="ml-auto shrink-0 text-2xs text-muted tabular-nums" title={USES_HELP}>
                     {usage ? `${group.uses} use${group.uses === 1 ? '' : 's'}` : '…'}
                   </span>
                 </button>
@@ -341,24 +344,24 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
             );
           })}
         </div>
-        <p className="mt-2 text-[10.5px] text-muted">
-          Project items come from the folders of running sessions. Deleting moves the item into an <code>agent-dash-trash</code> folder next to it; a linked skill moves only its link, the shared copy stays. Restart a session to pick up changes. ↑/↓ select, Enter expands.
+        <p className="mt-2 text-2xs text-muted">
+          Project items come from the folders of running sessions. Deleting moves the item into an <code>agent-dash-trash</code> folder next to it; a linked skill moves only its link, the shared copy stays. Restart a session to pick up changes. ↑ ↓ select, Enter expands.
         </p>
       </Panel>
 
-      <Panel title="TRASH" meta={`${trash.length} item${trash.length === 1 ? '' : 's'}`} className="max-h-[220px] overflow-x-hidden overflow-y-auto [scrollbar-width:thin]">
+      <Panel title="Trash" meta={`${trash.length} item${trash.length === 1 ? '' : 's'}`} className="max-h-[220px] overflow-x-hidden overflow-y-auto [scrollbar-width:thin]">
         {trash.length === 0 ? (
-          <p className="text-muted">Deleted skills and agents land here and can be restored.</p>
+          <p className="text-xs text-muted">Deleted skills and agents land here and can be restored.</p>
         ) : (
           <ol>
             {trash.map((item) => (
-              <li key={item.id} className="grid grid-cols-[7ch_minmax(0,1fr)_auto] items-center gap-2 border-b border-line/50 py-1 text-[11px]">
+              <li key={item.id} className="grid grid-cols-[7ch_minmax(0,1fr)_auto] items-center gap-2 border-b border-line py-1.5 text-xs last:border-b-0">
                 <span className={KIND_TEXT[item.kind]}>{item.kind}</span>
                 <span className="truncate" title={item.restoreTo}>
-                  {item.name} <span className="text-muted">· {item.owner} · deleted {clockTime(item.deletedAt)} · {shortPath(item.restoreTo)}</span>
+                  <span className="font-medium">{item.name}</span> <span className="text-muted tabular-nums">· {item.owner} · deleted {clockTime(item.deletedAt)} · <span className="font-mono text-2xs">{shortPath(item.restoreTo)}</span></span>
                 </span>
-                <button className={button(item.restorable ? 'on' : 'quiet')} disabled={busy || !item.restorable} onClick={() => void restore(item)} title={item.restorable ? 'Move it back' : 'Something with this name is installed again'}>
-                  RESTORE
+                <button className={button('secondary', 'sm')} disabled={busy || !item.restorable} onClick={() => void restore(item)} title={item.restorable ? 'Move it back' : 'Something with this name is installed again'}>
+                  Restore
                 </button>
               </li>
             ))}
@@ -368,8 +371,8 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
 
       {pending && (
         <ConfirmDialog
-          title={`DELETE ${pending.kind.toUpperCase()}`}
-          confirm="DELETE"
+          title={`Delete ${pending.kind}`}
+          confirm="Delete"
           danger
           onCancel={() => setPending(null)}
           onConfirm={() => {
@@ -379,10 +382,10 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
           }}
         >
           <p>Remove <b>{pending.name}</b> ({scopeLabel(pending)}) from Claude Code?</p>
-          {usedBy(pending).length > 1 && <p className="text-[11px] text-amber">{usedBy(pending).filter((id) => id !== 'claude').map(agentLabel).join(', ')} load{usedBy(pending).length === 2 ? 's' : ''} it from the same folder and lose{usedBy(pending).length === 2 ? 's' : ''} it too.</p>}
-          <p className="text-[11px] break-all text-muted select-text">{pending.path}</p>
-          {pending.linkTarget && <p className="text-[11px] text-muted">This is a link. Only the link moves; <span className="break-all">{pending.linkTarget}</span> stays.</p>}
-          <p className="text-[11px] text-muted">It goes to the trash and can be restored.</p>
+          {usedBy(pending).length > 1 && <p className="text-xs text-amber">{usedBy(pending).filter((id) => id !== 'claude').map(agentLabel).join(', ')} load{usedBy(pending).length === 2 ? 's' : ''} it from the same folder and lose{usedBy(pending).length === 2 ? 's' : ''} it too.</p>}
+          <p className="font-mono text-xs break-all text-muted select-text">{pending.path}</p>
+          {pending.linkTarget && <p className="text-xs text-muted">This is a link. Only the link moves; <span className="break-all">{pending.linkTarget}</span> stays.</p>}
+          <p className="text-xs text-muted">It goes to the trash and can be restored.</p>
         </ConfirmDialog>
       )}
     </div>
@@ -393,7 +396,7 @@ function SortHeader({ sort, value, label, title, right = false, onSort }: { sort
   const active = sort === value;
   return (
     <button
-      className={cx('cursor-pointer truncate tracking-[0.2em] hover:text-phosphor', right && 'text-right', active && 'text-phosphor')}
+      className={cx('cursor-pointer truncate uppercase transition-colors duration-150 hover:text-fg', right && 'text-right', active && 'text-phosphor')}
       aria-sort={active ? (value === 'name' ? 'ascending' : 'descending') : 'none'}
       title={title ? `${title}\nClick to sort.` : 'Click to sort.'}
       onClick={() => onSort(value)}
@@ -422,12 +425,12 @@ function Row({ item, usage, now, busy, selected, expanded, rowRef, onToggle, onD
   const count = usage ? String(found?.count ?? 0) : '…';
   const last = usage ? lastUsedText(found?.lastUsed, now) : '…';
   const plugin = item.scope === 'plugin';
-  const scopeTag = plugin ? 'PLUGIN' : item.scope === 'project' ? 'PROJECT' : 'USER';
+  const scopeTag = plugin ? 'Plugin' : item.scope === 'project' ? 'Project' : 'User';
   const tools = usedBy(item);
   const owned = ownerNote(item);
   const deleteButton = item.removable && (
     <button
-      className={cx(button('crit'), SMALL_BUTTON, !expanded && 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100')}
+      className={cx(button('danger', 'sm'), !expanded && 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100')}
       disabled={busy}
       onClick={(event) => {
         event.stopPropagation();
@@ -435,41 +438,41 @@ function Row({ item, usage, now, busy, selected, expanded, rowRef, onToggle, onD
       }}
       title={`Move ${item.name} to the trash`}
     >
-      DELETE
+      Delete
     </button>
   );
 
   return (
-    <div ref={rowRef} role="listitem" className={cx('group border-b border-phosphor/5 text-[11.5px]', (selected || expanded) && 'bg-phosphor/5', selected && 'outline outline-1 -outline-offset-1 outline-phosphor/40')}>
-      <div className={cx(COLUMNS, 'h-[26px] cursor-pointer hover:bg-phosphor/5')} onClick={onToggle} aria-expanded={expanded}>
-        <span className={KIND_TEXT[item.kind]}>{item.kind}</span>
+    <div ref={rowRef} role="listitem" className={cx('group rounded-sm border-b border-line text-xs', (selected || expanded) && 'bg-phosphor/6', selected && 'inset-ring inset-ring-phosphor/35')}>
+      <div className={cx(COLUMNS, 'h-7 cursor-pointer rounded-sm transition-colors duration-150 hover:bg-fg/5')} onClick={onToggle} aria-expanded={expanded}>
+        <span className={cx('text-2xs', KIND_TEXT[item.kind])}>{item.kind}</span>
         <span className="flex min-w-0 items-center gap-1.5" title={tools.length > 1 ? `${item.name}\nUsed by ${tools.map(agentLabel).join(', ')}` : item.name}>
-          <span className="min-w-0 truncate">
+          <span className="min-w-0 truncate font-medium">
             {item.name}
-            {item.linkTarget && <span className="ml-1.5 text-[9px] tracking-[0.15em] text-muted">LINK</span>}
+            {item.linkTarget && <span className="ml-1.5 text-2xs font-normal text-muted">link</span>}
           </span>
           {tools.length > 1 && (
             <span className="flex shrink-0 items-center text-muted" aria-label={`Used by ${tools.map(agentLabel).join(', ')}`}>
               {tools.slice(0, 3).map((id) => <AgentGlyph key={id} agent={id} />)}
-              {tools.length > 3 && <span className="text-[9.5px] tabular-nums">+{tools.length - 3}</span>}
+              {tools.length > 3 && <span className="text-2xs num">+{tools.length - 3}</span>}
             </span>
           )}
         </span>
         <span className="min-w-0">
-          <Pill className="text-[9px]! tracking-[0.15em] text-muted" title={scopeLabel(item)}>{scopeTag}</Pill>
+          <Pill className="text-2xs! text-muted" title={scopeLabel(item)}>{scopeTag}</Pill>
         </span>
-        <span className={cx('min-w-0 truncate text-[10.5px] text-muted', HIDE_NARROW)} title={item.description ?? undefined}>{item.description ?? ''}</span>
-        <span className={cx('text-right tabular-nums', found ? 'text-fg' : 'text-muted')}>{count}</span>
-        <span className={cx('text-right tabular-nums', found ? 'text-fg' : 'text-muted')} title={found ? clockTime(found.lastUsed) : undefined}>{last}</span>
-        <span className="flex justify-end">{!expanded && (deleteButton || (owned && <span className="truncate text-[9.5px] tracking-[0.1em] text-muted" title={owned}>{agentShort(item.agent).toUpperCase()}</span>))}</span>
+        <span className={cx('min-w-0 truncate text-2xs text-muted', HIDE_NARROW)} title={item.description ?? undefined}>{item.description ?? ''}</span>
+        <span className={cx('text-right num', found ? 'text-fg' : 'text-muted')}>{count}</span>
+        <span className={cx('text-right num', found ? 'text-fg' : 'text-muted')} title={found ? clockTime(found.lastUsed) : undefined}>{last}</span>
+        <span className="flex justify-end">{!expanded && (deleteButton || (owned && <span className="truncate text-2xs text-muted" title={owned}>{agentShort(item.agent)}</span>))}</span>
       </div>
       {expanded && (
-        <div className="grid gap-1.5 px-1.5 pt-1 pb-2.5 pl-[calc(6ch+1.25rem)] text-[11px]">
-          {item.description && <p className="whitespace-pre-wrap text-fg/85 select-text">{item.description}</p>}
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-[10.5px]">
-            <dt className={caption}>SCOPE</dt>
+        <div className="grid gap-2 px-1.5 pt-1 pb-3 pl-[60px] text-xs">
+          {item.description && <p className="max-w-[90ch] text-sm whitespace-pre-wrap text-soft select-text">{item.description}</p>}
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-xs">
+            <dt className={caption}>Scope</dt>
             <dd className="truncate" title={item.owner}>{scopeLabel(item)}</dd>
-            <dt className={caption}>USED BY</dt>
+            <dt className={caption}>Used by</dt>
             <dd className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
               {tools.map((id) => (
                 <span key={id} className="flex items-center gap-1">
@@ -478,28 +481,28 @@ function Row({ item, usage, now, busy, selected, expanded, rowRef, onToggle, onD
                 </span>
               ))}
             </dd>
-            <dt className={caption}>PATH</dt>
-            <dd className="truncate text-muted select-text" title={item.path}>{item.path}</dd>
+            <dt className={caption}>Path</dt>
+            <dd className="truncate font-mono text-2xs text-muted select-text" title={item.path}>{item.path}</dd>
             {item.linkTarget && (
               <>
-                <dt className={caption}>LINKS TO</dt>
-                <dd className="truncate text-muted select-text" title={item.linkTarget}>{item.linkTarget}</dd>
+                <dt className={caption}>Links to</dt>
+                <dd className="truncate font-mono text-2xs text-muted select-text" title={item.linkTarget}>{item.linkTarget}</dd>
               </>
             )}
-            <dt className={caption}>USES 30D</dt>
-            <dd className="text-muted" title={USES_HELP}>
-              {usage ? (found ? `${found.count} call${found.count === 1 ? '' : 's'}, last ${clockTime(found.lastUsed)}` : 'not called by the model in 30 days') : 'reading transcripts…'}
+            <dt className={caption}>Uses 30d</dt>
+            <dd className="text-muted tabular-nums" title={USES_HELP}>
+              {usage ? (found ? `${found.count} call${found.count === 1 ? '' : 's'}, last ${clockTime(found.lastUsed)}` : 'Not called by the model in 30 days') : 'Reading transcripts…'}
             </dd>
           </dl>
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             {deleteButton}
-            {owned && <span className="text-[10.5px] text-muted">{owned}</span>}
+            {owned && <span className="text-2xs text-muted">{owned}</span>}
             {plugin && (
               <>
-                <button className={cx(button('quiet'), SMALL_BUTTON)} onClick={() => onCopy(uninstallHint(item.owner), 'Uninstall command')} title={uninstallHint(item.owner)}>
-                  COPY UNINSTALL COMMAND
+                <button className={button('secondary', 'sm')} onClick={() => onCopy(uninstallHint(item.owner), 'Uninstall command')} title={uninstallHint(item.owner)}>
+                  Copy uninstall command
                 </button>
-                <span className="text-[10.5px] text-muted">Comes with the plugin {item.owner}; it is removed by uninstalling the plugin.</span>
+                <span className="text-2xs text-muted">Comes with the plugin {item.owner}; it is removed by uninstalling the plugin.</span>
               </>
             )}
           </div>

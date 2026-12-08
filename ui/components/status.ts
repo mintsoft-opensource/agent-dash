@@ -1,9 +1,12 @@
 import type { Tone } from '@/lib/sessions';
 
-/** Blue stays for selection and the live lamp, amber for sessions that need input; working has its own tone. */
+/**
+ * Blue stays for selection and the live lamp, amber for sessions that need input; working has its own tone.
+ * Only the two lamps that mean "something is happening" carry a halo.
+ */
 export const LAMP: Record<Tone, string> = {
-  waiting: 'bg-amber shadow-[0_0_10px_var(--color-amber)] animate-blink-fast',
-  busy: 'bg-work shadow-[0_0_8px_var(--color-work)] animate-blink',
+  waiting: 'bg-amber shadow-[0_0_0_3px_color-mix(in_srgb,var(--amber)_22%,transparent)] animate-blink-fast',
+  busy: 'bg-work shadow-[0_0_0_3px_color-mix(in_srgb,var(--work)_18%,transparent)] animate-blink',
   idle: 'bg-ice/80',
   other: 'bg-muted/60',
 };

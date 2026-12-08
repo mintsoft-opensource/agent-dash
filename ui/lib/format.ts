@@ -15,6 +15,11 @@ export function since(from: number | null, now: number): string {
   return from && from > 0 ? duration((now - from) / 1000) : '—';
 }
 
+/** `text` with its first letter in upper case: labels are written in sentence case. */
+export function sentence(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 export function tokens(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '0';
   if (value < 1000) return String(Math.round(value));

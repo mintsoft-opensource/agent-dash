@@ -3,7 +3,7 @@
 import type { ReactNode } from 'react';
 import { cacheHitRatio, countNames, cumulative, modeLabel, percentOf, recap, shareOfToday, subagentName, subagentTotals, tokenKinds, tokenRows, turnView } from '@/lib/detail';
 import { agentLabel } from '@/lib/agents';
-import { NO_CACHE_WRITE, NO_COST, clockTime, duration, priceCell, priceModel, shortModel, shortPath, since, tokens, totalTokens, usd } from '@/lib/format';
+import { NO_CACHE_WRITE, NO_COST, clockTime, duration, priceCell, priceModel, sentence, shortModel, shortPath, since, tokens, totalTokens, usd } from '@/lib/format';
 import { contextGauge, statusLabel, statusTone } from '@/lib/sessions';
 import { LOAD_TEXT, bytes, loadLevel, peak, sessionSeries, shareOfLoad, type SystemSample } from '@/lib/system';
 import type { Span } from '@/lib/tape';
@@ -13,35 +13,40 @@ import { MiddleEllipsis } from './MiddleEllipsis';
 import { STATUS_TEXT } from './status';
 import { Timeline } from './Timeline';
 import { TurnTape } from './TurnTape';
-import { Meter, Pill, Section, button, caption, cx } from './ui';
+import { Meter, Pill, Section, SkeletonRows, button, caption, cx, dataCell, dataHead, dataRow, dataTable } from './ui';
 
 export const ESTIMATE = 'Estimate at API list prices; subscription plans are billed differently';
 
 const STATE_TEXT: Record<SubagentState, string> = { running: 'text-work', finished: 'text-muted', unknown: 'text-muted' };
 const STATE_LABEL: Record<SubagentState, string> = { running: 'running', finished: 'finished', unknown: '—' };
-const GRID = 'grid shrink-0 content-start gap-2.5';
-const TILE = 'min-w-0 rounded-md border border-line bg-field/60 px-3 pt-2 pb-2.5';
-const TILE_VALUE = 'truncate font-display text-[20px] leading-[1.2] font-semibold tracking-[0.04em] tabular-nums';
-const TILE_NOTE = 'truncate text-[10.5px] text-muted tabular-nums';
-const TABLE = 'w-full table-fixed border-collapse text-[11px] tabular-nums';
-const CELL = 'truncate px-1.5 leading-[24px]';
-const HEAD = 'border-b border-line-strong text-left font-display text-[9.5px] font-semibold tracking-[0.2em] text-muted';
-const ROW = 'py-[3px]';
-const GLOW = '[&_polyline]:drop-shadow-[0_0_3px_currentColor]';
+const GRID = 'grid shrink-0 content-start gap-3';
+const TILE = 'card min-w-0 px-3.5 pt-2.5 pb-3';
+/** A hero figure: large, light, in the mono. */
+const TILE_VALUE = 'num truncate text-xl font-light';
+const TILE_NOTE = 'truncate text-2xs text-muted tabular-nums';
+const TABLE = dataTable;
+const CELL = dataCell;
+const HEAD = dataHead;
+const ROW = 'py-1';
 const hhmm = (at: number) => new Date(at).toTimeString().slice(0, 5);
 const clock = (at: number | null) => (at ? new Date(at).toTimeString().slice(0, 8) : '—');
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 /** What a tab says while it has nothing to draw: loading, empty, or switched off. */
 function Note({ children }: { children: ReactNode }) {
-  return <p className="shrink-0 text-[11px] text-muted" role="status">{children}</p>;
+  return <p className="shrink-0 text-xs text-muted" role="status">{children}</p>;
+}
+
+/** A tab that waits for the session to be read: placeholder rows while it loads, the reason when it failed. */
+function Pending({ text, loading, rows = 4 }: { text: string; loading: boolean; rows?: number }) {
+  return loading ? <SkeletonRows rows={rows} label={text} className="max-w-[420px] shrink-0" /> : <Note>{text}</Note>;
 }
 
 function Tile({ label, value, note, tone, title, children }: { label: string; value: ReactNode; note: ReactNode; tone?: string; title?: string; children?: ReactNode }) {
   return (
     <div className={TILE} title={title}>
       <p className={caption}>{label}</p>
-      <p className={cx(TILE_VALUE, tone ?? 'text-fg')}>{value}</p>
+      <p className={cx(TILE_VALUE, 'mt-0.5', tone ?? 'text-fg')}>{value}</p>
       {children}
       <p className={TILE_NOTE}>{note}</p>
     </div>
@@ -55,8 +60,10 @@ function chartAxis(activity: ActivityBucket[]): ReactNode[] | undefined {
 
 interface TabProps {
   data: SessionDetailData | null;
-  /** Shown instead of the numbers until the session has been read. */
+  /** Said instead of the numbers until the session has been read. */
   pending: string;
+  /** Still reading, as opposed to failed. */
+  loading: boolean;
 }
 
 function TurnCard({ session, stats, now }: { session: Session; stats: SessionStats; now: number }) {
@@ -67,8 +74,8 @@ function TurnCard({ session, stats, now }: { session: Session; stats: SessionSta
   const times = stats.turns;
   return (
     <>
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-[5px] text-[11px] tabular-nums">
-        <dt className={caption}>STATE</dt>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1.5 text-xs tabular-nums">
+        <dt className={caption}>State</dt>
         <dd className="min-w-0 truncate">
           {view.state === 'running' && (
             <>
@@ -87,15 +94,15 @@ function TurnCard({ session, stats, now }: { session: Session; stats: SessionSta
             </span>
           )}
         </dd>
-        <dt className={caption}>RUNNING</dt>
+        <dt className={caption}>Running</dt>
         <dd className={cx('min-w-0 truncate', view.running.length ? 'text-work' : 'text-muted')} title="Tool calls of this turn that have no result yet">
           {view.running.length ? countNames(view.running) : view.state === 'running' ? 'no tool right now' : '—'}
         </dd>
-        <dt className={caption}>LAST TOOL</dt>
+        <dt className={caption}>Last tool</dt>
         <dd className="flex min-w-0 items-baseline gap-2">
           {last ? (
             <>
-              <span className={cx('shrink-0', last.failed ? 'text-red' : 'text-fg')}>{last.name}</span>
+              <span className={cx('shrink-0 font-medium', last.failed ? 'text-red' : 'text-fg')}>{last.name}</span>
               {last.target ? <MiddleEllipsis text={last.target} className="min-w-0 flex-1 text-muted" /> : <span className="flex-1" />}
               <span className={cx('shrink-0', last.failed ? 'text-red' : 'text-muted')}>{last.failed ? 'failed · ' : ''}{clock(last.at)}</span>
             </>
@@ -103,12 +110,12 @@ function TurnCard({ session, stats, now }: { session: Session; stats: SessionSta
             <span className="text-muted">no tool call in this turn</span>
           )}
         </dd>
-        <dt className={caption}>CALLS</dt>
+        <dt className={caption}>Calls</dt>
         <dd className="min-w-0 truncate">
           {turn.toolCalls} in this turn <span className="text-muted">· {stats.toolCalls} in the session</span>
         </dd>
       </dl>
-      <p className="mt-1.5 truncate text-[10.5px] text-muted tabular-nums">
+      <p className="mt-2 truncate text-2xs text-muted tabular-nums">
         {times.timed > 0
           ? `average turn ${duration((times.averageMs ?? 0) / 1000)} · longest ${duration((times.longestMs ?? 0) / 1000)} · ${plural(times.timed, 'timed turn')}`
           : 'no turn has a recorded duration yet'}
@@ -117,54 +124,54 @@ function TurnCard({ session, stats, now }: { session: Session; stats: SessionSta
   );
 }
 
-export function ActivityTab({ session, now, spans, data, pending }: TabProps & { session: Session; now: number; spans: Span[] }) {
+export function ActivityTab({ session, now, spans, data, pending, loading }: TabProps & { session: Session; now: number; spans: Span[] }) {
   const tone = statusTone(session.status);
   const summary = recap(session);
   const mode = modeLabel(session.permissionMode);
   const stats = data?.stats ?? null;
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5">
-      <div className="grid shrink-0 grid-cols-2 gap-2.5 @max-[640px]:grid-cols-1">
-        <Section title="NOW" meta={`since ${clockTime(session.statusSince)}`}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+      <div className="grid shrink-0 grid-cols-2 gap-3 @max-[640px]:grid-cols-1">
+        <Section title="Now" meta={`since ${clockTime(session.statusSince)}`}>
           <p className="flex min-w-0 items-baseline gap-2">
-            <b className={cx(TILE_VALUE, 'uppercase', STATUS_TEXT[tone])}>{statusLabel(session.status)}</b>
-            <span className="shrink-0 text-[11px] text-muted tabular-nums">for {since(session.statusSince, now)}</span>
+            <b className={cx('truncate text-xl font-semibold', STATUS_TEXT[tone])}>{sentence(statusLabel(session.status))}</b>
+            <span className="shrink-0 text-xs text-muted">for <span className="num">{since(session.statusSince, now)}</span></span>
           </p>
-          <TurnTape spans={spans} now={now} height={5} className="mt-1.5" />
-          <p className="mt-0.5 flex justify-between text-[9px] text-muted" aria-hidden><span>60 min ago</span><span>now</span></p>
-          <div className="mt-1.5 flex min-w-0 flex-wrap gap-1.5">
-            <Pill label="MODEL">{shortModel(session.model)}</Pill>
-            {mode && <Pill label="MODE" title={`Permission mode: ${session.permissionMode}`}>{mode}</Pill>}
-            {session.effort && <Pill label="EFFORT" title="Reasoning effort of the latest reply">{session.effort}</Pill>}
-            {session.branch && <Pill label="BRANCH">{session.branch}</Pill>}
+          <TurnTape spans={spans} now={now} height={5} className="mt-2" />
+          <p className="num mt-1 flex justify-between text-2xs text-muted" aria-hidden><span>60 min ago</span><span>now</span></p>
+          <div className="mt-2 flex min-w-0 flex-wrap gap-1.5">
+            <Pill label="Model">{shortModel(session.model)}</Pill>
+            {mode && <Pill label="Mode" title={`Permission mode: ${session.permissionMode}`}>{mode}</Pill>}
+            {session.effort && <Pill label="Effort" title="Reasoning effort of the latest reply">{session.effort}</Pill>}
+            {session.branch && <Pill label="Branch">{session.branch}</Pill>}
           </div>
         </Section>
-        <Section title={stats && stats.turn.number > 0 ? `TURN ${stats.turn.number}` : 'TURN'} meta={stats ? `${plural(stats.turns.turns, 'turn')} so far` : undefined}>
-          {stats ? <TurnCard session={session} stats={stats} now={now} /> : <Note>{pending}</Note>}
+        <Section title={stats && stats.turn.number > 0 ? `Turn ${stats.turn.number}` : 'Turn'} meta={stats ? `${plural(stats.turns.turns, 'turn')} so far` : undefined}>
+          {stats ? <TurnCard session={session} stats={stats} now={now} /> : <Pending text={pending} loading={loading} />}
         </Section>
       </div>
 
       {summary && (
-        <p className="line-clamp-2 shrink-0 text-[11.5px] leading-snug text-fg/85 select-text" title={summary.text}>
+        <p className="line-clamp-2 shrink-0 text-sm text-soft select-text" title={summary.text}>
           <span className={cx(caption, 'mr-2')}>{summary.label}</span>
           {summary.text}
         </p>
       )}
       <MiddleEllipsis
         text={`${shortPath(session.cwd)} · pid ${session.pid ?? '—'} · v${session.version ?? '?'} · started ${clockTime(session.startedAt)}`}
-        className="shrink-0 text-[10.5px] text-muted select-text"
+        className="shrink-0 text-2xs text-muted select-text"
       />
 
-      <Section title="TIMELINE" meta={data ? `latest ${plural(data.timeline.length, 'event')}` : undefined} className="flex min-h-[280px] flex-1 flex-col">
-        {data ? <Timeline sessionKey={session.key} events={data.timeline} /> : <Note>{pending}</Note>}
+      <Section title="Timeline" meta={data ? `latest ${plural(data.timeline.length, 'event')}` : undefined} className="flex min-h-[280px] flex-1 flex-col">
+        {data ? <Timeline sessionKey={session.key} events={data.timeline} /> : <Pending text={pending} loading={loading} rows={6} />}
       </Section>
     </div>
   );
 }
 
-export function TokensTab({ session, data, pending }: TabProps & { session: Session }) {
+export function TokensTab({ session, data, pending, loading }: TabProps & { session: Session }) {
   const stats = data?.stats ?? null;
-  if (!stats) return <Note>{pending}</Note>;
+  if (!stats) return <Pending text={pending} loading={loading} />;
   const kinds = tokenKinds(stats.usage);
   const all = totalTokens(stats.usage);
   const hit = cacheHitRatio(stats.usage);
@@ -176,25 +183,25 @@ export function TokensTab({ session, data, pending }: TabProps & { session: Sess
   const marks = context.flatMap((bucket, index) => (bucket.compactions > 0 ? [index] : []));
   return (
     <div className={cx(GRID, '@min-[760px]:grid-cols-2')}>
-      <Section title="TOKEN BREAKDOWN" meta={`${tokens(all)} tokens`}>
+      <Section title="Token breakdown" meta={`${tokens(all)} tokens`}>
         <table className={TABLE}>
           <tbody>
             {kinds.map((kind) => (
               <tr key={kind.key} title={`${kind.label}: ${kind.tokens.toLocaleString('en-US')} tokens, ${kind.share.toFixed(1)}% of all`}>
-                <td className={cx(ROW, 'w-[15ch] truncate pr-2 text-muted')}>{kind.label}</td>
+                <td className={cx(ROW, 'w-[112px] truncate pr-2 text-muted')}>{kind.label}</td>
                 <td className={ROW}><Meter value={kind.share} /></td>
-                <td className={cx(ROW, 'w-[8ch] text-right')}>{tokens(kind.tokens)}</td>
-                <td className={cx(ROW, 'w-[6ch] text-right text-muted')}>{Math.round(kind.share)}%</td>
+                <td className={cx(ROW, 'w-[60px] text-right')}>{tokens(kind.tokens)}</td>
+                <td className={cx(ROW, 'w-[44px] text-right text-muted')}>{Math.round(kind.share)}%</td>
               </tr>
             ))}
           </tbody>
         </table>
-        <p className="mt-1 truncate text-[10.5px] text-muted" title="Cache reads divided by all prompt tokens (input, cache reads and cache writes)">
-          cache hit ratio <span className="text-fg tabular-nums">{hit === null ? '—' : `${(hit * 100).toFixed(1)}%`}</span> of the prompt tokens
+        <p className="mt-1 truncate text-2xs text-muted" title="Cache reads divided by all prompt tokens (input, cache reads and cache writes)">
+          Cache hit ratio <span className="num text-fg">{hit === null ? '—' : `${(hit * 100).toFixed(1)}%`}</span> of the prompt tokens
         </p>
       </Section>
 
-      <Section title="BY MODEL" meta={`${stats.models.length} used`}>
+      <Section title="By model" meta={`${stats.models.length} used`}>
         {stats.models.length === 0 ? (
           <Note>No reply read yet.</Note>
         ) : (
@@ -204,25 +211,25 @@ export function TokensTab({ session, data, pending }: TabProps & { session: Sess
                 const share = percentOf(totalTokens(model.usage), all);
                 return (
                   <tr key={model.model} title={`${model.model}: ${totalTokens(model.usage).toLocaleString('en-US')} tokens`}>
-                    <td className={cx(ROW, 'w-[15ch] truncate pr-2')}>{shortModel(model.model)}</td>
+                    <td className={cx(ROW, 'w-[112px] truncate pr-2')}>{shortModel(model.model)}</td>
                     <td className={ROW}><Meter value={share} /></td>
-                    <td className={cx(ROW, 'w-[8ch] text-right')}>{tokens(totalTokens(model.usage))}</td>
-                    <td className={cx(ROW, 'w-[6ch] text-right text-muted')}>{Math.round(share)}%</td>
+                    <td className={cx(ROW, 'w-[60px] text-right')}>{tokens(totalTokens(model.usage))}</td>
+                    <td className={cx(ROW, 'w-[44px] text-right text-muted')}>{Math.round(share)}%</td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
         )}
-        <p className="mt-1 truncate text-[10.5px] text-muted">main session and subagents together</p>
+        <p className="mt-1 truncate text-2xs text-muted">Main session and subagents together</p>
       </Section>
 
-      <Section title="TOKENS OVER TIME" meta={activity.length ? `per ${minutes} min` : undefined} className="@min-[760px]:col-span-2">
+      <Section title="Tokens over time" meta={activity.length ? `per ${minutes} min` : undefined} className="@min-[760px]:col-span-2">
         {activity.length === 0 ? (
           <Note>No timed replies yet.</Note>
         ) : (
           <BarChart
-            stacks={[{ values: activity.map((bucket) => bucket.tokens), className: 'fill-work/80' }]}
+            stacks={[{ values: activity.map((bucket) => bucket.tokens), className: 'bg-data' }]}
             height={104}
             peak={(top) => tokens(top)}
             axis={axis}
@@ -239,7 +246,7 @@ export function TokensTab({ session, data, pending }: TabProps & { session: Sess
       </Section>
 
       <Section
-        title="CONTEXT"
+        title="Context"
         meta={`${gauge ? `${tokens(gauge.tokens)} / ` : ''}${tokens(stats.contextWindow)} est. · ${plural(stats.compactionCount, 'compaction')}`}
         className="@min-[760px]:col-span-2"
       >
@@ -268,12 +275,12 @@ export function TokensTab({ session, data, pending }: TabProps & { session: Sess
           />
         )}
         {stats.compactionCount === 0 ? (
-          <p className="mt-1.5 text-[10.5px] text-muted">No compaction so far. Sizes are estimates from the usage each reply reports.</p>
+          <p className="mt-1.5 text-2xs text-muted">No compaction so far. Sizes are estimates from the usage each reply reports.</p>
         ) : (
-          <ul className="mt-1.5 grid gap-[2px] text-[11px] tabular-nums">
+          <ul className="mt-2 grid gap-0.5 text-xs tabular-nums">
             {[...stats.compactions].reverse().map((item, index) => (
               <li key={index} className="grid grid-cols-[8ch_minmax(0,1fr)] gap-2">
-                <span className="text-muted">{clock(item.at)}</span>
+                <span className="num text-muted">{clock(item.at)}</span>
                 <span className="truncate">
                   compacted {item.before === null ? '?' : tokens(item.before)} → {item.after === null ? '?' : tokens(item.after)}
                 </span>
@@ -287,9 +294,9 @@ export function TokensTab({ session, data, pending }: TabProps & { session: Sess
   );
 }
 
-export function CostTab({ data, pending, todayCost, onShowPrices }: TabProps & { todayCost: number | null; onShowPrices: () => void }) {
+export function CostTab({ data, pending, loading, todayCost, onShowPrices }: TabProps & { todayCost: number | null; onShowPrices: () => void }) {
   const stats = data?.stats ?? null;
-  if (!stats) return <Note>{pending}</Note>;
+  if (!stats) return <Pending text={pending} loading={loading} />;
   const rows = tokenRows(stats);
   const total = stats.cost.input + stats.cost.output + stats.cost.cacheRead + stats.cost.cacheWrite;
   const activity = stats.activity;
@@ -301,35 +308,35 @@ export function CostTab({ data, pending, todayCost, onShowPrices }: TabProps & {
   const unpriced = stats.models.filter((model) => model.price === null);
   return (
     <div className={GRID}>
-      <div className="grid grid-cols-4 gap-2.5 @max-[760px]:grid-cols-2 @max-[360px]:grid-cols-1" title={ESTIMATE}>
-        <Tile label="EST. COST" value={usd(total, stats.costPartial)} note="whole session, API list prices" />
-        <Tile label="LAST HOUR" value={`${usd(pace.lastHour)}/h`} note="est., the latest 60 minutes" />
-        <Tile label="WHILE ACTIVE" value={pace.perActiveHour === null ? '—' : `${usd(pace.perActiveHour)}/h`} note="est., per hour of activity" />
+      <div className="grid grid-cols-4 gap-3 @max-[760px]:grid-cols-2 @max-[360px]:grid-cols-1" title={ESTIMATE}>
+        <Tile label="Est. cost" value={usd(total, stats.costPartial)} note="whole session, API list prices" />
+        <Tile label="Last hour" value={`${usd(pace.lastHour)}/h`} note="est., the latest 60 minutes" />
+        <Tile label="While active" value={pace.perActiveHour === null ? '—' : `${usd(pace.perActiveHour)}/h`} note="est., per hour of activity" />
         <Tile
-          label="TODAY"
+          label="Today"
           value={usd(pace.today)}
           note={share === null ? "est.; today's total is not read yet" : `est., ${share > 0 && share < 1 ? '<1' : Math.round(share)}% of today's ${usd(todayCost)}`}
         />
       </div>
 
-      <div className="grid gap-2.5 @min-[760px]:grid-cols-2">
-        <Section title="EST. COST BY CATEGORY" meta={`est. ${usd(total, stats.costPartial)}`}>
+      <div className="grid gap-3 @min-[760px]:grid-cols-2">
+        <Section title="Est. cost by category" meta={`est. ${usd(total, stats.costPartial)}`}>
           <table className={TABLE}>
             <tbody>
               {rows.map((row) => (
                 <tr key={row.key} title={`${row.label}: ${Math.round(row.costShare)}% of the estimated cost, ${Math.round(row.share)}% of the tokens`}>
-                  <td className={cx(ROW, 'w-[13ch] truncate pr-2 text-muted')}>{row.label}</td>
+                  <td className={cx(ROW, 'w-[96px] truncate pr-2 text-muted')}>{row.label}</td>
                   <td className={ROW}><Meter value={row.costShare} /></td>
-                  <td className={cx(ROW, 'w-[9ch] text-right')}>{usd(row.cost)}</td>
-                  <td className={cx(ROW, 'w-[8ch] text-right text-muted')}>{tokens(row.tokens)}</td>
+                  <td className={cx(ROW, 'w-[66px] text-right')}>{usd(row.cost)}</td>
+                  <td className={cx(ROW, 'w-[60px] text-right text-muted')}>{tokens(row.tokens)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <p className="mt-1 truncate text-[10.5px] text-muted">cache writes of both lifetimes are one category</p>
+          <p className="mt-1 truncate text-2xs text-muted">Cache writes of both lifetimes are one category</p>
         </Section>
 
-        <Section title="EST. COST BY MODEL" meta={`${stats.models.length} used`}>
+        <Section title="Est. cost by model" meta={`${stats.models.length} used`}>
           {stats.models.length === 0 ? (
             <Note>No reply read yet.</Note>
           ) : (
@@ -337,20 +344,20 @@ export function CostTab({ data, pending, todayCost, onShowPrices }: TabProps & {
               <tbody>
                 {stats.models.map((model) => (
                   <tr key={model.model} title={model.cost === null ? `${model.model}: ${NO_COST}` : `${model.model}: ${ESTIMATE}`}>
-                    <td className={cx(ROW, 'w-[13ch] truncate pr-2')}>{shortModel(model.model)}</td>
+                    <td className={cx(ROW, 'w-[96px] truncate pr-2')}>{shortModel(model.model)}</td>
                     <td className={ROW}><Meter value={percentOf(model.cost ?? 0, total)} /></td>
-                    <td className={cx(ROW, 'w-[9ch] text-right', model.cost === null && 'text-muted')}>{usd(model.cost)}</td>
-                    <td className={cx(ROW, 'w-[8ch] text-right text-muted')}>{tokens(totalTokens(model.usage))}</td>
+                    <td className={cx(ROW, 'w-[66px] text-right', model.cost === null && 'text-muted')}>{usd(model.cost)}</td>
+                    <td className={cx(ROW, 'w-[60px] text-right text-muted')}>{tokens(totalTokens(model.usage))}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           )}
-          <p className="mt-1 truncate text-[10.5px] text-muted">main session and subagents together</p>
+          <p className="mt-1 truncate text-2xs text-muted">Main session and subagents together</p>
         </Section>
       </div>
 
-      <Section title="EST. COST OVER TIME" meta={activity.length ? `est. ${usd(spent[spent.length - 1] ?? 0)} in view` : undefined}>
+      <Section title="Est. cost over time" meta={activity.length ? `est. ${usd(spent[spent.length - 1] ?? 0)} in view` : undefined}>
         {activity.length < 2 ? (
           <Note>Needs two intervals of activity.</Note>
         ) : (
@@ -370,26 +377,26 @@ export function CostTab({ data, pending, todayCost, onShowPrices }: TabProps & {
         )}
       </Section>
 
-      <Section title="PRICES USED" meta="US dollars per million tokens">
+      <Section title="Prices used" meta="US dollars per million tokens">
         {priced.length === 0 ? (
           <Note>No model with a known list price yet.</Note>
         ) : (
           <table className={TABLE}>
             <thead>
               <tr>
-                <th className={cx(CELL, HEAD)}>MODEL</th>
-                <th className={cx(CELL, HEAD, 'w-[8ch] text-right')}>IN</th>
-                <th className={cx(CELL, HEAD, 'w-[8ch] text-right')}>OUT</th>
-                <th className={cx(CELL, HEAD, 'w-[13ch] text-right')} title="Cache read">CACHE RD</th>
-                <th className={cx(CELL, HEAD, 'w-[10ch] text-right @max-[460px]:hidden')} title="Cache write, 5 minutes">WR 5M</th>
-                <th className={cx(CELL, HEAD, 'w-[10ch] text-right @max-[460px]:hidden')} title="Cache write, 1 hour">WR 1H</th>
+                <th className={cx(CELL, HEAD)}>Model</th>
+                <th className={cx(CELL, HEAD, 'w-[60px] text-right')}>In</th>
+                <th className={cx(CELL, HEAD, 'w-[60px] text-right')}>Out</th>
+                <th className={cx(CELL, HEAD, 'w-[96px] text-right')} title="Cache read">Cache read</th>
+                <th className={cx(CELL, HEAD, 'w-[74px] text-right @max-[460px]:hidden')} title="Cache write, 5 minutes">Write 5m</th>
+                <th className={cx(CELL, HEAD, 'w-[74px] text-right @max-[460px]:hidden')} title="Cache write, 1 hour">Write 1h</th>
               </tr>
             </thead>
             <tbody>
               {priced.map(({ model, price }) =>
                 price ? (
-                  <tr key={model} className="border-b border-line/40" title={model}>
-                    <td className={cx(CELL, 'truncate')}>{priceModel(price)}</td>
+                  <tr key={model} className={dataRow} title={model}>
+                    <td className={cx(CELL, 'truncate font-mono')}>{priceModel(price)}</td>
                     <td className={cx(CELL, 'text-right')}>{price.input.toFixed(2)}</td>
                     <td className={cx(CELL, 'text-right')}>{price.output.toFixed(2)}</td>
                     <td className={cx(CELL, 'text-right')}>{price.cacheRead.toFixed(2)}</td>
@@ -402,44 +409,44 @@ export function CostTab({ data, pending, todayCost, onShowPrices }: TabProps & {
           </table>
         )}
         {unpriced.length > 0 && (
-          <p className="mt-1.5 text-[10.5px] text-muted">
+          <p className="mt-1.5 text-2xs text-muted">
             No list price known for {unpriced.map((model) => shortModel(model.model)).join(', ')}: those tokens are not in the estimate.
           </p>
         )}
         <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-          <button className={button('quiet')} onClick={onShowPrices} title="Opens Settings at the price list every estimate uses">FULL PRICE TABLE</button>
-          <span className="min-w-0 text-[10.5px] text-muted">Every amount here is an estimate at API list prices; subscription plans are billed differently.</span>
+          <button className={button('secondary')} onClick={onShowPrices} title="Opens Settings at the price list every estimate uses">Full price table</button>
+          <span className="min-w-0 text-2xs text-muted">Every amount here is an estimate at API list prices; subscription plans are billed differently.</span>
         </div>
       </Section>
     </div>
   );
 }
 
-export function AgentsTab({ session, data, pending }: TabProps & { session: Session }) {
+export function AgentsTab({ session, data, pending, loading }: TabProps & { session: Session }) {
   if (session.subagents === 0) return <Note>This session has not started a subagent.</Note>;
-  if (!data) return <Note>{pending}</Note>;
+  if (!data) return <Pending text={pending} loading={loading} />;
   const subagents = data.subagents;
-  if (subagents.length === 0) return <Note>Reading the subagent transcripts…</Note>;
+  if (subagents.length === 0) return <Pending text="Reading the subagent transcripts" loading />;
   const totals = subagentTotals(subagents);
   const wide = '@max-[620px]:hidden';
   const wider = '@max-[460px]:hidden';
   return (
     <div className={GRID}>
-      <Section title={`SUBAGENTS ${session.subagents}`} meta={`${tokens(totalTokens(session.subagentUsage))} · est. ${usd(session.subagentCost, session.subagentCostPartial)}`}>
+      <Section title={`Subagents ${session.subagents}`} meta={`${tokens(totalTokens(session.subagentUsage))} · est. ${usd(session.subagentCost, session.subagentCostPartial)}`}>
         <table className={TABLE}>
           <thead>
             <tr>
-              <th className={cx(CELL, HEAD, 'w-[26%] @max-[460px]:w-auto')}>TYPE</th>
-              <th className={cx(CELL, HEAD, wider)}>DESCRIPTION</th>
-              <th className={cx(CELL, HEAD, 'w-[13ch]', wide)}>MODEL</th>
-              <th className={cx(CELL, HEAD, 'w-[10ch] text-right')}>TOKENS</th>
-              <th className={cx(CELL, HEAD, 'w-[12ch] text-right')} title={ESTIMATE}>EST. COST</th>
-              <th className={cx(CELL, HEAD, 'w-[11ch]')}>STATE</th>
+              <th className={cx(CELL, HEAD, 'w-[26%] @max-[460px]:w-auto')}>Type</th>
+              <th className={cx(CELL, HEAD, wider)}>Description</th>
+              <th className={cx(CELL, HEAD, 'w-[96px]', wide)}>Model</th>
+              <th className={cx(CELL, HEAD, 'w-[74px] text-right')}>Tokens</th>
+              <th className={cx(CELL, HEAD, 'w-[88px] text-right')} title={ESTIMATE}>Est. cost</th>
+              <th className={cx(CELL, HEAD, 'w-[82px]')}>State</th>
             </tr>
           </thead>
           <tbody>
             {subagents.map((subagent) => (
-              <tr key={subagent.id} className="border-b border-line/40">
+              <tr key={subagent.id} className={dataRow}>
                 <td className={cx(CELL, !subagent.agentType && 'text-muted')} title={subagent.agentType ? `${subagent.agentType}\n${subagent.description ?? ''}\n${subagent.id}` : `${subagent.id} (no meta.json)`}>{subagentName(subagent)}</td>
                 <td className={cx(CELL, 'text-muted', wider)} title={subagent.description ?? undefined}>{subagent.description ?? '—'}</td>
                 <td className={cx(CELL, 'text-muted', wide)} title={subagent.model ?? undefined}>{shortModel(subagent.model)}</td>
@@ -451,8 +458,8 @@ export function AgentsTab({ session, data, pending }: TabProps & { session: Sess
           </tbody>
           <tfoot>
             <tr>
-              <td className={cx(CELL, caption, 'border-t border-line-strong')}>TOTAL · {subagents.length}</td>
-              <td className={cx(CELL, caption, 'border-t border-line-strong', wider)}>{totals.running ? `${totals.running} RUNNING` : ''}</td>
+              <td className={cx(CELL, 'border-t border-line-strong font-medium text-soft')}>Total · {subagents.length}</td>
+              <td className={cx(CELL, 'border-t border-line-strong text-work', wider)}>{totals.running ? `${totals.running} running` : ''}</td>
               <td className={cx('border-t border-line-strong', wide)} />
               <td className={cx(CELL, 'border-t border-line-strong text-right')}>{tokens(totals.tokens)}</td>
               <td className={cx(CELL, 'border-t border-line-strong text-right')}>{usd(totals.cost, totals.costPartial)}</td>
@@ -465,13 +472,13 @@ export function AgentsTab({ session, data, pending }: TabProps & { session: Sess
   );
 }
 
-export function ToolsTab({ data, pending }: TabProps) {
+export function ToolsTab({ data, pending, loading }: TabProps) {
   const stats = data?.stats ?? null;
-  if (!stats) return <Note>{pending}</Note>;
+  if (!stats) return <Pending text={pending} loading={loading} />;
   const busiest = Math.max(1, ...stats.tools.map((tool) => tool.calls));
   return (
     <div className={cx(GRID, '@min-[760px]:grid-cols-2')}>
-      <Section title="TOOLS" meta={`${plural(stats.tools.length, 'kind')} · ${plural(stats.toolCalls, 'call')} · ${stats.toolErrors} failed`}>
+      <Section title="Tools" meta={`${plural(stats.tools.length, 'kind')} · ${plural(stats.toolCalls, 'call')} · ${stats.toolErrors} failed`}>
         {stats.tools.length === 0 ? (
           <Note>No tool call yet.</Note>
         ) : (
@@ -481,8 +488,8 @@ export function ToolsTab({ data, pending }: TabProps) {
                 <tr key={tool.name} title={`${tool.name}: ${plural(tool.calls, 'call')}, ${tool.errors} failed`}>
                   <td className={cx(ROW, 'w-[40%] truncate pr-2')}>{tool.name}</td>
                   <td className={ROW}><Meter value={percentOf(tool.calls, busiest)} /></td>
-                  <td className={cx(ROW, 'w-[6ch] text-right')}>{tool.calls}</td>
-                  <td className={cx(ROW, 'w-[8ch] text-right', tool.errors > 0 ? 'text-red' : 'text-muted')}>{tool.errors > 0 ? `${tool.errors} err` : '—'}</td>
+                  <td className={cx(ROW, 'w-[44px] text-right')}>{tool.calls}</td>
+                  <td className={cx(ROW, 'w-[60px] text-right', tool.errors > 0 ? 'text-red' : 'text-muted')}>{tool.errors > 0 ? `${tool.errors} err` : '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -490,38 +497,38 @@ export function ToolsTab({ data, pending }: TabProps) {
         )}
       </Section>
 
-      <Section title="FILES TOUCHED" meta={stats.filesTotal ? `${plural(stats.filesTotal, 'file')} · ${plural(stats.edits, 'edit')}` : undefined}>
+      <Section title="Files touched" meta={stats.filesTotal ? `${plural(stats.filesTotal, 'file')} · ${plural(stats.edits, 'edit')}` : undefined}>
         {stats.files.length === 0 ? (
           <Note>No Edit or Write call yet.</Note>
         ) : (
-          <ul className="text-[11px]">
+          <ul className="text-xs">
             {stats.files.map((file) => (
-              <li key={file.path} className="flex min-w-0 items-baseline gap-2 py-[3px]">
-                <MiddleEllipsis text={file.path} className="min-w-0 flex-1" />
-                <span className="shrink-0 text-muted tabular-nums">{file.edits}×</span>
+              <li key={file.path} className="flex min-w-0 items-baseline gap-2 py-1">
+                <MiddleEllipsis text={file.path} className="min-w-0 flex-1 text-soft" />
+                <span className="num shrink-0 text-muted">{file.edits}×</span>
               </li>
             ))}
-            {stats.filesTotal > stats.files.length && <li className="py-[3px] text-muted">and {stats.filesTotal - stats.files.length} more</li>}
+            {stats.filesTotal > stats.files.length && <li className="py-1 text-muted">and {stats.filesTotal - stats.files.length} more</li>}
           </ul>
         )}
       </Section>
 
-      <Section title="FAILED CALLS" meta={`${stats.toolErrors} in all`} className="@min-[760px]:col-span-2">
+      <Section title="Failed calls" meta={`${stats.toolErrors} in all`} className="@min-[760px]:col-span-2">
         {stats.failures.length === 0 ? (
           <Note>{stats.toolErrors === 0 ? 'No tool call has failed.' : 'The failed calls are older than what is kept.'}</Note>
         ) : (
-          <ul className="text-[11px] tabular-nums">
+          <ul className="text-xs">
             {stats.failures.map((failure, index) => (
-              <li key={index} className="grid grid-cols-[8ch_7ch_minmax(0,1fr)] items-baseline gap-2 py-[3px]">
-                <span className="text-muted">{clock(failure.at)}</span>
-                <span className="truncate text-muted">turn {failure.turn}</span>
+              <li key={index} className="grid grid-cols-[8ch_7ch_minmax(0,1fr)] items-baseline gap-2 py-1">
+                <span className="num text-muted">{clock(failure.at)}</span>
+                <span className="truncate text-muted tabular-nums">turn {failure.turn}</span>
                 <MiddleEllipsis text={failure.text} className="text-red" />
               </li>
             ))}
           </ul>
         )}
         {stats.failures.length > 0 && stats.toolErrors > stats.failures.length && (
-          <p className="mt-1 text-[10.5px] text-muted">Newest first: the latest {stats.failures.length} of {stats.toolErrors}.</p>
+          <p className="mt-1 text-2xs text-muted">Newest first: the latest {stats.failures.length} of {stats.toolErrors}.</p>
         )}
       </Section>
     </div>
@@ -529,7 +536,7 @@ export function ToolsTab({ data, pending }: TabProps) {
 }
 
 export function SystemTab({ session, system }: { session: Session; system: SystemSample[] | null }) {
-  if (system === null) return <Note>System sampling is off. Turn it on in Settings, under GENERAL, to see this session&apos;s processes.</Note>;
+  if (system === null) return <Note>System sampling is off. Turn it on in Settings, under General, to see this session&apos;s processes.</Note>;
   if (session.pid === null) return <Note>{agentLabel(session.agent)} runs this session without a process the app can see, so there is nothing to sample.</Note>;
   const series = sessionSeries(system, session.key);
   const latest = series.latest;
@@ -539,7 +546,7 @@ export function SystemTab({ session, system }: { session: Session; system: Syste
   const ofLoad = shareOfLoad(latest.cpu, last.cpu);
   return (
     <div className={GRID}>
-      <div className="grid grid-cols-3 gap-2.5 @max-[640px]:grid-cols-1">
+      <div className="grid grid-cols-3 gap-3 @max-[640px]:grid-cols-1">
         <Tile
           label="CPU"
           value={`${latest.cpu.toFixed(1)}%`}
@@ -547,39 +554,39 @@ export function SystemTab({ session, system }: { session: Session; system: Syste
           note={`of the whole machine${ofLoad === null ? '' : ` · ${Math.round(ofLoad)}% of the CPU in use`}`}
           title="Summed over the session's process and its children"
         >
-          <span className={cx('my-1 block', GLOW)}>
-            <Spark values={series.cpu} capacity={capacity} max={Math.max(5, peak(series.cpu))} height={22} className="text-phosphor" ariaLabel={`Session CPU over the last minutes, now ${latest.cpu.toFixed(1)}%`} />
+          <span className="my-1.5 block">
+            <Spark values={series.cpu} capacity={capacity} max={Math.max(5, peak(series.cpu))} height={22} className="text-data" ariaLabel={`Session CPU over the last minutes, now ${latest.cpu.toFixed(1)}%`} />
           </span>
         </Tile>
-        <Tile label="MEMORY" value={bytes(latest.memory)} note={`${latest.memoryShare.toFixed(1)}% of ${bytes(last.memoryTotal)}`} title="Resident memory, summed over the session's process and its children">
-          <span className={cx('my-1 block', GLOW)}>
+        <Tile label="Memory" value={bytes(latest.memory)} note={`${latest.memoryShare.toFixed(1)}% of ${bytes(last.memoryTotal)}`} title="Resident memory, summed over the session's process and its children">
+          <span className="my-1.5 block">
             <Spark values={series.memory} capacity={capacity} max={Math.max(1, peak(series.memory))} height={22} className="text-ice" ariaLabel={`Session memory over the last minutes, now ${bytes(latest.memory)}`} />
           </span>
         </Tile>
-        <Tile label="PROCESSES" value={latest.children + 1} note={`pid ${latest.pid} and ${latest.children} child process${latest.children === 1 ? '' : 'es'}`}>
-          <p className={cx(TILE_NOTE, 'my-1')}>sampled {clock(last.at)} · every refresh</p>
+        <Tile label="Processes" value={latest.children + 1} note={`pid ${latest.pid} and ${latest.children} child process${latest.children === 1 ? '' : 'es'}`}>
+          <p className={cx(TILE_NOTE, 'my-1.5')}>sampled {clock(last.at)} · every refresh</p>
         </Tile>
       </div>
 
-      <Section title="PROCESS TREE" meta={`${latest.processes.length} of ${latest.children + 1} listed`}>
+      <Section title="Process tree" meta={`${latest.processes.length} of ${latest.children + 1} listed`}>
         {latest.processes.length === 0 ? (
           <Note>No process reading yet.</Note>
         ) : (
           <table className={TABLE}>
             <thead>
               <tr>
-                <th className={cx(CELL, HEAD)}>NAME</th>
-                <th className={cx(CELL, HEAD, 'w-[9ch] text-right')}>PID</th>
-                <th className={cx(CELL, HEAD, 'w-[8ch] text-right')}>CPU</th>
-                <th className={cx(CELL, HEAD, 'w-[10ch] text-right')}>MEMORY</th>
+                <th className={cx(CELL, HEAD)}>Name</th>
+                <th className={cx(CELL, HEAD, 'w-[66px] text-right')}>PID</th>
+                <th className={cx(CELL, HEAD, 'w-[60px] text-right')}>CPU</th>
+                <th className={cx(CELL, HEAD, 'w-[74px] text-right')}>Memory</th>
               </tr>
             </thead>
             <tbody>
               {latest.processes.map((process) => (
-                <tr key={process.pid} className="border-b border-line/40">
+                <tr key={process.pid} className={dataRow}>
                   <td className={CELL} title={process.name}>
                     {process.name || '—'}
-                    {process.pid === latest.pid && <span className="ml-2 text-[9.5px] tracking-[0.15em] text-muted">SESSION</span>}
+                    {process.pid === latest.pid && <span className="ml-2 rounded-sm bg-fg/6 px-1.5 py-px text-2xs text-muted">session</span>}
                   </td>
                   <td className={cx(CELL, 'text-right text-muted')}>{process.pid}</td>
                   <td className={cx(CELL, 'text-right', LOAD_TEXT[loadLevel(process.cpu)])}>{process.cpu.toFixed(1)}%</td>
@@ -589,7 +596,7 @@ export function SystemTab({ session, system }: { session: Session; system: Syste
             </tbody>
           </table>
         )}
-        <p className="mt-1.5 text-[10.5px] text-muted">
+        <p className="mt-1.5 text-2xs text-muted">
           Busiest first. CPU is a share of the whole machine. A large tree is read in turns, so a row can be a few seconds old.
         </p>
       </Section>

@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { cacheHitRatio, countNames, cumulative, modeLabel, percentOf, recap, shareOfToday, subagentName, subagentTotals, tokenKinds, tokenRows, turnView } from './detail';
 import { diffSessions } from './events';
 import { counts, filterExtensions, scopeLabel, uninstallHint } from './extensions';
-import { clockTime, duration, priceCell, priceModel, resumeTitle, shortModel, shortPath, since, tokens, totalTokens, usd } from './format';
+import { clockTime, duration, priceCell, priceModel, resumeTitle, sentence, shortModel, shortPath, since, tokens, totalTokens, usd } from './format';
 import { shortcutKey } from './keys';
 import { DEFAULT_LAYOUT, LIST_DEFAULT, LIST_MAX, LIST_MIN, clampListWidth, sanitizeLayout, stepDetailTab, toggleCollapsed } from './layout';
 import { enabledNotices, watchSessions } from './notify';
 import { filterCommands, step } from './palette';
 import { activeAgent, agentChips, arrange, byAgent, contextGauge, contextTitle, errorWarning, matches, pickSession, statusLabel, statusTone, summarize } from './sessions';
-import { DEFAULT_SETTINGS, sanitize } from './settings';
+import { DEFAULT_SETTINGS, SETTINGS_REVISION, migrate, sanitize } from './settings';
 import { TAPE_WINDOW_MS, tapeSegments, tapeSummary, trackTapes, type Tapes } from './tape';
 import { groupTurns, matchesChips, splitMiddle, turnSummary, type Chip } from './timeline';
 import type { Extension, Session, Subagent, TimelineEvent } from './types';
@@ -32,6 +32,8 @@ describe('format', () => {
     expect(duration(3725)).toBe('1h 2m');
     expect(since(1_000, 91_000)).toBe('1m 30s');
     expect(since(null, 91_000)).toBe('—');
+    expect(sentence('needs input')).toBe('Needs input');
+    expect(sentence('')).toBe('');
     expect(tokens(0)).toBe('0');
     expect(tokens(950)).toBe('950');
     expect(tokens(1_500)).toBe('1.5K');
@@ -117,8 +119,8 @@ describe('session detail', () => {
 
   it('prefers the away summary over the last prompt', () => {
     expect(recap(session('a'))).toBeNull();
-    expect(recap(session('a', { lastPrompt: 'fix it' }))).toEqual({ label: 'LAST PROMPT', text: 'fix it' });
-    expect(recap(session('a', { lastPrompt: 'fix it', awaySummary: 'You were fixing the login bug.' }))).toEqual({ label: 'RECAP', text: 'You were fixing the login bug.' });
+    expect(recap(session('a', { lastPrompt: 'fix it' }))).toEqual({ label: 'Last prompt', text: 'fix it' });
+    expect(recap(session('a', { lastPrompt: 'fix it', awaySummary: 'You were fixing the login bug.' }))).toEqual({ label: 'Recap', text: 'You were fixing the login bug.' });
   });
 
   it('labels permission modes, known or not', () => {
@@ -433,8 +435,15 @@ describe('extensions', () => {
 describe('settings and keys', () => {
   it('sanitizes stored settings', () => {
     expect(sanitize(null)).toEqual(DEFAULT_SETTINGS);
-    expect(sanitize({ intervalMs: 5000, theme: 'matrix', appearance: 'nope', scanlines: false })).toEqual({ ...DEFAULT_SETTINGS, intervalMs: 5000, theme: 'matrix', scanlines: false });
+    expect(sanitize({ intervalMs: 5000, theme: 'matrix', appearance: 'nope', scanlines: true })).toEqual({ ...DEFAULT_SETTINGS, intervalMs: 5000, theme: 'matrix', scanlines: true });
     expect(sanitize({ notifyWaiting: false, notifyFinished: 'yes' })).toEqual({ ...DEFAULT_SETTINGS, notifyWaiting: false });
+    expect(DEFAULT_SETTINGS.scanlines).toBe(false);
+  });
+
+  it('moves settings saved before the refined design to scanlines off, once', () => {
+    expect(sanitize(migrate({ theme: 'amber', scanlines: true }, 1))).toEqual({ ...DEFAULT_SETTINGS, theme: 'amber' });
+    expect(sanitize(migrate({ theme: 'amber', scanlines: true }, SETTINGS_REVISION))).toEqual({ ...DEFAULT_SETTINGS, theme: 'amber', scanlines: true });
+    expect(migrate(null, 1)).toBeNull();
   });
 
   it('reads physical keys', () => {

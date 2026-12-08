@@ -23,10 +23,10 @@ export function ConfirmDialog({ title, confirm, danger = false, onConfirm, onCan
 
   return (
     <Dialog title={title} onClose={onCancel}>
-      {children}
-      <div className="mt-1.5 flex justify-end gap-2">
-        <button className={button()} onClick={onCancel}>CANCEL</button>
-        <button className={button(danger ? 'crit' : 'warn')} autoFocus onClick={onConfirm}>{confirm}</button>
+      <div className="grid gap-2 text-sm text-soft [&_b]:font-semibold [&_b]:text-fg">{children}</div>
+      <div className="mt-2 flex justify-end gap-2">
+        <button className={button()} onClick={onCancel}>Cancel</button>
+        <button className={button(danger ? 'danger' : 'warn')} autoFocus onClick={onConfirm}>{confirm}</button>
       </div>
     </Dialog>
   );

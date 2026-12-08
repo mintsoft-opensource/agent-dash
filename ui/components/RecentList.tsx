@@ -5,11 +5,11 @@ import { agentLabel } from '@/lib/agents';
 import { resumeTitle, since } from '@/lib/format';
 import type { AgentLink } from '@/lib/link';
 import type { RecentSession } from '@/lib/types';
-import { Panel, button, cx } from './ui';
+import { Panel, SkeletonRows, button, cx, linkButton, panelMeta, panelTitle } from './ui';
 import { MiddleEllipsis } from './MiddleEllipsis';
 import { AgentGlyph, Chevron, Icon } from './icons';
 
-const SMALL_BUTTON = cx(button('quiet'), 'flex items-center gap-1 px-2 py-[3px] text-[10px]');
+const SMALL_BUTTON = button('secondary', 'sm');
 
 interface Props {
   link: AgentLink;
@@ -57,45 +57,45 @@ export function RecentList({ link, filter, runningKey, now, collapsed, onToggle,
 
   const count = rows ? `${rows.length}${rows.length === 50 ? '+' : ''} ended` : '';
   return (
-    <Panel className={cx('flex min-h-0 flex-col overflow-hidden', collapsed ? 'shrink-0' : 'flex-1')}>
-      <h2 className={cx('flex items-baseline justify-between gap-3 font-display text-[11px] font-semibold tracking-[0.3em] text-muted', !collapsed && 'mb-2')}>
-        <button className="cursor-pointer tracking-[0.3em] hover:text-fg" onClick={onToggle} aria-expanded={!collapsed}>
-          <Chevron open={!collapsed} className="mr-1.5" />RECENT
+    <Panel className={cx('flex min-h-0 flex-col overflow-hidden px-3', collapsed ? 'shrink-0 pb-3' : 'flex-1')}>
+      <h2 className={cx('flex items-baseline justify-between gap-3', !collapsed && 'mb-2')}>
+        <button className={cx(panelTitle, 'cursor-pointer transition-colors duration-150 hover:text-phosphor')} onClick={onToggle} aria-expanded={!collapsed}>
+          <Chevron open={!collapsed} className="mr-1.5 text-muted" />Recent
         </button>
-        {!collapsed && <em className="truncate font-mono text-[10px] not-italic tracking-[0.06em] text-phosphor-dim">{filter.trim() ? `${count} · filtered` : count}</em>}
+        {!collapsed && <span className={cx(panelMeta, 'truncate')}>{filter.trim() ? `${count} · filtered` : count}</span>}
       </h2>
       {!collapsed && (
         <>
           {error && (
-            <p className="text-[11px] text-red">
-              {error} <button className="cursor-pointer underline decoration-dotted" onClick={() => void load(() => true)}>retry</button>
+            <p className="text-xs text-red">
+              {error} <button className={linkButton} onClick={() => void load(() => true)}>Retry</button>
             </p>
           )}
-          {!rows && !error && <p className="text-[11px] text-muted">Reading the prompt history…</p>}
-          {rows?.length === 0 && <p className="text-[11px] text-muted">{filter.trim() ? 'No ended session matches the filter.' : 'No ended sessions in the prompt history yet.'}</p>}
+          {!rows && !error && <SkeletonRows rows={5} label="Reading the prompt history" />}
+          {rows?.length === 0 && <p className="text-xs text-muted">{filter.trim() ? 'No ended session matches the filter.' : 'No ended sessions in the prompt history yet.'}</p>}
           <ul className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:thin]" aria-label="Recently ended sessions">
             {rows?.map((row) => {
               const expanded = open === row.key;
               const resume = row.transcript ? row.resumeCommand : null;
               return (
-                <li key={row.key} className={cx('min-w-0 overflow-hidden rounded-[5px] border px-2 py-[5px]', expanded ? 'border-line-strong bg-fg/5' : 'border-transparent hover:bg-fg/5')}>
+                <li key={row.key} className={cx('min-w-0 overflow-hidden rounded-md px-2.5 py-1.5 transition-colors duration-150', expanded ? 'bg-fg/6' : 'hover:bg-fg/5')}>
                   <button className="block w-full min-w-0 cursor-pointer text-left" onClick={() => setOpen(expanded ? null : row.key)} aria-expanded={expanded} title={`${agentLabel(row.agent)} · ${row.project}\n${row.prompts} prompt${row.prompts === 1 ? '' : 's'}`}>
                     <span className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-2">
                       <AgentGlyph agent={row.agent} />
-                      <span className="truncate text-[11.5px]">{row.name}</span>
-                      <span className="text-[10px] whitespace-nowrap text-muted tabular-nums">{since(row.at, now)} ago</span>
+                      <span className="truncate text-xs font-medium">{row.name}</span>
+                      <span className="num text-2xs whitespace-nowrap text-muted">{since(row.at, now)} ago</span>
                     </span>
-                    <span className={cx('mt-px block text-[10.5px] text-muted', expanded ? 'line-clamp-4 break-words select-text' : 'truncate')}>
+                    <span className={cx('mt-0.5 block pl-6 text-2xs text-muted', expanded ? 'line-clamp-4 break-words select-text' : 'truncate')}>
                       {row.transcript ? (row.title ?? row.prompt) : <span title="The transcript file is gone, so this session can no longer be resumed">— </span>}
                       {!row.transcript && row.prompt}
                     </span>
-                    {expanded && row.transcript && row.title && <span className="mt-1 line-clamp-3 block text-[10.5px] break-words text-fg/80 select-text">{row.prompt}</span>}
-                    {expanded && <MiddleEllipsis text={row.project} className="mt-1 text-[10px] text-muted" />}
+                    {expanded && row.transcript && row.title && <span className="mt-1 line-clamp-3 block pl-6 text-2xs break-words text-soft select-text">{row.prompt}</span>}
+                    {expanded && <MiddleEllipsis text={row.project} className="mt-1 pl-6 font-mono text-2xs text-muted" />}
                   </button>
                   {expanded && (
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      <button className={SMALL_BUTTON} disabled={!resume} onClick={() => resume && onCopy(resume, 'Resume command')} title={row.transcript ? resumeTitle(agentLabel(row.agent), row.resumeCommand) : 'The transcript file is gone'}><Icon name="copy" size={11} />COPY RESUME</button>
-                      <button className={SMALL_BUTTON} onClick={() => void link.openRecent(row.key).catch((reason) => onError(String(reason)))} title="Show the project folder"><Icon name="folder" size={11} />FOLDER</button>
+                    <div className="mt-2 mb-0.5 flex flex-wrap gap-1.5 pl-6">
+                      <button className={SMALL_BUTTON} disabled={!resume} onClick={() => resume && onCopy(resume, 'Resume command')} title={row.transcript ? resumeTitle(agentLabel(row.agent), row.resumeCommand) : 'The transcript file is gone'}><Icon name="copy" size={11} />Copy resume</button>
+                      <button className={SMALL_BUTTON} onClick={() => void link.openRecent(row.key).catch((reason) => onError(String(reason)))} title="Show the project folder"><Icon name="folder" size={11} />Folder</button>
                     </div>
                   )}
                 </li>

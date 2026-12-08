@@ -27,13 +27,15 @@ import { StatusStrip } from './StatusStrip';
 import { SystemView } from './SystemView';
 import { Toasts, useToasts } from './Toasts';
 import { UsageView } from './UsageView';
-import { Kbd, Panel, button, cx } from './ui';
+import { TooltipLayer } from './Tooltip';
+import { Kbd, Panel, button, cx, iconButton, segment, segmentTrack } from './ui';
 
-const STATUS_LABEL = { connecting: 'STARTING', online: 'LIVE', offline: 'OFFLINE' } as const;
+const STATUS_LABEL = { connecting: 'Starting', online: 'Live', offline: 'Offline' } as const;
+/** The one place in the header that glows: the lamp that says the data is live. */
 const LAMP = {
-  connecting: 'bg-amber shadow-[0_0_10px_var(--color-amber)] animate-blink',
-  online: 'bg-phosphor shadow-[0_0_10px_var(--color-phosphor)] animate-blink',
-  offline: 'bg-red shadow-[0_0_12px_var(--color-red)] animate-blink-fast',
+  connecting: 'bg-amber animate-blink',
+  online: 'bg-phosphor shadow-[0_0_8px_var(--glow)] animate-blink',
+  offline: 'bg-red animate-blink-fast',
 } as const;
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 /** Below this the session list folds to a strip of status lamps. At 900px it still shows at its own width. */
@@ -41,9 +43,8 @@ const NARROW_QUERY = '(max-width: 880px)';
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 const COMPACT_LIST = 66;
 const EMPTY = 'relative z-2 grid flex-1 place-content-center justify-items-center gap-3 text-center text-sm';
-const ICON_BUTTON = cx(button('quiet'), 'grid place-items-center px-2 py-[5px] tracking-normal');
-const MAIN = 'relative z-2 flex min-h-0 flex-1 flex-col gap-3 px-[18px] py-3 max-[900px]:px-3';
-const SHORT_TAB: Record<Tab, string> = { sessions: 'SESSIONS', extensions: 'SKILLS', usage: 'USAGE', system: 'SYSTEM' };
+const MAIN = 'relative z-2 flex min-h-0 flex-1 flex-col gap-3 px-4 py-3 max-[900px]:px-3';
+const SHORT_TAB: Record<Tab, string> = { sessions: 'Sessions', extensions: 'Skills', usage: 'Usage', system: 'System' };
 const TAB_ICON: Record<Tab, IconName> = { sessions: 'sessions', extensions: 'skills', usage: 'usage', system: 'system' };
 
 function useMedia(query: string, fallback: boolean): boolean {
@@ -71,7 +72,7 @@ function Clock() {
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, []);
-  return <span className="font-display text-lg tracking-[0.08em] text-ice tabular-nums max-[1000px]:hidden">{now}</span>;
+  return <span className="num text-xs text-muted max-[1000px]:hidden">{now}</span>;
 }
 
 /** The drag handle between the session list and the detail area. Arrow keys resize it too; a double click resets it. */
@@ -107,7 +108,7 @@ function Splitter({ width, onChange, onCommit }: { width: number; onChange: (wid
         onCommit(clampListWidth(width + (event.key === 'ArrowRight' ? 16 : -16)));
       }}
     >
-      <i className="absolute inset-y-3 left-1/2 w-px -translate-x-1/2 bg-line transition-colors group-hover:w-[2px] group-hover:bg-phosphor group-focus-visible:w-[2px] group-focus-visible:bg-phosphor" />
+      <i className="absolute inset-y-4 left-1/2 w-px -translate-x-1/2 rounded-full bg-transparent transition-colors duration-150 group-hover:w-[2px] group-hover:bg-phosphor/70 group-focus-visible:w-[2px] group-focus-visible:bg-phosphor" />
     </div>
   );
 }
@@ -274,7 +275,7 @@ export function Dashboard() {
       keywords: `${session.cwd} ${session.branch ?? ''} ${session.model ?? ''} ${session.agent} ${agentLabel(session.agent)}`,
       run: () => updateLayout({ tab: 'sessions', selected: session.key }),
     }));
-    TABS.forEach((item, index) => list.push({ id: `tab-${item}`, group: 'Go to', label: TAB_LABEL[item].toLowerCase().replace(/^./, (letter) => letter.toUpperCase()), hint: String(index + 1), run: () => setTab(item) }));
+    TABS.forEach((item, index) => list.push({ id: `tab-${item}`, group: 'Go to', label: TAB_LABEL[item], hint: String(index + 1), run: () => setTab(item) }));
     if (current) {
       DETAIL_TABS.forEach((item, index) =>
         list.push({ id: `detail-${item}`, group: 'Go to', label: `Session detail: ${DETAIL_TAB_LABEL[item].toLowerCase()}`, hint: `Ctrl ${index + 1}`, keywords: 'tab', run: () => updateLayout({ tab: 'sessions', detailTab: item }) }),
@@ -358,20 +359,17 @@ export function Dashboard() {
       <header
         data-tauri-drag-region
         className={cx(
-          'relative z-2 flex items-center gap-4 border-b border-line-strong bg-linear-to-b from-phosphor/6 to-transparent px-[18px] py-2.5 max-[900px]:gap-2.5 max-[900px]:px-3',
+          'relative z-2 flex h-12 shrink-0 items-center gap-4 border-b border-line bg-panel/60 px-4 max-[900px]:gap-2 max-[900px]:px-3',
           desktop && mac && 'pl-[92px]',
         )}
       >
-        <div className="flex shrink-0 items-center gap-3" data-tauri-drag-region>
-          <Logo className="size-[34px] shrink-0 [filter:drop-shadow(0_0_6px_var(--glow))]" />
-          <div className="max-[1000px]:hidden">
-            <h1 className="text-phosphor [filter:drop-shadow(0_0_5px_var(--glow))]"><Wordmark className="block h-[15px] w-auto" /></h1>
-            <small className="mt-[3px] block text-[9px] tracking-[0.4em] text-muted">AGENT SESSIONS</small>
-          </div>
+        <div className="flex shrink-0 items-center gap-2.5" data-tauri-drag-region>
+          <Logo className="size-6 shrink-0" />
+          <h1 className="text-fg max-[1000px]:hidden"><Wordmark className="block h-[11px] w-auto" /></h1>
         </div>
-        <nav className="flex min-w-0 gap-1.5" data-tauri-drag-region aria-label="Views">
+        <nav className={cx(segmentTrack, 'shrink-0')} aria-label="Views">
           {TABS.map((item, index) => (
-            <button key={item} className={cx(button(tab === item ? 'on' : 'quiet'), 'flex items-center gap-1.5 whitespace-nowrap max-[900px]:px-2')} onClick={() => setTab(item)} aria-current={tab === item ? 'page' : undefined} title={`${TAB_LABEL[item]} (${index + 1})`}>
+            <button key={item} className={cx(segment(tab === item, 'md', true), 'max-[900px]:px-2')} onClick={() => setTab(item)} aria-current={tab === item ? 'page' : undefined} title={`${TAB_LABEL[item]} (${index + 1})`}>
               <Icon name={TAB_ICON[item]} size={14} className="max-[760px]:hidden" />
               <span className="max-[1180px]:hidden">{TAB_LABEL[item]}</span>
               <span className="hidden max-[1180px]:inline">{SHORT_TAB[item]}</span>
@@ -379,32 +377,32 @@ export function Dashboard() {
           ))}
         </nav>
         <button
-          className="ml-auto flex min-w-0 shrink items-center gap-2 rounded-[5px] border border-line bg-field px-2.5 py-[5px] text-[11px] text-muted hover:border-phosphor hover:text-fg"
+          className="ml-auto flex h-7 w-[280px] min-w-0 shrink cursor-pointer items-center gap-2 rounded-sm border border-line bg-field/70 px-2.5 text-xs text-muted transition-colors duration-150 hover:border-line-strong hover:text-fg max-[760px]:w-auto"
           onClick={() => setDialog('palette')}
           title="Jump to a session, switch tab or run an action"
           aria-label="Open the command palette"
         >
           <Icon name="search" size={13} />
-          <span className="truncate max-[760px]:hidden">Search or run…</span>
+          <span className="flex-1 truncate text-left max-[760px]:hidden">Search or run…</span>
           <span className="flex shrink-0 gap-1"><Kbd>{mac ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd></span>
         </button>
-        <div className="flex shrink-0 items-center gap-[18px] max-[900px]:gap-2.5" data-tauri-drag-region>
-          <span className="inline-flex items-center gap-2 font-display text-[11px] font-semibold tracking-[0.2em]">
-            <i className={cx('size-[9px] rounded-full', LAMP[status])} />
+        <div className="flex shrink-0 items-center gap-3 max-[900px]:gap-2" data-tauri-drag-region>
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-soft">
+            <i className={cx('size-2 rounded-full', LAMP[status])} />
             {STATUS_LABEL[status]}
           </span>
           <Clock />
-          <div className="flex gap-1.5">
+          <div className="flex gap-0.5">
             <button
-              className={ICON_BUTTON}
+              className={iconButton}
               onClick={() => updateSettings({ appearance: colorMode === 'dark' ? 'light' : 'dark' })}
               title={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
               aria-label="Toggle light and dark mode"
             >
               <Icon name={colorMode === 'dark' ? 'sun' : 'moon'} size={15} />
             </button>
-            <button className={ICON_BUTTON} onClick={() => setDialog('help')} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><Icon name="keyboard" size={15} /></button>
-            <button className={ICON_BUTTON} onClick={() => setDialog('settings')} title="Settings (,)" aria-label="Settings"><Icon name="settings" size={15} /></button>
+            <button className={iconButton} onClick={() => setDialog('help')} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><Icon name="keyboard" size={15} /></button>
+            <button className={iconButton} onClick={() => setDialog('settings')} title="Settings (,)" aria-label="Settings"><Icon name="settings" size={15} /></button>
           </div>
         </div>
       </header>
@@ -425,11 +423,11 @@ export function Dashboard() {
 
       {snapshot && !snapshot.found && (
         <main className={EMPTY}>
-          <p className="font-display text-base tracking-[0.2em] text-amber">NO AGENT DATA FOUND</p>
-          <p className="max-w-[520px] text-muted">
-            None of the agent CLIs that are switched on has a data folder on this computer. Run one of them once, or check which ones are on in Settings → AGENTS. Claude Code&apos;s folder is chosen in Settings → DATA.
+          <p className="text-lg font-semibold text-fg">No agent data found</p>
+          <p className="max-w-[520px] text-soft">
+            None of the agent CLIs that are switched on has a data folder on this computer. Run one of them once, or check which ones are on in Settings → Agents. Claude Code&apos;s folder is chosen in Settings → Data.
           </p>
-          <button className={button('plain')} onClick={() => { setSettingsStart('agents'); setDialog('settings'); }}>OPEN SETTINGS</button>
+          <button className={button('primary')} onClick={() => { setSettingsStart('agents'); setDialog('settings'); }}>Open settings</button>
         </main>
       )}
 
@@ -498,9 +496,9 @@ export function Dashboard() {
                   />
                 ) : (
                   <Panel className="grid min-h-0 flex-1 place-content-center justify-items-center gap-2 text-center">
-                    <p className="font-display text-base tracking-[0.2em] text-muted">NO RUNNING SESSIONS</p>
-                    <p className="max-w-[420px] text-[11.5px] text-muted">
-                      Start an agent CLI in a terminal and its session appears here within a refresh. Sessions that ended are in RECENT on the left: open one and copy its resume command.
+                    <p className="text-base font-semibold text-fg">No running sessions</p>
+                    <p className="max-w-[420px] text-sm text-muted">
+                      Start an agent CLI in a terminal and its session appears here within a refresh. Sessions that ended are under Recent on the left: open one and copy its resume command.
                     </p>
                   </Panel>
                 )}
@@ -535,9 +533,9 @@ export function Dashboard() {
         </main>
       )}
 
-      <footer className="relative z-2 flex items-center justify-between gap-3 overflow-hidden border-t border-line px-[18px] pt-1.5 pb-2 text-[10px] tracking-[0.06em] whitespace-nowrap text-muted">
-        <span className="truncate">{snapshot?.configDir ? shortPath(snapshot.configDir) : ''}</span>
-        <span className="flex shrink-0 items-center gap-3 max-[900px]:hidden">
+      <footer className="relative z-2 flex h-7 shrink-0 items-center justify-between gap-3 overflow-hidden border-t border-line px-4 text-2xs whitespace-nowrap text-muted max-[900px]:px-3">
+        <span className="truncate font-mono">{snapshot?.configDir ? shortPath(snapshot.configDir) : ''}</span>
+        <span className="flex shrink-0 items-center gap-3.5 max-[900px]:hidden">
           <span><Kbd>1</Kbd>–<Kbd>4</Kbd> views</span>
           <span><Kbd>↑</Kbd> <Kbd>↓</Kbd> select</span>
           <span><Kbd>c</Kbd> copy resume</span>
@@ -553,6 +551,7 @@ export function Dashboard() {
       {dialog === 'palette' && <CommandPalette commands={commands} onClose={() => setDialog(null)} />}
       {dialog === 'help' && <HelpOverlay onClose={() => setDialog(null)} />}
       <Toasts toasts={toasts} onDismiss={dismiss} />
+      <TooltipLayer />
     </div>
   );
 }

@@ -7,20 +7,20 @@ import { MiddleEllipsis } from './MiddleEllipsis';
 import { cx } from './ui';
 import { Chevron } from './icons';
 
-const KIND_LABEL: Record<TimelineKind, string> = { prompt: 'YOU', reply: 'AI', tool: 'TOOL', compact: 'SYS', done: 'SYS' };
+const KIND_LABEL: Record<TimelineKind, string> = { prompt: 'You', reply: 'AI', tool: 'Tool', compact: 'Sys', done: 'Sys' };
 const KIND_TEXT: Record<TimelineKind, string> = { prompt: 'text-ice', reply: 'text-fg', tool: 'text-muted', compact: 'text-amber', done: 'text-muted' };
-const CHIP_LABEL: Record<Chip, string> = { you: 'YOU', ai: 'AI', tool: 'TOOL', err: 'ERR' };
-const CHIP_ON: Record<Chip, string> = { you: 'border-ice text-ice', ai: 'border-fg/70 text-fg', tool: 'border-fg/50 text-fg', err: 'border-red text-red' };
-const CHIP_BASE = 'cursor-pointer rounded-full border px-2 py-px font-display text-[9.5px] tracking-[0.18em] transition-colors';
+const CHIP_LABEL: Record<Chip, string> = { you: 'You', ai: 'AI', tool: 'Tool', err: 'Err' };
+const CHIP_ON: Record<Chip, string> = { you: 'bg-ice/14 text-ice inset-ring-ice/40', ai: 'bg-fg/10 text-fg inset-ring-fg/30', tool: 'bg-fg/10 text-fg inset-ring-fg/30', err: 'bg-red/12 text-red inset-ring-red/35' };
+const CHIP_BASE = 'h-5 cursor-pointer rounded-full px-2.5 text-2xs font-medium inset-ring transition-colors duration-150';
 
 const clock = (at: number | null) => (at ? new Date(at).toTimeString().slice(0, 8) : '');
 
 function Row({ event }: { event: TimelineEvent }) {
   const failed = event.error;
   return (
-    <li className="grid grid-cols-[8ch_4.5ch_minmax(0,1fr)] gap-2 py-[3px] text-[11px] leading-snug">
-      <span className="text-muted tabular-nums">{clock(event.at)}</span>
-      <span className={cx('font-display text-[9.5px] leading-[15px] tracking-[0.15em]', failed ? 'text-red' : KIND_TEXT[event.kind])}>{failed ? 'ERR' : KIND_LABEL[event.kind]}</span>
+    <li className="grid grid-cols-[8ch_4.5ch_minmax(0,1fr)] gap-2 py-[3px] text-xs leading-[17px]">
+      <span className="text-muted">{clock(event.at)}</span>
+      <span className={cx('text-2xs leading-[17px]', failed ? 'text-red' : KIND_TEXT[event.kind])}>{failed ? 'Err' : KIND_LABEL[event.kind]}</span>
       {event.kind === 'tool' ? (
         <MiddleEllipsis text={event.text} className={failed ? 'text-red' : KIND_TEXT.tool} />
       ) : (
@@ -74,39 +74,39 @@ export function Timeline({ sessionKey, events }: Props) {
 
   return (
     <>
-      <div className="flex items-center gap-1.5 pt-2 pb-1" role="group" aria-label="Filter the timeline">
+      <div className="flex items-center gap-1.5 pb-1.5" role="group" aria-label="Filter the timeline">
         {CHIPS.map((chip) => (
-          <button key={chip} className={cx(CHIP_BASE, chips.has(chip) ? CHIP_ON[chip] : 'border-line text-muted hover:text-fg')} aria-pressed={chips.has(chip)} onClick={() => flip(chip)}>
+          <button key={chip} className={cx(CHIP_BASE, chips.has(chip) ? CHIP_ON[chip] : 'text-muted inset-ring-line-strong hover:bg-fg/6 hover:text-fg')} aria-pressed={chips.has(chip)} onClick={() => flip(chip)}>
             {CHIP_LABEL[chip]}
           </button>
         ))}
-        <span className="ml-auto text-[10px] text-muted tabular-nums">
+        <span className="ml-auto text-2xs text-muted tabular-nums">
           {filtering ? `${shown.length} of ${turns.length} turns` : `${turns.length} turn${turns.length === 1 ? '' : 's'}`}
         </span>
       </div>
       <div
         ref={scroller}
-        className="fade-y min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:thin] select-text"
+        className="fade-y num min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:thin] select-text"
         onScroll={(event) => {
           const node = event.currentTarget;
           stick.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
         }}
       >
-        {shown.length === 0 && <p className="py-3 text-center text-muted">{events.length === 0 ? 'Nothing in the timeline yet.' : 'No event matches the selected filters.'}</p>}
+        {shown.length === 0 && <p className="py-3 text-center font-sans text-xs text-muted">{events.length === 0 ? 'Nothing in the timeline yet.' : 'No event matches the selected filters.'}</p>}
         {shown.map(({ turn, rows }) => {
           const open = isOpen(turn);
           return (
-            <section key={turn.index} className="border-b border-line/50">
+            <section key={turn.index} className="border-b border-line">
               <button
-                className="grid w-full cursor-pointer grid-cols-[1.4ch_8ch_minmax(0,1fr)_auto] items-baseline gap-2 py-[5px] text-left text-[11px] hover:bg-fg/4"
+                className="grid w-full cursor-pointer grid-cols-[1.4ch_8ch_minmax(0,1fr)_auto] items-baseline gap-2 rounded-sm py-1.5 text-left text-xs transition-colors duration-150 hover:bg-fg/4"
                 aria-expanded={open}
                 onClick={() => setToggled((current) => new Map(current).set(turn.index, !open))}
                 title={turn.prompt?.text}
               >
                 <Chevron open={open} className="text-muted" />
-                <span className="text-muted tabular-nums">{clock(turn.startedAt)}</span>
+                <span className="text-muted">{clock(turn.startedAt)}</span>
                 <span className={cx('truncate', turn.prompt ? 'text-ice' : 'text-muted')}>{turn.prompt?.text ?? (turn.index === 0 ? 'Before the first prompt' : 'Earlier part of this turn is out of view')}</span>
-                <span className="shrink-0 text-[10.5px] text-muted tabular-nums">
+                <span className="shrink-0 text-2xs text-muted">
                   {turnSummary({ ...turn, errors: 0 })}
                   {turn.errors > 0 && <span className="text-red"> · {turn.errors} error{turn.errors === 1 ? '' : 's'}</span>}
                 </span>

@@ -4,20 +4,21 @@ import type { SystemSample } from '@/lib/system';
 import { cacheTokens, freshTokens, type UsageOverview } from '@/lib/usage';
 import { SystemStrip } from './SystemStrip';
 import { Icon } from './icons';
-import { caption, cx } from './ui';
+import { LAMP } from './status';
+import { Skeleton, caption, cx } from './ui';
 
 function headline(summary: Summary): { text: string; tone: 'waiting' | 'busy' | 'idle' | 'none' } {
-  if (summary.total === 0) return { text: 'NO SESSIONS', tone: 'none' };
-  if (summary.waiting) return { text: `${summary.waiting} NEED${summary.waiting === 1 ? 'S' : ''} INPUT${summary.busy ? ` · ${summary.busy} WORKING` : ''}`, tone: 'waiting' };
-  if (summary.busy) return { text: `${summary.busy} WORKING${summary.idle ? ` · ${summary.idle} IDLE` : ''}`, tone: 'busy' };
-  return { text: `${summary.idle || summary.total} IDLE`, tone: 'idle' };
+  if (summary.total === 0) return { text: 'No sessions', tone: 'none' };
+  if (summary.waiting) return { text: `${summary.waiting} need${summary.waiting === 1 ? 's' : ''} input${summary.busy ? ` · ${summary.busy} working` : ''}`, tone: 'waiting' };
+  if (summary.busy) return { text: `${summary.busy} working${summary.idle ? ` · ${summary.idle} idle` : ''}`, tone: 'busy' };
+  return { text: `${summary.idle || summary.total} idle`, tone: 'idle' };
 }
 
 const HEAD_TONE = {
-  waiting: ['animate-blink-fast bg-amber shadow-[0_0_10px_var(--color-amber)]', 'text-amber'],
-  busy: ['animate-blink bg-work shadow-[0_0_10px_var(--color-work)]', 'text-work'],
-  idle: ['bg-ice', 'text-ice'],
-  none: ['bg-muted', 'text-muted'],
+  waiting: [LAMP.waiting, 'text-amber'],
+  busy: [LAMP.busy, 'text-work'],
+  idle: [LAMP.idle, 'text-fg'],
+  none: [LAMP.other, 'text-muted'],
 } as const;
 const ESTIMATE = 'Estimate at API list prices; subscription plans are billed differently';
 
@@ -35,33 +36,49 @@ interface Props {
 }
 
 const BUDGET_TEXT = { ok: '', warn: 'text-amber', crit: 'text-red' } as const;
+const CARD = 'panel flex min-w-0 flex-col justify-center px-3.5 py-2';
+
+interface Stat {
+  label: string;
+  /** `null` while the usage index has not answered yet. */
+  value: string | null;
+  /** A quieter word next to the value, such as "est." for a cost. */
+  note?: string;
+  title: string;
+  tint?: string;
+}
 
 export function StatusStrip({ summary, overview, system, budgetTone = 'ok', budgetTitle, muted = null }: Props) {
   const head = headline(summary);
   const today = overview?.today ?? null;
   const block = overview?.block ?? null;
-  const stats: [string, string, string, string?][] = [
-    ['TODAY', today ? `est. ${usd(today.cost, today.costPartial)}` : '…', budgetTitle ?? `Every session today, running or ended. ${ESTIMATE}`, BUDGET_TEXT[budgetTone]],
-    ['FRESH', today ? tokens(freshTokens(today.usage)) : '…', 'Input and output tokens today'],
-    ['CACHE', today ? tokens(cacheTokens(today.usage)) : '…', 'Cache read and cache write tokens today'],
-    ['BURN', block?.burnPerHour != null ? `${usd(block.burnPerHour)}/h` : '—', block ? `Estimated cost per hour in the current 5-hour block (est. ${usd(block.cost, block.costPartial)} so far)` : 'No activity in the current 5-hour block'],
-    ['RUNNING', `${tokens(summary.tokens)} · est. ${usd(summary.cost, summary.costPartial)}`, `Tokens and estimated cost of the ${summary.total} running session${summary.total === 1 ? '' : 's'} since they started`],
+  const stats: Stat[] = [
+    { label: 'Today', value: today ? usd(today.cost, today.costPartial) : null, note: 'est.', title: budgetTitle ?? `Every session today, running or ended. ${ESTIMATE}`, tint: BUDGET_TEXT[budgetTone] },
+    { label: 'Fresh', value: today ? tokens(freshTokens(today.usage)) : null, title: 'Input and output tokens today' },
+    { label: 'Cache', value: today ? tokens(cacheTokens(today.usage)) : null, title: 'Cache read and cache write tokens today' },
+    { label: 'Burn', value: block?.burnPerHour != null ? `${usd(block.burnPerHour)}/h` : '—', title: block ? `Estimated cost per hour in the current 5-hour block (est. ${usd(block.cost, block.costPartial)} so far)` : 'No activity in the current 5-hour block' },
+    { label: 'Running', value: tokens(summary.tokens), note: `est. ${usd(summary.cost, summary.costPartial)}`, title: `Tokens and estimated cost of the ${summary.total} running session${summary.total === 1 ? '' : 's'} since they started` },
   ];
   return (
-    <div className="@container flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-line bg-panel px-4 py-2">
-      <div className="flex items-center gap-3">
-        <span className={cx('size-3 rounded-full', HEAD_TONE[head.tone][0])} />
-        <b className={cx('font-display text-[15px] tracking-[0.2em] whitespace-nowrap', HEAD_TONE[head.tone][1])}>{head.text}</b>
+    <div className="flex flex-wrap items-stretch gap-2">
+      <div className={cx(CARD, 'gap-0.5')}>
+        <div className="flex items-center gap-2.5">
+          <span className={cx('size-2.5 shrink-0 rounded-full', HEAD_TONE[head.tone][0])} />
+          <b className={cx('text-base font-semibold whitespace-nowrap', HEAD_TONE[head.tone][1])}>{head.text}</b>
+        </div>
+        {muted && <span className="flex items-center gap-1.5 text-2xs whitespace-nowrap text-muted" title="Notifications are paused. Resume them from the tray menu, the settings or the command palette."><Icon name="bell-off" size={12} />Notifications paused</span>}
       </div>
-      {stats.map(([label, value, title, tint]) => (
-        <div key={label} className="flex items-baseline gap-2 whitespace-nowrap" title={title}>
-          <span className={caption}>{label}</span>
-          <span className={cx('text-[12.5px] tabular-nums', tint)}>{value}</span>
+      {stats.map((stat) => (
+        <div key={stat.label} className={cx(CARD, 'flex-[1_0_auto] whitespace-nowrap')} title={stat.title}>
+          <span className={caption}>{stat.label}</span>
+          <span className={cx('num flex items-baseline gap-1.5 text-base', stat.tint)}>
+            {stat.value === null ? <Skeleton className="my-[5px] h-3 w-14" /> : <span>{stat.value}</span>}
+            {stat.note && stat.value !== null && <span className="text-2xs text-muted">{stat.note}</span>}
+          </span>
         </div>
       ))}
-      {muted && <span className="flex items-center gap-1.5 rounded-[3px] bg-fg/7 px-1.5 py-[2px] text-[9.5px] tracking-[0.18em] whitespace-nowrap text-muted" title="Notifications are paused. Resume them from the tray menu, the settings or the command palette."><Icon name="bell-off" size={12} />NOTIFICATIONS PAUSED</span>}
-      {/* Takes the rest of the row when 720px are free, else a row of its own, so the sparklines always have room. */}
-      {system && <div className="flex min-w-0 flex-[1_1_720px]"><SystemStrip history={system} /></div>}
+      {/* Takes the rest of the row when it has room, else a row of its own, so the sparklines always have space. */}
+      {system && <div className={cx(CARD, 'flex-[6_1_440px]')}><SystemStrip history={system} /></div>}
     </div>
   );
 }

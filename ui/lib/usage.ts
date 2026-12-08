@@ -26,15 +26,15 @@ export type Preset = 'today' | '7d' | '30d' | 'custom';
 export type Metric = 'cost' | 'fresh' | 'all';
 
 export const PRESETS: { id: Preset; label: string }[] = [
-  { id: 'today', label: 'TODAY' },
-  { id: '7d', label: '7D' },
-  { id: '30d', label: '30D' },
-  { id: 'custom', label: 'CUSTOM' },
+  { id: 'today', label: 'Today' },
+  { id: '7d', label: '7 days' },
+  { id: '30d', label: '30 days' },
+  { id: 'custom', label: 'Custom' },
 ];
 export const METRICS: { id: Metric; label: string }[] = [
-  { id: 'cost', label: 'EST. COST' },
-  { id: 'fresh', label: 'FRESH TOKENS' },
-  { id: 'all', label: 'ALL TOKENS' },
+  { id: 'cost', label: 'Est. cost' },
+  { id: 'fresh', label: 'Fresh tokens' },
+  { id: 'all', label: 'All tokens' },
 ];
 export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 export const ESTIMATE_NOTE = 'Estimate at API list prices; subscription plans are billed differently';

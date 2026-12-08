@@ -4,13 +4,13 @@ import { readStored } from './storage';
 /** What the window looked like last time: remembered between runs, separate from the user's settings. */
 export type Tab = 'sessions' | 'extensions' | 'usage' | 'system';
 export const TABS: Tab[] = ['sessions', 'extensions', 'usage', 'system'];
-export const TAB_LABEL: Record<Tab, string> = { sessions: 'SESSIONS', extensions: 'SKILLS & AGENTS', usage: 'USAGE', system: 'SYSTEM' };
+export const TAB_LABEL: Record<Tab, string> = { sessions: 'Sessions', extensions: 'Skills & agents', usage: 'Usage', system: 'System' };
 export const SORT_KEYS: SortKey[] = ['started', 'status', 'activity', 'name', 'context', 'tokens', 'cost'];
 
 /** Tabs of the session detail. The open one is remembered for the app, not per session. */
 export type DetailTab = 'activity' | 'tokens' | 'cost' | 'agents' | 'tools' | 'system';
 export const DETAIL_TABS: DetailTab[] = ['activity', 'tokens', 'cost', 'agents', 'tools', 'system'];
-export const DETAIL_TAB_LABEL: Record<DetailTab, string> = { activity: 'ACTIVITY', tokens: 'TOKENS', cost: 'COST', agents: 'AGENTS', tools: 'TOOLS & FILES', system: 'SYSTEM' };
+export const DETAIL_TAB_LABEL: Record<DetailTab, string> = { activity: 'Activity', tokens: 'Tokens', cost: 'Cost', agents: 'Agents', tools: 'Tools & files', system: 'System' };
 
 /** The detail tab `delta` steps away, wrapping around at both ends. */
 export function stepDetailTab(current: DetailTab, delta: number): DetailTab {

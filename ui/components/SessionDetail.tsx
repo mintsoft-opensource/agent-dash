@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { NO_COST, resumeTitle, since, tokens, totalTokens, usd } from '@/lib/format';
+import { NO_COST, resumeTitle, sentence, since, tokens, totalTokens, usd } from '@/lib/format';
 import { DETAIL_TABS, DETAIL_TAB_LABEL, stepDetailTab, type DetailTab } from '@/lib/layout';
 import { agentLabel } from '@/lib/agents';
 import type { AgentLink } from '@/lib/link';
@@ -13,12 +13,11 @@ import { ContextGauge } from './ContextGauge';
 import { AgentGlyph, Icon, type IconName } from './icons';
 import { ActivityTab, AgentsTab, CostTab, ESTIMATE, SystemTab, TokensTab, ToolsTab } from './SessionTabs';
 import { INFERRED_TITLE, STATUS_TEXT, lamp } from './status';
-import { Panel, button, caption, cx } from './ui';
+import { Panel, button, caption, cx, segment, segmentTrack } from './ui';
 
 const LEVEL_TEXT: Record<Level, string> = { ok: 'text-fg', warn: 'text-amber', crit: 'text-red' };
 const TAB_ICON: Record<DetailTab, IconName> = { activity: 'turn', tokens: 'token', cost: 'cost', agents: 'subagent', tools: 'tool', system: 'cpu' };
 const METRIC = 'flex min-w-0 items-center gap-2';
-const ACTION = 'flex items-center gap-1.5';
 
 interface Props {
   link: AgentLink;
@@ -88,46 +87,46 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
 
   return (
     <Panel className="@container flex min-h-0 flex-1 flex-col">
-      <header className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-        <h2 className="flex min-w-0 flex-[1_1_220px] items-center gap-2" title={`${agentLabel(session.agent)} session ${session.sessionId}`}>
-          <AgentGlyph agent={session.agent} size={18} />
-          <span className="shrink-0 font-display text-[10.5px] tracking-[0.12em] text-muted">{agentLabel(session.agent)}</span>
-          <span className="max-w-[55%] shrink-0 truncate font-display text-[13px] font-semibold tracking-[0.12em] text-fg">{session.name}</span>
-          {session.title && <span className="min-w-0 truncate text-[11.5px] text-muted" title={session.title}>{session.title}</span>}
+      <header className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <h2 className="flex min-w-0 flex-[1_1_220px] items-center gap-2.5" title={`${agentLabel(session.agent)} session ${session.sessionId}`}>
+          <AgentGlyph agent={session.agent} size={20} />
+          <span className="max-w-[55%] shrink-0 truncate text-lg font-semibold text-fg">{session.name}</span>
+          <span className="shrink-0 rounded-sm bg-fg/6 px-1.5 py-px text-2xs font-medium text-soft">{agentLabel(session.agent)}</span>
+          {session.title && <span className="min-w-0 truncate text-sm text-muted" title={session.title}>{session.title}</span>}
         </h2>
         <div className="flex min-w-0 flex-wrap gap-1.5">
-          <button className={cx(button('on'), ACTION)} disabled={!session.resumeCommand} onClick={onCopyResume} title={`${resumeTitle(agentLabel(session.agent), session.resumeCommand)}${session.resumeCommand ? ' (c)' : ''}`}><Icon name="copy" size={13} />COPY RESUME</button>
-          <button className={cx(button(), ACTION)} onClick={() => onOpen('terminal')} title="Open a terminal in this folder (t)"><Icon name="terminal" size={13} />TERMINAL</button>
-          <button className={cx(button(), ACTION)} onClick={() => onOpen('folder')} title="Show this folder (o)"><Icon name="folder" size={13} />FOLDER</button>
+          <button className={button('primary')} disabled={!session.resumeCommand} onClick={onCopyResume} title={`${resumeTitle(agentLabel(session.agent), session.resumeCommand)}${session.resumeCommand ? ' (c)' : ''}`}><Icon name="copy" size={13} />Copy resume</button>
+          <button className={button()} onClick={() => onOpen('terminal')} title="Open a terminal in this folder (t)"><Icon name="terminal" size={13} />Terminal</button>
+          <button className={button()} onClick={() => onOpen('folder')} title="Show this folder (o)"><Icon name="folder" size={13} />Folder</button>
         </div>
       </header>
 
-      <div className="mt-2 flex min-w-0 shrink-0 flex-wrap items-center gap-x-5 gap-y-1 text-[11px] tabular-nums">
+      <div className="mt-2.5 flex min-w-0 shrink-0 flex-wrap items-center gap-x-6 gap-y-1.5 text-xs">
         <span className={METRIC}>
-          <i className={cx('size-[7px] shrink-0 rounded-full', lamp(tone, session.statusInferred))} title={session.statusInferred ? INFERRED_TITLE : undefined} aria-hidden={!session.statusInferred} role={session.statusInferred ? 'img' : undefined} aria-label={session.statusInferred ? INFERRED_TITLE : undefined} />
-          <b className={cx('truncate font-display text-[12px] tracking-[0.14em] uppercase', STATUS_TEXT[tone])}>{statusLabel(session.status)}</b>
-          <span className="shrink-0 text-muted">for {since(session.statusSince, now)}</span>
+          <i className={cx('size-2 shrink-0 rounded-full', lamp(tone, session.statusInferred))} title={session.statusInferred ? INFERRED_TITLE : undefined} aria-hidden={!session.statusInferred} role={session.statusInferred ? 'img' : undefined} aria-label={session.statusInferred ? INFERRED_TITLE : undefined} />
+          <b className={cx('truncate text-sm font-semibold', STATUS_TEXT[tone])}>{sentence(statusLabel(session.status))}</b>
+          <span className="shrink-0 text-muted">for <span className="num">{since(session.statusSince, now)}</span></span>
         </span>
         <span className={METRIC} title={gauge ? contextTitle(gauge) : 'Context window estimate: no reply read yet'}>
-          <span className={caption}>CONTEXT</span>
+          <span className={caption}>Context</span>
           {gauge ? (
             <>
               <ContextGauge session={session} bare className="w-20 shrink-0" />
-              <b className={cx('font-normal', LEVEL_TEXT[gauge.level])}>{Math.round(gauge.percent)}%</b>
-              <span className="truncate text-muted @max-[560px]:hidden">{tokens(gauge.tokens)} / {tokens(gauge.window)} est.</span>
+              <b className={cx('num font-normal', LEVEL_TEXT[gauge.level])}>{Math.round(gauge.percent)}%</b>
+              <span className="num truncate text-muted @max-[560px]:hidden">{tokens(gauge.tokens)} / {tokens(gauge.window)} est.</span>
             </>
           ) : (
             <span className="text-muted">—</span>
           )}
         </span>
         <span className={METRIC} title={session.cost === null ? NO_COST : ESTIMATE}>
-          <span className={caption}>EST. COST</span>
-          <b className="font-normal text-fg">{usd(session.cost, session.costPartial)}</b>
-          <span className="truncate text-muted @max-[560px]:hidden">{tokens(totalTokens(session.usage))} tokens</span>
+          <span className={caption}>Est. cost</span>
+          <b className="num font-normal text-fg">{usd(session.cost, session.costPartial)}</b>
+          <span className="truncate text-muted @max-[560px]:hidden"><span className="num">{tokens(totalTokens(session.usage))}</span> tokens</span>
         </span>
       </div>
 
-      <div className="mt-2.5 flex min-w-0 shrink-0 border-b border-line" role="tablist" aria-label="Session detail" onKeyDown={onTabKey}>
+      <div className={cx(segmentTrack, 'mt-3 flex w-full shrink-0')} role="tablist" aria-label="Session detail" onKeyDown={onTabKey}>
         {DETAIL_TABS.map((item, index) => {
           const on = item === tab;
           const count = item === 'agents' ? session.subagents : item === 'tools' ? failed : 0;
@@ -140,16 +139,13 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
               aria-controls="detail-panel"
               tabIndex={on ? 0 : -1}
               title={`${DETAIL_TAB_LABEL[item]} (Ctrl+${index + 1})`}
-              className={cx(
-                '-mb-px flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 border-b-2 px-1 pt-1 pb-1.5 font-display text-[10.5px] tracking-[0.16em] transition-colors',
-                on ? 'border-phosphor text-phosphor' : 'border-transparent text-muted hover:text-fg',
-              )}
+              className={cx(segment(on, 'md', true), 'flex-1 px-1')}
               onClick={() => onTab(item)}
             >
               <Icon name={TAB_ICON[item]} size={13} />
               <span className="truncate @max-[700px]:sr-only">{DETAIL_TAB_LABEL[item]}</span>
               {count > 0 && (
-                <span className={cx('shrink-0 font-mono text-[9.5px] tracking-normal tabular-nums', item === 'tools' ? 'text-red' : 'text-muted')} title={item === 'tools' ? `${count} failed tool calls` : `${count} subagents`}>
+                <span className={cx('num shrink-0 text-2xs', item === 'tools' ? 'text-red' : 'text-muted')} title={item === 'tools' ? `${count} failed tool calls` : `${count} subagents`}>
                   {count}
                 </span>
               )}
@@ -163,14 +159,14 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
         id="detail-panel"
         role="tabpanel"
         aria-labelledby={`detail-tab-${tab}`}
-        className="-mr-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto pt-2.5 pr-2 [scrollbar-width:thin]"
+        className="-mr-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto pt-3 pr-2 [scrollbar-width:thin]"
       >
         {error && <p className="mb-2 shrink-0 text-red" role="alert">{error}</p>}
-        {tab === 'activity' && <ActivityTab session={session} now={now} spans={spans} data={data} pending={pending} />}
-        {tab === 'tokens' && <TokensTab session={session} data={data} pending={pending} />}
-        {tab === 'cost' && <CostTab data={data} pending={pending} todayCost={todayCost} onShowPrices={onShowPrices} />}
-        {tab === 'agents' && <AgentsTab session={session} data={data} pending={pending} />}
-        {tab === 'tools' && <ToolsTab data={data} pending={pending} />}
+        {tab === 'activity' && <ActivityTab session={session} now={now} spans={spans} data={data} pending={pending} loading={!error} />}
+        {tab === 'tokens' && <TokensTab session={session} data={data} pending={pending} loading={!error} />}
+        {tab === 'cost' && <CostTab data={data} pending={pending} loading={!error} todayCost={todayCost} onShowPrices={onShowPrices} />}
+        {tab === 'agents' && <AgentsTab session={session} data={data} pending={pending} loading={!error} />}
+        {tab === 'tools' && <ToolsTab data={data} pending={pending} loading={!error} />}
         {tab === 'system' && <SystemTab session={session} system={system} />}
       </div>
     </Panel>

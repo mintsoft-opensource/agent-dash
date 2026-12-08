@@ -3,14 +3,14 @@ import { statusTone } from './sessions';
 import type { Session, SessionStats, Subagent, TurnNow, Usage } from './types';
 
 export interface Recap {
-  label: 'RECAP' | 'LAST PROMPT';
+  label: 'Recap' | 'Last prompt';
   text: string;
 }
 
 /** One line that says what the session is about: Claude Code's own recap if it wrote one, else the last prompt. */
 export function recap(session: Pick<Session, 'awaySummary' | 'lastPrompt'>): Recap | null {
-  if (session.awaySummary) return { label: 'RECAP', text: session.awaySummary };
-  if (session.lastPrompt) return { label: 'LAST PROMPT', text: session.lastPrompt };
+  if (session.awaySummary) return { label: 'Recap', text: session.awaySummary };
+  if (session.lastPrompt) return { label: 'Last prompt', text: session.lastPrompt };
   return null;
 }
 

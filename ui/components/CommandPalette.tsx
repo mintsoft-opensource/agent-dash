@@ -23,11 +23,11 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
   };
 
   return (
-    <div className="fixed inset-0 z-60 grid place-items-start justify-items-center bg-black/55 px-4 pt-[12vh] backdrop-blur-[2px]" onClick={onClose}>
-      <div className="grid w-full max-w-[600px] gap-2 rounded-[10px] border border-line-strong bg-surface p-3 shadow-2xl shadow-phosphor/10" role="dialog" aria-modal="true" aria-label="Command palette" onClick={(event) => event.stopPropagation()}>
+    <div className="fixed inset-0 z-60 grid place-items-start justify-items-center bg-black/50 px-4 pt-[12vh] backdrop-blur-[3px]" onClick={onClose}>
+      <div className="pop grid w-full max-w-[600px] animate-rise gap-2 rounded-lg p-2.5" role="dialog" aria-modal="true" aria-label="Command palette" onClick={(event) => event.stopPropagation()}>
         <input
           autoFocus
-          className="w-full rounded-md border border-line bg-field px-3 py-2 text-[13px] outline-none select-text placeholder:text-muted focus:border-phosphor"
+          className="h-10 w-full rounded-md border border-line-strong bg-field px-3.5 text-base outline-none select-text placeholder:text-muted focus:border-phosphor/70 focus:ring-2 focus:ring-phosphor/20"
           placeholder="Jump to a session, switch tab or run an action…"
           aria-label="Search commands"
           role="combobox"
@@ -60,18 +60,18 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
               id={`palette-${command.id}`}
               role="option"
               aria-selected={row === active}
-              className={cx('flex cursor-pointer items-baseline gap-3 rounded-[5px] px-2.5 py-[6px] text-[12px]', row === active ? 'bg-phosphor/14 text-phosphor' : 'hover:bg-fg/5')}
+              className={cx('flex cursor-pointer items-baseline gap-3 rounded-sm px-3 py-1.5 text-sm', row === active ? 'bg-phosphor/12 text-fg inset-ring inset-ring-phosphor/30' : 'text-soft')}
               onPointerMove={() => setIndex(row)}
               onClick={() => run(command)}
             >
-              <span className="w-[9ch] shrink-0 text-[9px] tracking-[0.22em] text-muted uppercase">{command.group}</span>
+              <span className="micro w-[8ch] shrink-0">{command.group}</span>
               <span className="min-w-0 flex-1 truncate">{command.label}</span>
-              {command.hint && <span className="shrink-0 text-[10px] text-muted">{command.hint}</span>}
+              {command.hint && <span className="num shrink-0 text-2xs text-muted">{command.hint}</span>}
             </li>
           ))}
-          {shown.length === 0 && <li className="px-2.5 py-3 text-center text-[11.5px] text-muted">Nothing matches “{query}”.</li>}
+          {shown.length === 0 && <li className="px-2.5 py-3 text-center text-xs text-muted">Nothing matches “{query}”.</li>}
         </ul>
-        <p className="flex gap-3 border-t border-line pt-2 text-[10px] text-muted">
+        <p className="flex gap-4 border-t border-line px-1 pt-2.5 pb-0.5 text-2xs text-muted">
           <span><Kbd>↑</Kbd> <Kbd>↓</Kbd> move</span>
           <span><Kbd>Enter</Kbd> run</span>
           <span><Kbd>Esc</Kbd> close</span>

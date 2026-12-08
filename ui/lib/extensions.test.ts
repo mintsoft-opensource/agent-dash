@@ -80,12 +80,12 @@ describe('extension groups', () => {
   it('puts user, then project, then plugin groups with totals', () => {
     const map = usageMap(items, [use('alp:alpha', 2, 50), use('beta', 3, 70), use('zed:zeta', 9, 10)]);
     const groups = groupExtensions(items, map);
-    expect(groups.map((group) => group.label)).toEqual(['USER', 'app', 'alp', 'zed']);
+    expect(groups.map((group) => group.label)).toEqual(['User', 'app', 'alp', 'zed']);
     expect(groups[2]).toMatchObject({ scope: 'plugin', plugin: 'alp@m', uses: 5, lastUsed: 70 });
     expect(groups[2].items.map((item) => item.name)).toEqual(['alpha', 'beta']);
     expect(groups[0]).toMatchObject({ plugin: null, uses: 0, lastUsed: 0 });
-    expect(groupExtensions(items, map, 'uses').map((group) => group.label)).toEqual(['USER', 'app', 'zed', 'alp']);
-    expect(groupExtensions(items, map, 'lastUsed').map((group) => group.label)).toEqual(['USER', 'app', 'alp', 'zed']);
+    expect(groupExtensions(items, map, 'uses').map((group) => group.label)).toEqual(['User', 'app', 'zed', 'alp']);
+    expect(groupExtensions(items, map, 'lastUsed').map((group) => group.label)).toEqual(['User', 'app', 'alp', 'zed']);
     expect(groupExtensions([], null)).toEqual([]);
   });
 

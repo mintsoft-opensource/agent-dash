@@ -11,10 +11,10 @@ export function ContextGauge({ session, bare = false, className }: { session: Pi
   if (!gauge) return <span className={cx('block text-muted', className)} title="Context window estimate: no reply read yet">—</span>;
   return (
     <span className={cx('flex items-center gap-1.5', className)} title={contextTitle(gauge)}>
-      <span className="relative block h-[5px] min-w-0 flex-1 overflow-hidden rounded-[2px] bg-fg/10">
-        <i className={cx('absolute inset-y-0 left-0 transition-[width] duration-500', FILL[gauge.level])} style={{ width: `${gauge.percent}%` }} />
+      <span className="relative block h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-fg/10">
+        <i className={cx('absolute inset-y-0 left-0 rounded-full transition-[width] duration-500', FILL[gauge.level])} style={{ width: `${gauge.percent}%` }} />
       </span>
-      {!bare && <span className={cx('w-[4ch] shrink-0 text-right tabular-nums', TEXT[gauge.level])}>{Math.round(gauge.percent)}%</span>}
+      {!bare && <span className={cx('w-[4ch] shrink-0 text-right num', TEXT[gauge.level])}>{Math.round(gauge.percent)}%</span>}
     </span>
   );
 }
