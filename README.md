@@ -20,7 +20,7 @@ Apache-2.0 · Maintained by MintSoft · An independent project, not affiliated w
 - **Usage** (`3`): estimated cost and tokens for today / 7 days / 30 days / a custom range, by day, week or month; by project, model and agent CLI; top sessions; an hour × weekday heatmap; CSV / JSON export.
 - **System** (`4`): CPU (total and per core), memory, swap, disks, network and the load of each session's process tree over the last 10 minutes.
 - **Notifications and tray**: a session needs input, finished a long turn, hit a streak of tool errors, passed a cost threshold, or a daily / monthly budget is reached. Quiet hours, a one-hour pause, and a tray menu that lists the sessions waiting for you.
-- **Settings** (`,`): refresh interval, launch at login, tray behaviour, always on top, theme, density, text size, accent, notifications, budgets, the Claude Code folder, the usage index, the price list, a read-only update check, and **Agents**: every supported tool with found / not found, its data folder and a switch. A tool that is off is not read at all.
+- **Settings** (`,`): refresh interval, launch at login, tray behaviour, always on top, light / dark mode, theme (phosphor, amber, matrix), accent, scanlines (off by default), density, text size, reduced motion, notifications, budgets, the Claude Code folder, the usage index, the price list, a read-only update check, and **Agents**: every supported tool with found / not found, its data folder and a switch. A tool that is off is not read at all.
 - **Command palette** (`Ctrl`/`⌘` + `K`) and a shortcut list (`?`).
 
 Costs are **estimates at each vendor's API list prices** (input, output, cache writes, cache reads; the long-context tier of the OpenAI and Gemini models that have one). Subscription plans are billed differently. A tool billed in credits, or a model with no known list price, shows "—" instead of a cost.
@@ -98,5 +98,10 @@ The UI toolchain needs Node `^20.19` or `>=22.12`.
 | `?` | Shortcut list |
 | `Esc` | Close a dialog, leave a field |
 
+## Design
+A dark "phosphor" look with a light mode: three surface tones with hairline borders instead of boxes, blue for selection and live marks only, amber for needs-input, green for working, red for failures and limits. Labels are set in Inter, and numbers, ids, paths, code and the timeline in IBM Plex Mono with tabular figures. Both fonts are bundled, nothing is loaded from a CDN. Text and status colours keep at least 4.5:1 against every surface in every theme, accent and mode (checked by a test), and transitions stop when the system or the app asks for reduced motion.
+
 ## License
 Apache-2.0
+
+Bundled fonts: [Inter](https://rsms.me/inter/) and [IBM Plex Mono](https://github.com/IBM/plex), both under the SIL Open Font License 1.1 (`ui/public/fonts/Inter-LICENSE.txt`, `@fontsource/ibm-plex-mono`).

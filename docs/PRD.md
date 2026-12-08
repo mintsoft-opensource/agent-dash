@@ -74,19 +74,26 @@
 **검증 필요 (Windows에서만 확인됨)**: macOS·Linux 실기에서 ① `sessions/<pid>.json` 존재·필드 ② `projects/` 폴더명 인코딩 규칙 ③ WSL 안에서 띄운 세션이 Windows 쪽에서 보이는지(별도 `~/.claude` 라 안 보일 가능성 높음 → v0.1은 미지원 명시). 결과는 테스트 fixture(`crates/core/tests/fixtures/<os>/`)로 저장해 CI 3 OS에서 파서 테스트를 돈다.
 
 ## 6. 화면
-1. **헤더**: 탭(SESSIONS / SKILLS / USAGE / SYSTEM, 단축키 1–4), 검색·명령 palette(Ctrl/⌘+K), LIVE 표시, 테마, 단축키 목록(?), 설정(,).
-2. **요약 strip**: 입력 대기·작업 중 세션 수, 오늘 추정 비용, fresh/cache 토큰, 5시간 블록 burn rate, CPU·메모리·네트워크 sparkline(80% 이상 amber, 95% 이상 red).
+1. **헤더**(48px): mark + wordmark, segmented 탭(Sessions / Skills & agents / Usage / System, 단축키 1–4), 검색·명령 palette(Ctrl/⌘+K), Live 표시, light/dark 전환, 단축키 목록(?), 설정(,).
+2. **요약 strip**(stat 카드): 입력 대기·작업 중 세션 수, 오늘 추정 비용, fresh/cache 토큰, 5시간 블록 burn rate, CPU·메모리·네트워크 sparkline(80% 이상 amber, 95% 이상 red).
 3. **세션 탭 (master–detail)**
    - 왼쪽 목록(폭 조절·저장, 280px에서도 가로 스크롤 없음): 상태 램프(추정이면 속이 빈 램프), 에이전트 glyph, 이름, context gauge, 상태·지속 시간·제목, 추정 비용, 60분 "turn tape". 필터·정렬, 에이전트 필터 칩(`All · Claude n · Codex n …`, 이 컴퓨터에서 찾은 도구만). 자동 선택은 입력 대기 세션 → 최근 활동 순.
-   - 목록 아래 **RECENT**: 끝난 세션 50개, 필터 공유, COPY RESUME / FOLDER. transcript가 없으면 "—".
-   - 오른쪽 상세: 고정 헤더(에이전트, 이름, 제목, 상태, context gauge, 추정 비용, COPY RESUME / TERMINAL / FOLDER) + 탭(Ctrl/⌘+1–6, `[` `]`, 선택은 앱 단위로 저장).
-     ACTIVITY(현재 턴, 실행 중 툴, 마지막 툴, 턴별 타임라인 + YOU/AI/TOOL/ERR 필터) · TOKENS(종류별, cache hit ratio, 모델별, 5분 bucket 추이, context 크기와 compaction) · COST(종류별·모델별, 추이, $/h, 오늘 합계 대비, 적용 단가) · AGENTS(서브에이전트 표) · TOOLS & FILES(툴 순위와 실패, 만진 파일, 실패 호출) · SYSTEM(프로세스 트리 CPU·메모리, 자식 프로세스).
-   - 아래 **EVENTS** 접이식 strip: 세션 시작·종료, 턴 종료, 입력 대기.
+   - 목록 아래 **Recent**: 끝난 세션 50개, 필터 공유, Copy resume / Folder. transcript가 없으면 "—".
+   - 오른쪽 상세: 고정 헤더(에이전트, 이름, 제목, 상태, context gauge, 추정 비용, Copy resume / Terminal / Folder) + segmented 탭(Ctrl/⌘+1–6, `[` `]`, 선택은 앱 단위로 저장).
+     Activity(현재 턴, 실행 중 툴, 마지막 툴, 턴별 타임라인 + You/AI/Tool/Err 필터) · Tokens(종류별, cache hit ratio, 모델별, 5분 bucket 추이, context 크기와 compaction) · Cost(종류별·모델별, 추이, $/h, 오늘 합계 대비, 적용 단가) · Agents(서브에이전트 표) · Tools & files(툴 순위와 실패, 만진 파일, 실패 호출) · System(프로세스 트리 CPU·메모리, 자식 프로세스).
+   - 아래 **Events** 접이식 strip: 세션 시작·종료, 턴 종료, 입력 대기.
 4. **스킬·에이전트 탭**: 종류·범위·도구 필터, 공유 스킬의 "used by" 배지, 30일 호출 횟수·마지막 사용, "unused 30d" 필터, 플러그인별 접이식 그룹, 삭제(확인 대화상자 → `agent-dash-trash/<시각>/`로 이동, 옛 `agent-gui-trash/`도 읽어 복원), 휴지통 복원. 링크는 링크만 이동, 플러그인 항목은 읽기 전용.
 5. **사용량 탭**: 기간(오늘 / 7일 / 30일 / 직접 지정), 묶음(일 / 주 / 월), 프로젝트·모델·에이전트별 표, 상위 세션, 시간 × 요일 heatmap, CSV / JSON 내보내기, 인덱싱 진행률.
 6. **시스템 탭**: CPU(전체·코어별), 메모리, swap, 디스크, 네트워크, 세션별 프로세스 트리 부하. 최근 10분.
-7. **설정**: General(갱신 주기 1–60초, 로그인 시 실행, 트레이로 닫기, 항상 위) · Appearance(테마, 밀도, 글자 크기, accent, 모션 줄이기) · Notifications(규칙별 on/off, 임계값, 방해 금지 시간, 소리) · Budget(일·월 예산) · Data(설정 폴더, 인덱스 재구성, 단가표, 휴지통) · Agents(지원 도구 전체: found / not found, 데이터 폴더, 실행 중 수, on/off. 꺼진 도구는 Rust에서 아예 읽지 않는다) · About(버전, 업데이트 확인). 모두 저장되고 Reset to defaults가 있다.
+7. **설정**: General(갱신 주기 1–60초, 로그인 시 실행, 트레이로 닫기, 항상 위) · Appearance(light/dark 모드, 테마 phosphor·amber·matrix, accent, scanlines(기본 꺼짐), 밀도, 글자 크기, 모션 줄이기) · Notifications(규칙별 on/off, 임계값, 방해 금지 시간, 소리) · Budget(일·월 예산) · Data(설정 폴더, 인덱스 재구성, 단가표, 휴지통) · Agents(지원 도구 전체: found / not found, 데이터 폴더, 실행 중 수, on/off. 꺼진 도구는 Rust에서 아예 읽지 않는다) · About(버전, 업데이트 확인). 모두 저장되고 Reset to defaults가 있다.
 8. **트레이**: 입력 대기 세션 목록(누르면 그 세션 선택), 알림 1시간 멈춤, 창 열기, 종료.
+
+### 6.1 디자인 (refined phosphor)
+- **타이포**: 라벨·탭·버튼·제목·문장은 Inter Variable(로컬 번들, OFL), 숫자·id·경로·코드·타임라인만 IBM Plex Mono + tabular-nums. scale 11/12/13/15/18/24/32, hero 수치는 크고 가볍게. 대문자는 11px micro label과 표 헤더뿐이고 나머지는 sentence case다.
+- **surface**: bg → panel → raised 3단계, 저알파 hairline 1px, 위쪽 inner highlight, 부드러운 그림자, radius 6/10/14, spacing 4/8. 상자 테두리 대신 여백과 면의 밝기로 묶는다. glow는 헤더 live lamp 하나뿐이고 scanlines는 옵션(기본 꺼짐)이다.
+- **색**: `assets/brand/palette.json` 토큰 그대로. 파랑은 선택·live·primary에만, 데이터 마크는 한 단계 낮춘 `--data`, 텍스트는 primary/secondary/tertiary. 모든 테마·accent·모드에서 텍스트와 상태색이 세 surface 위에서 4.5:1 이상(테스트로 고정).
+- **컴포넌트**: 탭·필터는 segmented control, on/off는 switch, 버튼은 primary/secondary/ghost/danger/warn, 350ms 지연 tooltip, skeleton 로더, 120–180ms transition(모션 줄이기 설정과 OS 설정을 따른다).
+- **차트**: 세로 gradient area, 1.5px 곡선, 옅은 gridline, mono 축 라벨, hover crosshair + tooltip 카드, 윗변이 둥근 막대.
 
 ## 7. 비용 계산
 - 모델별 단가(입력·출력·캐시 쓰기 5분/1시간·캐시 읽기)는 `crates/core/src/pricing.rs` 한 곳에 내장하고 설정에서 표로 보여준다(수정은 미지원). Claude·OpenAI·Gemini 모델을 담고, long-context 구간이 있는 모델(OpenAI 272K 초과, Gemini 200K 초과)은 그 구간 단가를 따로 적용한다.

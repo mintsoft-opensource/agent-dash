@@ -28,12 +28,15 @@
 | `src-tauri/src/lib.rs` | Tauri 2 셸. 스레드 둘: 스냅샷 루프(`snapshot` emit, 트레이 갱신)와 시스템 샘플러(`system` emit). 세션·확장·recent 커맨드 |
 | `src-tauri/src/usage.rs` | 인덱서 스레드(Condvar로 깨움)와 `usage_*` 커맨드. `Monitor` 락을 잡지 않는다 |
 | `src-tauri/src/shell.rs` | 창(닫으면 트레이로, 위치·크기 저장), 트레이 메뉴, 네이티브 다이얼로그(`rfd`), 환경설정(`set_prefs`), autostart, zoom |
-| `ui/components/Dashboard.tsx` | 단일 화면. 헤더 탭(SESSIONS / SKILLS / USAGE / SYSTEM), 요약 strip, palette, 설정, 단축키 |
+| `ui/components/Dashboard.tsx` | 단일 화면. 헤더 탭(Sessions / Skills & agents / Usage / System), 요약 strip, palette, 설정, 단축키 |
 | `ui/components/SessionList.tsx`·`RecentList.tsx` | 왼쪽 목록(폭 조절·저장, 에이전트 glyph와 필터 칩: 이 컴퓨터에서 찾은 도구만), 그 아래 끝난 세션 |
-| `ui/components/SessionDetail.tsx`·`SessionTabs.tsx` | 오른쪽 상세: 고정 헤더 + 탭 6개(ACTIVITY / TOKENS / COST / AGENTS / TOOLS & FILES / SYSTEM) |
-| `ui/components/charts.tsx` | 직접 만든 SVG 차트(Bar, Line, Spark, Heatmap). 차트 라이브러리를 쓰지 않는다 |
+| `ui/components/SessionDetail.tsx`·`SessionTabs.tsx` | 오른쪽 상세: 고정 헤더 + 탭 6개(Activity / Tokens / Cost / Agents / Tools & files / System) |
+| `ui/app/globals.css` | 디자인 토큰 한 곳: 글꼴, type scale, radius, 테마·accent·light 모드 색, `num`·`micro` utility, `.panel`·`.card`·`.pop`·`.skeleton` |
+| `ui/components/ui.tsx` | 공용 부품: `button(variant, size)`, `iconButton`, `Segmented`, `Switch`, `Panel`, `Dialog`, `Skeleton`, `dataTable`·`dataHead`·`dataRow`, `caption` |
+| `ui/components/Tooltip.tsx` | `TooltipLayer`: `title` 속성을 350ms 지연 tooltip 카드로 바꾼다. Dashboard에 한 번만 둔다 |
+| `ui/components/charts.tsx` | 직접 만든 차트(Bar는 HTML 막대, Line·Spark는 gradient area SVG, Heatmap). hover crosshair와 tooltip 카드. 차트 라이브러리를 쓰지 않는다 |
 | `ui/components/icons.tsx` | 아이콘·에이전트 glyph를 모아 둔 한 곳. 아이콘 교체는 이 파일만 바꾼다 |
-| `ui/lib/*.ts` | 순수 함수와 저장소: `agents`(도구 id → 이름), `sessions`(정렬·필터·에이전트 칩), `extensions`(used-by), `settings`(환경설정), `layout`(탭·선택·목록 폭·상세 탭·에이전트 필터), `notify`·`budget`(알림 규칙), `system`(10분 ring buffer), `usage`, `tape`, `palette`, `detail` |
+| `ui/lib/*.ts` | 순수 함수와 저장소: `agents`(도구 id → 이름), `sessions`(정렬·필터·에이전트 칩), `extensions`(used-by), `settings`(환경설정), `layout`(탭·선택·목록 폭·상세 탭·에이전트 필터), `notify`·`budget`(알림 규칙), `system`(10분 ring buffer), `usage`, `tape`, `palette`, `detail`, `chart`(곡선·area path), `tooltip`(tooltip 위치) |
 
 Tauri 이벤트: `snapshot`, `system`(샘플링을 끄면 `null` 한 번), `notifications-paused`, `select-session`(트레이에서 세션 선택).
 커맨드: `set_interval`, `set_system_sampling`, `session_detail`, `open_in`, `list_extensions`, `remove_extension`, `list_trash`, `restore_extension`, `recent_sessions`, `open_recent`, `usage_progress`, `usage_overview`, `usage_report`, `usage_export`, `usage_export_save`, `usage_refresh`, `usage_rebuild`, `usage_tool_uses`, `app_info`, `set_prefs`, `set_agent_enabled`, `set_autostart`, `choose_config_dir`, `reset_config_dir`, `open_trash`, `prices`, `open_app_link`, `set_zoom`, `pause_notifications`. 세션을 가리키는 커맨드(`session_detail`, `open_in`, `open_recent`)는 세션 `key`를 받는다.
@@ -83,5 +86,10 @@ npx tauri build
 - 화면에 보이는 파생 값(합계, 비율, 시리즈, 상태 판정)은 `crates/core`에서 계산하고 테스트한다. UI는 표시용 변환만 한다.
 - Rust가 필요한 설정(갱신 주기, autostart, 트레이, 설정 폴더, zoom, 도구별 on/off)은 Tauri 커맨드를 거치고 값은 Rust에서 검증한다.
 - 색: 파랑은 선택·live, amber는 needs-input 전용, working은 `--work`, 빨강은 실패·한계. 좁은 패널은 가로 스크롤을 만들지 않는다(`min-w-0` + 고정 grid + 말줄임, 경로는 `MiddleEllipsis`).
+- 글자: 라벨·탭·버튼·제목·문장은 sans(Inter) + sentence case. 독립 수치·id·경로·코드·타임라인만 mono(`num` 또는 `font-mono`), 문장 속 숫자는 sans + `tabular-nums`. 대문자는 `micro`(= `caption`)와 표 헤더 `dataHead`뿐이다. 글자 크기는 `text-2xs`(11)부터 `text-2xl`(32)까지의 scale만 쓰고 `text-[13px]` 같은 임의 값을 만들지 않는다.
+- 면: `bg` 위에 `.panel`, 그 안에 `.card`, 떠 있는 것은 `.pop`. 상자 테두리를 더하지 말고 여백과 면으로 묶는다. glow는 헤더 live lamp 하나뿐이다. 데이터 마크는 `text-data`/`bg-data`(파랑은 선택·live·primary 전용).
+- 색 토큰을 바꾸면 `ui/lib/agents.test.ts`의 대비 검사(모든 테마·accent·모드에서 4.5:1)와 `assets/brand/palette.json` 일치 검사가 지켜야 할 기준이다.
+- 표의 열 폭은 px로 준다(`ch`는 sans에서 숫자보다 좁다). 오른쪽 정렬 셀은 `dataTable`이 mono로 만든다.
+- 저장된 환경설정이 따라와야 하는 기본값 변경은 `ui/lib/settings.ts`의 `SETTINGS_REVISION`을 올리고 `migrate`에 넣는다(scanlines 기본 꺼짐이 revision 2).
 - Rust 2024, rustfmt max_width 140. TS 2칸. 새 순수 함수에는 테스트를 붙인다 (Rust `#[cfg(test)]`, UI `ui/lib/*.test.ts`).
 - 버전은 `Cargo.toml`·`src-tauri/tauri.conf.json`·`package.json`·`ui/package.json`(+두 lockfile 루트 version, `Cargo.lock`)을 함께 올린다.
