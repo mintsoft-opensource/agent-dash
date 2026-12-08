@@ -26,7 +26,20 @@ function contrast(a: string, b: string): number {
 }
 
 const dark = block(':root');
-const light = block(":root[data-mode='light']");
+const light = { ...dark, ...block(":root[data-mode='light']") };
+/** Every colour scheme the settings can produce: a theme or an accent, in either mode. */
+const SCHEMES: [string, Record<string, string>][] = [
+  ['dark', dark],
+  ['light', light],
+  ...['amber', 'matrix'].flatMap((theme): [string, Record<string, string>][] => [
+    [`dark ${theme}`, { ...dark, ...block(`:root[data-theme='${theme}']`) }],
+    [`light ${theme}`, { ...light, ...block(`:root[data-mode='light'][data-theme='${theme}']`) }],
+  ]),
+  ...['cyan', 'magenta', 'silver'].flatMap((accent): [string, Record<string, string>][] => [
+    [`dark ${accent}`, { ...dark, ...block(`:root[data-accent='${accent}']`) }],
+    [`light ${accent}`, { ...light, ...block(`:root[data-mode='light'][data-accent='${accent}']`) }],
+  ]),
+];
 const glyphs = [...iconSet.slice(iconSet.indexOf('export const AGENT_ICONS')).matchAll(/^ {2}'([a-z-]+)':/gm)].map((match) => match[1]);
 
 describe('agents', () => {
@@ -47,12 +60,18 @@ describe('agents', () => {
     expect(glyphs.length).toBe(AGENTS.length + 1);
   });
 
-  it('keeps text tints at 4.5:1 and status colours at 3:1 on the backgrounds of both modes', () => {
-    for (const [mode, vars] of [['dark', dark], ['light', light]] as const) {
-      const backgrounds = [vars.bg, vars.surface];
-      const text = ['fg', 'muted', ...Object.keys(vars).filter((name) => name.startsWith('agent-'))];
-      for (const name of text) for (const bg of backgrounds) expect(contrast(vars[name], bg), `${mode} ${name} on ${bg}`).toBeGreaterThanOrEqual(4.5);
-      for (const name of ['phosphor', 'amber', 'work', 'red', 'ok']) for (const bg of backgrounds) expect(contrast(vars[name], bg), `${mode} ${name} on ${bg}`).toBeGreaterThanOrEqual(3);
+  it('keeps every text and status colour at 4.5:1 on the three surfaces of every theme, accent and mode', () => {
+    for (const [scheme, vars] of SCHEMES) {
+      const surfaces = [vars.bg, vars.panel, vars.raised];
+      const text = ['fg', 'soft', 'muted', 'phosphor', 'amber', 'work', 'red', 'ok', 'ice', 'pink', ...Object.keys(vars).filter((name) => name.startsWith('agent-'))];
+      for (const name of text) for (const surface of surfaces) expect(contrast(vars[name], surface), `${scheme}: ${name} on ${surface}`).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  it('uses the brand palette for the default dark theme', () => {
+    const palette = JSON.parse(readFileSync(join(root, '..', 'assets', 'brand', 'palette.json'), 'utf8')) as { backgrounds: Record<string, string>; tokens: Record<string, { hex: string }> };
+    expect([dark.bg, dark.panel, dark.raised]).toEqual([palette.backgrounds.base, palette.backgrounds.surface, palette.backgrounds.raised]);
+    expect([dark.fg, dark.soft, dark.muted]).toEqual([palette.tokens.text.hex, palette.tokens.textSecondary.hex, palette.tokens.textMuted.hex]);
+    expect([dark.phosphor, dark.work, dark.amber, dark.red, dark.ok]).toEqual([palette.tokens.phosphor.hex, palette.tokens.working.hex, palette.tokens.waiting.hex, palette.tokens.error.hex, palette.tokens.ok.hex]);
   });
 });

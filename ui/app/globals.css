@@ -1,14 +1,23 @@
 @import 'tailwindcss';
 
+/* Inter, bundled (SIL OFL 1.1, see public/fonts/Inter-LICENSE.txt). Nothing is fetched from a network. */
+@font-face {
+  font-family: 'Inter Variable';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/InterVariable.woff2') format('woff2');
+}
+
 @theme inline {
   --color-bg: var(--bg);
-  --color-surface: var(--surface);
   --color-panel: var(--panel);
+  --color-raised: var(--raised);
   --color-field: var(--field);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
   --color-phosphor: var(--phosphor);
-  --color-phosphor-dim: var(--phosphor-dim);
+  --color-data: var(--data);
   --color-amber: var(--amber);
   --color-work: var(--work);
   --color-red: var(--red);
@@ -16,14 +25,42 @@
   --color-ice: var(--ice);
   --color-pink: var(--pink);
   --color-fg: var(--fg);
+  --color-soft: var(--soft);
   --color-muted: var(--muted);
 }
 
 @theme {
-  --font-display: 'Chakra Petch', system-ui, sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  /* Labels, titles and prose are set in the sans; figures, ids, paths, code and the timeline in the mono (`num`, `font-mono`). */
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, 'Segoe UI', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'Malgun Gothic', monospace;
+
+  /* The type scale: 11 / 12 / 13 / 15 / 18 / 24 / 32. Sizes are in pixels; the text size setting zooms the page. */
+  --text-2xs: 11px;
+  --text-2xs--line-height: 16px;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 15px;
+  --text-base--line-height: 22px;
+  --text-lg: 18px;
+  --text-lg--line-height: 24px;
+  --text-xl: 24px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 32px;
+  --text-2xl--line-height: 36px;
+
+  /* The radius scale: 6 (controls, tags), 10 (cards), 14 (panels, dialogs). */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* A 4px rhythm: gap-2 is 8px, p-4 is 16px. */
+  --spacing: 4px;
+
   --animate-blink: blink 1.6s ease-in-out infinite;
   --animate-blink-fast: blink 0.6s ease-in-out infinite;
+  --animate-rise: rise 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
 
   @keyframes blink {
     50% {
@@ -31,16 +68,47 @@
       transform: scale(0.8);
     }
   }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
 }
 
-/* The default dark theme follows assets/brand/palette.json: base, surface and raised backgrounds, text, status colours. */
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* Figures, ids, paths and code: the mono, with digits of one width. */
+@utility num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The one small-caps style left: an 11px label above or in front of a value. */
+@utility micro {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/*
+ * The default dark theme follows assets/brand/palette.json: three backgrounds (base, surface, raised), three text
+ * levels, the status colours. Blue is for what is selected or live; data marks take the calmer `--data`.
+ */
 :root {
   --bg: #05080f;
-  --surface: #080e18;
-  --panel: rgba(11, 18, 32, 0.78);
-  --field: rgba(5, 8, 15, 0.8);
+  --panel: #080e18;
+  --raised: #0b1220;
+  --field: #060a12;
   --phosphor: #4fb3ff;
-  --phosphor-dim: #1f6a99;
   --amber: #ffb547;
   --work: #3ee6c1;
   --red: #ff5d6c;
@@ -48,6 +116,7 @@
   --ice: #b8a6ff;
   --pink: #ff7ab6;
   --fg: #dce9f5;
+  --soft: #a7b7cb;
   --muted: #7f8ea3;
   /* One tint per agent CLI, for its monogram and chip label. Custom identifiers, not vendor colours. */
   --agent-claude: #b9a4ef;
@@ -68,62 +137,67 @@
   --agent-continue: #d2a9df;
   --agent-aider: #a3cbbb;
   --agent-unknown: #aab4c3;
-  --line: color-mix(in srgb, var(--phosphor) 15%, transparent);
-  --line-strong: color-mix(in srgb, var(--phosphor) 40%, transparent);
-  --grid: color-mix(in srgb, var(--phosphor) 7%, transparent);
-  --glow: color-mix(in srgb, var(--phosphor) 50%, transparent);
-  --chart-glow: 6;
-  --scan: rgba(0, 0, 0, 0.18);
+  --data: color-mix(in srgb, var(--phosphor) 68%, var(--soft));
+  /* Hairlines are neutral and low in alpha: they separate, they do not outline. */
+  --line: color-mix(in srgb, var(--fg) 8%, transparent);
+  --line-strong: color-mix(in srgb, var(--fg) 15%, transparent);
+  /* The light a surface catches on its top edge, and what its shadow is made of. */
+  --edge: rgb(255 255 255 / 0.05);
+  --shade: 0 0 0;
+  --shade-alpha: 1;
+  --grid: color-mix(in srgb, var(--fg) 2.5%, transparent);
+  --glow: color-mix(in srgb, var(--phosphor) 45%, transparent);
+  --scan: rgb(0 0 0 / 0.18);
   color-scheme: dark;
 }
 
 :root[data-theme='amber'] {
   --bg: #070400;
-  --surface: #140c02;
-  --panel: rgba(20, 12, 2, 0.8);
-  --field: rgba(14, 8, 0, 0.8);
+  --panel: #100a02;
+  --raised: #181004;
+  --field: #0a0601;
   --phosphor: #ffb000;
-  --phosphor-dim: #8f6200;
   --amber: #ff7a1a;
   --work: #a6e36a;
   --red: #ff4d3d;
   --ice: #ffd68c;
   --pink: #ff8f5c;
   --fg: #ffe3b3;
-  --muted: #9c7a45;
+  --soft: #d6b47c;
+  --muted: #a5834c;
 }
 
 :root[data-theme='matrix'] {
   --bg: #010603;
-  --surface: #03110a;
-  --panel: rgba(3, 16, 9, 0.8);
-  --field: rgba(1, 10, 5, 0.8);
+  --panel: #030e08;
+  --raised: #05170e;
+  --field: #020904;
   --phosphor: #39ff78;
-  --phosphor-dim: #178a3e;
   --amber: #e6ff4d;
   --work: #5cc8ff;
   --red: #ff4d5e;
   --ice: #96ffc8;
   --pink: #4dffe1;
   --fg: #c8ffd9;
-  --muted: #4f8a63;
+  --soft: #8fd1a5;
+  --muted: #5a9a70;
 }
 
 :root[data-mode='light'] {
-  --bg: #eef3f8;
-  --surface: #ffffff;
-  --panel: rgba(255, 255, 255, 0.88);
+  --bg: #eef2f7;
+  --panel: #ffffff;
+  --raised: #f4f7fb;
   --field: #ffffff;
   --phosphor: #0b6bcb;
-  --phosphor-dim: #6f9fd0;
-  --amber: #c46f00;
-  --work: #0a8f5f;
-  --red: #d1293d;
+  --amber: #995400;
+  --work: #087a51;
+  --red: #c8243a;
   --ok: #2f7a2f;
   --ice: #6b4fd8;
-  --pink: #c23a7e;
+  --pink: #b8336f;
   --fg: #10233a;
-  --muted: #5b6f86;
+  --soft: #3a4f68;
+  --muted: #506279;
   /* The same hues, dark enough for text on the light backgrounds. */
   --agent-claude: #5520df;
   --agent-codex: #1c6dc4;
@@ -143,76 +217,72 @@
   --agent-continue: #a832cd;
   --agent-aider: #30785b;
   --agent-unknown: #4f6e9b;
-  --line: color-mix(in srgb, var(--fg) 12%, transparent);
-  --line-strong: color-mix(in srgb, var(--fg) 26%, transparent);
-  --grid: color-mix(in srgb, var(--fg) 7%, transparent);
+  --line: color-mix(in srgb, var(--fg) 10%, transparent);
+  --line-strong: color-mix(in srgb, var(--fg) 20%, transparent);
+  --edge: rgb(255 255 255 / 0.9);
+  --shade: 16 35 58;
+  --shade-alpha: 0.32;
+  --grid: color-mix(in srgb, var(--fg) 3%, transparent);
   --glow: transparent;
-  --chart-glow: 0;
   --scan: transparent;
   color-scheme: light;
 }
 
 :root[data-mode='light'][data-theme='amber'] {
-  --bg: #f8f3ea;
-  --surface: #fffdf8;
-  --panel: rgba(255, 253, 248, 0.9);
+  --bg: #f6f0e4;
+  --panel: #fffdf8;
+  --raised: #f9f3e7;
   --field: #fffdf8;
-  --phosphor: #b26a00;
-  --phosphor-dim: #cfa26a;
-  --amber: #d9480f;
-  --work: #4d7c0f;
-  --red: #c92a2a;
-  --ice: #9c4f2a;
-  --pink: #c2410c;
+  --phosphor: #9a5b00;
+  --amber: #c2410c;
+  --work: #44700d;
+  --red: #c02626;
+  --ice: #8f4826;
+  --pink: #b83d0b;
   --fg: #2c1d05;
-  --muted: #8a6f4a;
+  --soft: #55401f;
+  --muted: #735a37;
 }
 
 :root[data-mode='light'][data-theme='matrix'] {
-  --bg: #eef6f0;
-  --surface: #fbfefb;
-  --panel: rgba(251, 254, 251, 0.9);
+  --bg: #ecf4ee;
+  --panel: #fbfefb;
+  --raised: #f0f7f2;
   --field: #fbfefb;
-  --phosphor: #138a3e;
-  --phosphor-dim: #78b48d;
-  --amber: #8a6d00;
-  --work: #0b6bcb;
-  --red: #c92a3a;
-  --ice: #0e7a6a;
-  --pink: #0f766e;
+  --phosphor: #0f7a36;
+  --amber: #7a6000;
+  --work: #0b62b8;
+  --red: #c02636;
+  --ice: #0c6f60;
+  --pink: #0e6e66;
   --fg: #0d2416;
-  --muted: #557a62;
+  --soft: #2f4d3b;
+  --muted: #466852;
 }
 
 /* Accent presets replace the selection colour only. They come after the themes so they win at equal weight. */
 :root[data-accent='cyan'] {
   --phosphor: #2fd9f5;
-  --phosphor-dim: #17788a;
 }
 :root[data-accent='magenta'] {
   --phosphor: #f76fd3;
-  --phosphor-dim: #8f3a79;
 }
 :root[data-accent='silver'] {
   --phosphor: #d9e6f2;
-  --phosphor-dim: #6f8296;
 }
 :root[data-mode='light'][data-accent='cyan'] {
-  --phosphor: #0a7389;
-  --phosphor-dim: #74b3c0;
+  --phosphor: #0a6c80;
 }
 :root[data-mode='light'][data-accent='magenta'] {
-  --phosphor: #ad1f88;
-  --phosphor-dim: #d391c1;
+  --phosphor: #a61d82;
 }
 :root[data-mode='light'][data-accent='silver'] {
   --phosphor: #33465c;
-  --phosphor-dim: #93a3b5;
 }
 
 /* Compact density: every spacing utility shrinks with the spacing unit. */
 :root[data-density='compact'] {
-  --spacing: 0.2rem;
+  --spacing: 3px;
 }
 
 :root[data-motion='reduce'] *,
@@ -229,14 +299,18 @@
     height: 100%;
     background: var(--color-bg);
     color: var(--color-fg);
-    font-family: var(--font-mono);
-    font-size: 12px;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 20px;
+    font-optical-sizing: auto;
   }
   body {
     overflow: hidden;
     user-select: none;
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
+  /* Scanlines are an option (off by default). */
   body::before {
     content: '';
     position: fixed;
@@ -248,8 +322,30 @@
   .no-scan body::before {
     display: none;
   }
+  code,
+  kbd,
+  pre {
+    font-family: var(--font-mono);
+  }
   code {
-    color: var(--color-phosphor);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--fg) 7%, transparent);
+    padding: 1px 5px;
+    font-size: 0.92em;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--phosphor) 32%, transparent);
+  }
+  * {
+    scrollbar-color: color-mix(in srgb, var(--fg) 20%, transparent) transparent;
+  }
+  /* One focus ring everywhere; text fields draw their own on the border. */
+  :focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--phosphor) 80%, transparent);
+    outline-offset: 2px;
+  }
+  :where(input, textarea, select):focus-visible {
+    outline: none;
   }
   @media (max-width: 900px) {
     body {
@@ -265,11 +361,51 @@
     z-index: 0;
     pointer-events: none;
     background:
-      radial-gradient(circle at 18% 22%, color-mix(in srgb, var(--phosphor) 7%, transparent), transparent 40%),
-      radial-gradient(circle at 82% 78%, color-mix(in srgb, var(--ice) 5%, transparent), transparent 45%),
-      linear-gradient(color-mix(in srgb, var(--phosphor) 3%, transparent) 1px, transparent 1px) 0 0 / 44px 44px,
-      linear-gradient(90deg, color-mix(in srgb, var(--phosphor) 3%, transparent) 1px, transparent 1px) 0 0 / 44px 44px;
+      radial-gradient(circle at 16% 0%, color-mix(in srgb, var(--phosphor) 6%, transparent), transparent 42%),
+      radial-gradient(circle at 88% 100%, color-mix(in srgb, var(--ice) 4%, transparent), transparent 46%),
+      linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 48px 48px,
+      linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 48px 48px;
   }
+
+  /* Three levels: the window (`bg`), a panel on it, and what is raised on a panel. Tone and a hairline, no outline. */
+  .panel {
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    box-shadow:
+      inset 0 1px 0 var(--edge),
+      0 1px 2px rgb(var(--shade) / calc(0.3 * var(--shade-alpha))),
+      0 18px 36px -28px rgb(var(--shade) / calc(0.7 * var(--shade-alpha)));
+  }
+  .card {
+    border-radius: 10px;
+    background: var(--raised);
+    box-shadow: inset 0 1px 0 var(--edge);
+  }
+  /* What floats above everything: dialogs, menus, tooltips. */
+  .pop {
+    border: 1px solid var(--line-strong);
+    background: var(--raised);
+    box-shadow:
+      inset 0 1px 0 var(--edge),
+      0 2px 6px rgb(var(--shade) / calc(0.35 * var(--shade-alpha))),
+      0 28px 56px -20px rgb(var(--shade) / calc(0.75 * var(--shade-alpha)));
+  }
+
+  /* A placeholder for something still loading. */
+  .skeleton {
+    display: block;
+    border-radius: 6px;
+    background: linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--fg) 6%, transparent) 20%,
+        color-mix(in srgb, var(--fg) 12%, transparent) 50%,
+        color-mix(in srgb, var(--fg) 6%, transparent) 80%
+      )
+      0 0 / 200% 100%;
+    animation: shimmer 1.4s linear infinite;
+  }
+
   /* Scrolling lists: a row cut by the edge fades out instead of ending in a hard line. */
   .fade-y {
     padding-block: 8px;
