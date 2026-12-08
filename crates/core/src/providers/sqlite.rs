@@ -5,20 +5,22 @@
 //! `mode=ro` only while its `-shm` already exists (the tool has it open); otherwise with `immutable=1`, which reads
 //! the main file alone and creates nothing. Every query is its own short transaction: no statement is kept open.
 
-#![cfg_attr(not(test), allow(dead_code, reason = "no provider that reads a database is registered yet"))]
-
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, Row};
 
-use super::Reader;
-use super::common::file_stamp;
+use super::common::{file_stamp, iso_ms, time_ms};
+use super::{Candidate, Live, Proc, Reader, Source, match_running};
 use crate::transcript::Stats;
 
 /// How long a query waits for the tool's own write lock before giving up; the next refresh tries again.
 const BUSY: Duration = Duration::from_millis(150);
+
+/// Size and time of a database and of its write-ahead log.
+type Stamp = (u64, u64, u64, u64);
 
 /// `file:` URI of a database. `?`, `#` and `%` in the path are escaped, a Windows drive gets its leading slash.
 fn uri(db: &Path, immutable: bool) -> String {
@@ -58,7 +60,7 @@ pub(crate) fn open(db: &Path) -> Option<Connection> {
 }
 
 /// Size and time of the database and of its write-ahead log: when neither changed, nothing new can be read.
-pub(crate) fn stamp(db: &Path) -> Option<(u64, u64, u64, u64)> {
+pub(crate) fn stamp(db: &Path) -> Option<Stamp> {
     let (size, modified) = file_stamp(db)?;
     let (wal_size, wal_modified) = file_stamp(&sidecar(db, "-wal")).unwrap_or_default();
     Some((size, modified, wal_size, wal_modified))
@@ -115,6 +117,115 @@ pub(crate) fn number(row: &Row, column: usize) -> Option<u64> {
             .map(|number| number as u64),
         _ => None,
     }
+}
+
+/// A column as a time in Unix ms: seconds or milliseconds since 1970, an RFC 3339 text, or SQLite's own
+/// `YYYY-MM-DD HH:MM:SS` (UTC, what `CURRENT_TIMESTAMP` and `datetime('now')` write).
+pub(crate) fn time(row: &Row, column: usize) -> Option<u64> {
+    match row.get::<_, Value>(column).ok()? {
+        Value::Integer(number) => time_ms(&serde_json::Value::from(number)),
+        Value::Real(number) => time_ms(&serde_json::Value::from(number)),
+        Value::Text(text) => {
+            let text = text.trim();
+            iso_ms(text).or_else(|| {
+                let utc = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").ok()?;
+                u64::try_from(utc.and_utc().timestamp_millis()).ok()
+            })
+        }
+        _ => None,
+    }
+}
+
+/// What a database says about one session: enough to list it and to tell whether it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct SessionRow {
+    pub(crate) id: String,
+    pub(crate) cwd: String,
+    pub(crate) title: Option<String>,
+    pub(crate) version: Option<String>,
+    /// Unix ms.
+    pub(crate) created: Option<u64>,
+    /// When the session last changed, Unix ms.
+    pub(crate) updated: u64,
+    /// A number that grows with the session's content, such as its message count: with `updated` it tells the
+    /// usage index whether the session must be read again.
+    pub(crate) size: u64,
+    /// A session started by another one (a subagent, a title generator): listed, never the running session of a
+    /// process.
+    pub(crate) child: bool,
+    /// The status the tool recorded, if it records one.
+    pub(crate) status: Option<&'static str>,
+}
+
+/// The session rows of databases, read again only when a database or its log changed.
+#[derive(Default)]
+pub(crate) struct Rows {
+    cache: HashMap<PathBuf, (Stamp, Vec<SessionRow>)>,
+}
+
+impl Rows {
+    /// The rows of `db`, from `read` when the database changed since the last call.
+    pub(crate) fn of(&mut self, db: &Path, read: impl FnOnce(&Connection) -> Vec<SessionRow>) -> Vec<SessionRow> {
+        let Some(stamp) = stamp(db) else {
+            self.cache.remove(db);
+            return Vec::new();
+        };
+        if let Some((seen, rows)) = self.cache.get(db)
+            && *seen == stamp
+        {
+            return rows.clone();
+        }
+        // A database that cannot be opened right now keeps what was read before.
+        let Some(connection) = open(db) else {
+            return self.cache.get(db).map(|(_, rows)| rows.clone()).unwrap_or_default();
+        };
+        let rows = read(&connection);
+        self.cache.insert(db.to_path_buf(), (stamp, rows.clone()));
+        rows
+    }
+
+    /// Forgets the databases that are no longer listed.
+    pub(crate) fn keep(&mut self, dbs: &[PathBuf]) {
+        self.cache.retain(|db, _| dbs.contains(db));
+    }
+}
+
+/// The sessions of `rows` that run now: a process of the tool sits in the session's folder and the session changed
+/// since the process started ([`match_running`]). Sessions started by other sessions are left out.
+pub(crate) fn running(processes: &[Proc], rows: &[(PathBuf, SessionRow)]) -> Vec<Live> {
+    if processes.is_empty() {
+        return Vec::new();
+    }
+    let open: Vec<&(PathBuf, SessionRow)> = rows.iter().filter(|(_, row)| !row.child && !row.cwd.is_empty()).collect();
+    let candidates: Vec<Candidate> = open
+        .iter()
+        .map(|(_, row)| Candidate {
+            cwd: row.cwd.clone(),
+            modified: row.updated,
+        })
+        .collect();
+    match_running(processes, &candidates)
+        .into_iter()
+        .filter_map(|(index, pid)| {
+            let (db, row) = open.get(index)?;
+            Some(Live {
+                session_id: row.id.clone(),
+                pid: Some(pid),
+                cwd: row.cwd.clone(),
+                name: row.title.clone(),
+                started_at: row.created,
+                status: row.status.map(str::to_string),
+                status_since: None,
+                version: row.version.clone(),
+                kind: None,
+                entrypoint: None,
+                source: Source::Sqlite {
+                    db: db.clone(),
+                    id: row.id.clone(),
+                },
+            })
+        })
+        .collect()
 }
 
 /// Reads one session out of a database: `load` runs again from scratch whenever the database or its log changed.
