@@ -5,16 +5,19 @@ export type KindFilter = ExtensionKind | 'all';
 export type ScopeFilter = ExtensionScope | 'all';
 export type ExtensionSort = 'name' | 'uses' | 'lastUsed';
 
-/** How often a skill (Skill tool) or subagent type (Agent tool) was called in the last 30 days. `name` is bare ("deploy") or plugin-qualified ("plugin:deploy"). */
+/** How often a skill or subagent type was used in the last 30 days: called by the model, or typed as a slash command. `name` is bare ("deploy") or plugin-qualified ("plugin:deploy"). */
 export interface ExtensionUse {
   kind: ExtensionKind;
   name: string;
   count: number;
+  /** How many of `count` the user typed as a slash command. */
+  typed: number;
   lastUsed: number;
 }
 
 export interface UsageSummary {
   count: number;
+  typed: number;
   lastUsed: number;
 }
 
@@ -93,9 +96,18 @@ export function usageOf(item: Pick<Extension, 'kind' | 'name' | 'scope' | 'owner
   let found: UsageSummary | null = null;
   for (const use of uses) {
     if (use.kind !== item.kind || (use.name !== item.name && use.name !== qualified)) continue;
-    found = found ? { count: found.count + use.count, lastUsed: Math.max(found.lastUsed, use.lastUsed) } : { count: use.count, lastUsed: use.lastUsed };
+    found = found
+      ? { count: found.count + use.count, typed: found.typed + use.typed, lastUsed: Math.max(found.lastUsed, use.lastUsed) }
+      : { count: use.count, typed: use.typed, lastUsed: use.lastUsed };
   }
   return found && found.count > 0 ? found : null;
+}
+
+/** "3 uses: 2 by the model, 1 typed by you". */
+export function usesText({ count, typed }: Pick<UsageSummary, 'count' | 'typed'>): string {
+  const total = `${count} use${count === 1 ? '' : 's'}`;
+  if (typed === 0) return `${total} by the model`;
+  return typed === count ? `${total} typed by you` : `${total}: ${count - typed} by the model, ${typed} typed by you`;
 }
 
 export function usageMap(items: Extension[], uses: ExtensionUse[]): UsageMap {

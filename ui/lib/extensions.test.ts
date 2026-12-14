@@ -12,6 +12,7 @@ import {
   sortExtensions,
   usageMap,
   usageOf,
+  usesText,
   usedBy,
   visibleRows,
   type ExtensionUse,
@@ -21,7 +22,7 @@ import type { Extension } from './types';
 const ext = (name: string, patch: Partial<Extension> = {}): Extension => ({
   id: `/c/${patch.owner ?? 'user'}/${patch.kind ?? 'skill'}/${name}`, agent: 'claude', usedBy: ['claude'], kind: 'skill', name, description: null, scope: 'user', owner: 'user', path: `/c/${name}`, linkTarget: null, removable: true, ...patch,
 });
-const use = (name: string, count: number, lastUsed: number, kind: ExtensionUse['kind'] = 'skill'): ExtensionUse => ({ kind, name, count, lastUsed });
+const use = (name: string, count: number, lastUsed: number, kind: ExtensionUse['kind'] = 'skill', typed = 0): ExtensionUse => ({ kind, name, count, typed, lastUsed });
 
 const DAY = 86_400_000;
 
@@ -29,10 +30,10 @@ describe('extension usage', () => {
   it('matches by kind and bare or plugin-qualified name', () => {
     const plugin = ext('deploy', { scope: 'plugin', owner: 'ops@market', removable: false });
     const user = ext('deploy');
-    const uses = [use('deploy', 2, 100), use('ops:deploy', 3, 300), use('other:deploy', 9, 900), use('deploy', 7, 700, 'agent')];
-    expect(usageOf(plugin, uses)).toEqual({ count: 5, lastUsed: 300 });
-    expect(usageOf(user, uses)).toEqual({ count: 2, lastUsed: 100 });
-    expect(usageOf(ext('deploy', { kind: 'agent' }), uses)).toEqual({ count: 7, lastUsed: 700 });
+    const uses = [use('deploy', 2, 100), use('ops:deploy', 3, 300, 'skill', 1), use('other:deploy', 9, 900), use('deploy', 7, 700, 'agent')];
+    expect(usageOf(plugin, uses)).toEqual({ count: 5, typed: 1, lastUsed: 300 });
+    expect(usageOf(user, uses)).toEqual({ count: 2, typed: 0, lastUsed: 100 });
+    expect(usageOf(ext('deploy', { kind: 'agent' }), uses)).toEqual({ count: 7, typed: 0, lastUsed: 700 });
     expect(usageOf(ext('missing'), uses)).toBeNull();
     expect(usageOf(ext('zero'), [use('zero', 0, 5)])).toBeNull();
     expect(pluginName('ops@market')).toBe('ops');
@@ -41,7 +42,7 @@ describe('extension usage', () => {
   it('builds a usage map keyed by id', () => {
     const items = [ext('a'), ext('b')];
     const map = usageMap(items, [use('a', 4, 10)]);
-    expect(map.get(items[0].id)).toEqual({ count: 4, lastUsed: 10 });
+    expect(map.get(items[0].id)).toEqual({ count: 4, typed: 0, lastUsed: 10 });
     expect(map.has(items[1].id)).toBe(false);
   });
 });
@@ -55,6 +56,12 @@ describe('extension filters and sorting', () => {
     const map = usageMap(items, [use('figma:figma', 1, 1)]);
     expect(filterExtensions(items, '', 'all', 'all', map).map((item) => item.name)).toEqual(['pdf', 'reviewer']);
     expect(filterExtensions(items, '', 'skill', 'all', map).map((item) => item.name)).toEqual(['pdf']);
+  });
+
+  it('tells model calls from typed commands', () => {
+    expect(usesText({ count: 1, typed: 0 })).toBe('1 use by the model');
+    expect(usesText({ count: 2, typed: 2 })).toBe('2 uses typed by you');
+    expect(usesText({ count: 5, typed: 2 })).toBe('5 uses: 3 by the model, 2 typed by you');
   });
 
   it('sorts by name, uses and last used with unused last', () => {

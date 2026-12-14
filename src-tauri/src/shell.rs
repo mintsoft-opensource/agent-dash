@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use agent_dash_core::recent::Recent;
 use agent_dash_core::{
-    Monitor, PriceRow, Snapshot, Target, config_dir, open, open_link, price_table, providers, skills, store, validate_config_dir,
+    CustomPrice, Monitor, PriceRow, Prices, Snapshot, Target, config_dir, customize, open, open_link, price_table, providers, read_prices,
+    set_custom_prices, skills, store, validate_config_dir,
 };
 use serde::{Deserialize, Serialize};
 use tauri::image::Image;
@@ -69,6 +70,9 @@ pub struct Prefs {
     pub window: Option<WindowPlace>,
     /// Ids of the agent CLIs that are switched off: their sessions, usage and skills are not read.
     pub disabled_agents: Vec<String>,
+    /// Prices the user set, by price list line; every other line keeps the app's own.
+    #[serde(deserialize_with = "read_prices")]
+    pub prices: Prices,
 }
 
 pub struct Shell {
@@ -89,6 +93,7 @@ impl Shell {
         let file = data_dir.map(|dir| dir.join("prefs.json"));
         let mut prefs: Prefs = file.as_deref().and_then(store::read).unwrap_or_default();
         prefs.window = prefs.window.filter(sane_place);
+        set_custom_prices(prefs.prices.clone());
         Shell {
             prefs: Mutex::new(prefs),
             file,
@@ -114,6 +119,20 @@ impl Shell {
             }
         }
         store::write(file, &self.prefs(), None).map_err(|error| format!("Could not save preferences: {error}"))
+    }
+
+    /// Changes the user's prices, saves them, and only then makes every estimate use them.
+    fn edit_prices(&self, edit: impl FnOnce(&mut Prices) -> Result<(), String>) -> Result<(), String> {
+        let before = self.prefs().prices;
+        let mut prices = before.clone();
+        edit(&mut prices)?;
+        lock(&self.prefs).prices = prices.clone();
+        if let Err(error) = self.save() {
+            lock(&self.prefs).prices = before;
+            return Err(error);
+        }
+        set_custom_prices(prices);
+        Ok(())
     }
 
     /// The folder to read and, when the chosen one is no longer usable, why the default is used instead.
@@ -669,6 +688,31 @@ pub fn prices() -> Vec<PriceRow> {
     price_table()
 }
 
+/// Sets the price of one line of the price list, or takes the user's price away when `price` is left out. Returns the new
+/// list. Costs are worked out when they are asked for, so past usage follows at once; the usage pass tells open views.
+#[tauri::command]
+pub fn set_price(
+    shell: State<'_, ShellState>,
+    usage: State<'_, UsageState>,
+    model: String,
+    price: Option<CustomPrice>,
+) -> Result<Vec<PriceRow>, String> {
+    shell.edit_prices(|prices| customize(prices, &model, price))?;
+    usage.refresh();
+    Ok(price_table())
+}
+
+/// Takes back every price the user set.
+#[tauri::command]
+pub fn reset_prices(shell: State<'_, ShellState>, usage: State<'_, UsageState>) -> Result<Vec<PriceRow>, String> {
+    shell.edit_prices(|prices| {
+        prices.clear();
+        Ok(())
+    })?;
+    usage.refresh();
+    Ok(price_table())
+}
+
 /// Pauses desktop notifications for some minutes; 0 resumes them. Returns the time the pause ends (0 = not paused).
 #[tauri::command]
 pub fn pause_notifications(app: AppHandle, shell: State<'_, ShellState>, minutes: u32) -> u64 {
@@ -682,6 +726,47 @@ pub fn pause_notifications(app: AppHandle, shell: State<'_, ShellState>, minutes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PRICE: CustomPrice = CustomPrice {
+        input: 1.0,
+        output: 2.0,
+        cache_read: 0.5,
+        cache_write_5m: None,
+        cache_write_1h: None,
+    };
+
+    // One test for the price edits: they share the process-wide price list.
+    #[test]
+    fn keeps_prices_across_a_restart_and_takes_them_back_when_saving_fails() {
+        let dir = std::env::temp_dir().join(format!("agent-dash-shell-{}-prices", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let listed = |model: &str| price_table().iter().any(|row| row.model == model && row.custom);
+
+        let shell = Shell::load(Some(&dir));
+        shell.edit_prices(|prices| customize(prices, "shell-test-a", Some(PRICE))).unwrap();
+        assert!(shell.edit_prices(|prices| customize(prices, "a b", Some(PRICE))).is_err());
+        set_custom_prices(Prices::new());
+        assert_eq!(Shell::load(Some(&dir)).prefs().prices.get("shell-test-a"), Some(&PRICE));
+        assert!(listed("shell-test-a"), "loading the preferences applies them");
+
+        // The folder to save in is a file, so writing fails.
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        let shell = Shell::load(Some(&blocked));
+        assert!(shell.edit_prices(|prices| customize(prices, "shell-test-b", Some(PRICE))).is_err());
+        assert!(shell.prefs().prices.is_empty() && !listed("shell-test-b"));
+
+        // One broken price line leaves the other preferences alone.
+        std::fs::write(
+            dir.join("prefs.json"),
+            r#"{"disabledAgents": ["codex"], "prices": {"x": {"input": "1"}}}"#,
+        )
+        .unwrap();
+        let prefs = Shell::load(Some(&dir)).prefs();
+        assert!(prefs.disabled_agents == ["codex"] && prefs.prices.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn summarizes_sessions_for_the_tray() {

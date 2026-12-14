@@ -1,4 +1,7 @@
-use serde::Serialize;
+use std::collections::BTreeMap;
+use std::sync::{PoisonError, RwLock};
+
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +170,99 @@ pub fn tiered_model(model: &str, request_input: u64) -> String {
     }
 }
 
+/// Highest price accepted from the user, in dollars per million tokens.
+pub const MAX_PRICE: f64 = 10_000.0;
+const MAX_MODEL_CHARS: usize = 100;
+
+/// One line of the price list as the user set it, in US dollars per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomPrice {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    /// `None`: cache writes are not billed.
+    #[serde(default)]
+    pub cache_write_5m: Option<f64>,
+    #[serde(default)]
+    pub cache_write_1h: Option<f64>,
+}
+
+impl CustomPrice {
+    fn is_valid(&self) -> bool {
+        [
+            Some(self.input),
+            Some(self.output),
+            Some(self.cache_read),
+            self.cache_write_5m,
+            self.cache_write_1h,
+        ]
+        .into_iter()
+        .flatten()
+        .all(|price| price.is_finite() && (0.0..=MAX_PRICE).contains(&price))
+    }
+}
+
+/// The user's prices by price list line (see [`line_id`]).
+pub type Prices = BTreeMap<String, CustomPrice>;
+
+/// The prices every estimate uses instead of, or in addition to, [`PRICES`].
+static CUSTOM: RwLock<Prices> = RwLock::new(Prices::new());
+
+/// Makes `prices` the user's prices.
+pub fn set_custom_prices(prices: Prices) {
+    *CUSTOM.write().unwrap_or_else(PoisonError::into_inner) = prices;
+}
+
+/// Reads saved prices. A line that no edit in the app could have made (the file was changed by hand) is left out instead
+/// of failing the whole file, and every line is kept under its normalized id, so it can be edited and taken back.
+pub fn read_prices<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Prices, D::Error> {
+    let mut prices = Prices::new();
+    if let serde_json::Value::Object(lines) = serde_json::Value::deserialize(deserializer)? {
+        for (model, line) in lines {
+            if let Ok(price) = serde_json::from_value(line) {
+                let _ = customize(&mut prices, &model, Some(price));
+            }
+        }
+    }
+    Ok(prices)
+}
+
+/// Sets the price of one line in `prices`, or takes the user's price away (`None`). A price equal to the built-in one is
+/// not kept, so a later version of the app can still correct it.
+pub fn customize(prices: &mut Prices, model: &str, price: Option<CustomPrice>) -> Result<(), String> {
+    let model = model.trim();
+    let id = line_id(model);
+    if normalize_model(model).is_empty()
+        || model.chars().count() > MAX_MODEL_CHARS
+        || model.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("Enter a model id without spaces, as the agent CLI reports it.".into());
+    }
+    let Some(price) = price else {
+        prices.remove(&id);
+        return Ok(());
+    };
+    if !price.is_valid() {
+        return Err(format!("A price must be between 0 and {MAX_PRICE} dollars per million tokens."));
+    }
+    let built_in = row_in(&Prices::new(), &id);
+    if built_in.is_some_and(|row| row.price() == price) {
+        prices.remove(&id);
+    } else {
+        prices.insert(id, price);
+    }
+    Ok(())
+}
+
+/// The price list line a model is priced by: its normalized id, with the [`LONG_TIER`] mark only where the model has such
+/// a tier.
+fn line_id(model: &str) -> String {
+    let long = model.ends_with(LONG_TIER) && find(model).is_some_and(|(_, price)| price.long.is_some());
+    let id = normalize_model(model);
+    if long { format!("{id}{LONG_TIER}") } else { id.to_string() }
+}
+
 fn find(model: &str) -> Option<&'static (&'static str, Price)> {
     let model = normalize_model(model);
     PRICES.iter().find(|(id, _)| *id == model)
@@ -207,8 +303,7 @@ impl CostParts {
 }
 
 pub fn cost_parts(model: &str, usage: &Usage) -> Option<CostParts> {
-    let (id, price) = find(model)?;
-    let row = price_line(id, price, model.ends_with(LONG_TIER));
+    let row = price_row(model)?;
     let per_token = |tokens: u64, per_million: f64| tokens as f64 * per_million / 1_000_000.0;
     Some(CostParts {
         input: per_token(usage.input, row.input),
@@ -233,6 +328,37 @@ pub struct PriceRow {
     pub cache_write_1h: Option<f64>,
     /// On a long-context line: the input tokens a request must exceed for these prices to apply.
     pub long_above: Option<u64>,
+    /// The user set these prices.
+    pub custom: bool,
+    /// The app has a price of its own for this line, so a custom one can be taken back.
+    pub built_in: bool,
+}
+
+impl PriceRow {
+    fn price(&self) -> CustomPrice {
+        CustomPrice {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write_5m: self.cache_write_5m,
+            cache_write_1h: self.cache_write_1h,
+        }
+    }
+}
+
+/// The line for `id` with the user's prices; `built_in` is the line they replace.
+fn custom_line(id: &str, price: &CustomPrice, built_in: Option<&PriceRow>) -> PriceRow {
+    PriceRow {
+        model: id.to_string(),
+        input: price.input,
+        output: price.output,
+        cache_read: price.cache_read,
+        cache_write_5m: price.cache_write_5m,
+        cache_write_1h: price.cache_write_1h,
+        long_above: built_in.and_then(|row| row.long_above),
+        custom: true,
+        built_in: built_in.is_some(),
+    }
 }
 
 fn price_line(model: &str, price: &Price, long: bool) -> PriceRow {
@@ -252,24 +378,50 @@ fn price_line(model: &str, price: &Price, long: bool) -> PriceRow {
         cache_write_5m: price.cache_write.map(|(short, _)| input * short),
         cache_write_1h: price.cache_write.map(|(_, long)| input * long),
         long_above,
+        custom: false,
+        built_in: true,
     }
 }
 
 /// The whole price list, for showing which prices an estimate was made with. A model with a long-context tier has
-/// two lines.
+/// two lines. Models only the user has a price for come last.
 pub fn price_table() -> Vec<PriceRow> {
-    PRICES
+    table_in(&CUSTOM.read().unwrap_or_else(PoisonError::into_inner))
+}
+
+fn table_in(custom: &Prices) -> Vec<PriceRow> {
+    let mut rows: Vec<PriceRow> = PRICES
         .iter()
         .flat_map(|(model, price)| {
             let long = price.long.as_ref().map(|_| price_line(model, price, true));
             std::iter::once(price_line(model, price, false)).chain(long)
         })
-        .collect()
+        .map(|row| match custom.get(&row.model) {
+            Some(price) => custom_line(&row.model, price, Some(&row)),
+            None => row,
+        })
+        .collect();
+    let added: Vec<PriceRow> = custom
+        .iter()
+        .filter(|(id, _)| !rows.iter().any(|row| row.model == **id))
+        .map(|(id, price)| custom_line(id, price, None))
+        .collect();
+    rows.extend(added);
+    rows
 }
 
 /// The line of the price list a model's estimate is made with; `None` for a model without a known price.
 pub fn price_row(model: &str) -> Option<PriceRow> {
-    find(model).map(|(id, price)| price_line(id, price, model.ends_with(LONG_TIER)))
+    row_in(&CUSTOM.read().unwrap_or_else(PoisonError::into_inner), model)
+}
+
+fn row_in(custom: &Prices, model: &str) -> Option<PriceRow> {
+    let built_in = find(model).map(|(id, price)| price_line(id, price, model.ends_with(LONG_TIER)));
+    let id = line_id(model);
+    match custom.get(&id) {
+        Some(price) => Some(custom_line(&id, price, built_in.as_ref())),
+        None => built_in,
+    }
 }
 
 pub fn cost_usd(model: &str, usage: &Usage) -> Option<f64> {
@@ -375,7 +527,7 @@ mod tests {
 
     #[test]
     fn lists_every_price_with_the_cache_write_multipliers() {
-        let table = price_table();
+        let table = table_in(&Prices::new());
         let long_tiers = PRICES.iter().filter(|(_, price)| price.long.is_some()).count();
         assert_eq!(table.len(), PRICES.len() + long_tiers, "a long-context tier is a line of its own");
         let opus = table.iter().find(|row| row.model == "claude-opus-5-5").unwrap();
@@ -436,6 +588,112 @@ mod tests {
         assert_eq!(table.iter().filter(|row| row.model.starts_with("gpt-6-astra")).count(), 2);
         assert_eq!(table.iter().filter(|row| row.model.starts_with("gemini-4-carbon")).count(), 1);
         assert!(table.iter().all(|row| row.long_above.is_some() == row.model.ends_with(LONG_TIER)));
+    }
+
+    fn custom(input: f64) -> CustomPrice {
+        CustomPrice {
+            input,
+            output: 2.0,
+            cache_read: 0.5,
+            cache_write_5m: None,
+            cache_write_1h: None,
+        }
+    }
+
+    #[test]
+    fn a_custom_price_replaces_one_line_and_can_be_taken_back() {
+        let mut prices = Prices::new();
+        customize(&mut prices, "claude-opus-5-5", Some(custom(1.0))).unwrap();
+        let row = row_in(&prices, "anthropic/claude-opus-5-5[1m]").unwrap();
+        assert_eq!((row.input, row.cache_write_5m, row.custom, row.built_in), (1.0, None, true, true));
+        assert!(!row_in(&prices, "claude-opus-5").unwrap().custom, "other models keep theirs");
+        let table = table_in(&prices);
+        assert_eq!(table.len(), table_in(&Prices::new()).len());
+        assert_eq!(table.iter().filter(|row| row.custom).count(), 1);
+
+        customize(&mut prices, "claude-opus-5-5", None).unwrap();
+        assert!(prices.is_empty());
+    }
+
+    #[test]
+    fn a_long_context_line_is_priced_on_its_own() {
+        let mut prices = Prices::new();
+        customize(&mut prices, "gpt-6-astra", Some(custom(1.0))).unwrap();
+        let long = row_in(&prices, "gpt-6-astra[long]").unwrap();
+        assert_eq!((long.input, long.custom), (20.0, false));
+        customize(&mut prices, "gpt-6-astra[long]", Some(custom(3.0))).unwrap();
+        let long = row_in(&prices, "gpt-6-astra[long]").unwrap();
+        assert_eq!((long.input, long.custom, long.long_above), (3.0, true, Some(272_000)));
+        assert_eq!(row_in(&prices, "gpt-6-astra").unwrap().input, 1.0);
+        // A model without such a tier has no long line to set.
+        customize(&mut prices, "claude-opus-5[long]", Some(custom(7.0))).unwrap();
+        assert!(prices.contains_key("claude-opus-5") && !prices.contains_key("claude-opus-5[long]"));
+    }
+
+    #[test]
+    fn prices_a_model_the_app_does_not_know() {
+        let mut prices = Prices::new();
+        customize(&mut prices, " qwen/coder-x-20260101 ", Some(custom(1.0))).unwrap();
+        let row = row_in(&prices, "coder-x").unwrap();
+        assert_eq!((row.model.as_str(), row.custom, row.built_in), ("coder-x", true, false));
+        assert_eq!(table_in(&prices).last(), Some(&row));
+    }
+
+    #[test]
+    fn rejects_bad_prices_and_model_ids() {
+        let mut prices = Prices::new();
+        for input in [-0.1, f64::NAN, f64::INFINITY, MAX_PRICE + 1.0] {
+            assert!(customize(&mut prices, "coder-x", Some(custom(input))).is_err(), "{input}");
+        }
+        let write = CustomPrice {
+            cache_write_1h: Some(-1.0),
+            ..custom(1.0)
+        };
+        assert!(customize(&mut prices, "coder-x", Some(write)).is_err());
+        for model in ["", "  ", "a b", "a\nb", "vendor/", "[long]", &"m".repeat(101)] {
+            assert!(customize(&mut prices, model, Some(custom(1.0))).is_err(), "{model:?}");
+        }
+        assert!(prices.is_empty());
+    }
+
+    #[test]
+    fn a_price_equal_to_the_built_in_one_is_not_kept() {
+        let mut prices = Prices::new();
+        customize(&mut prices, "claude-opus-5-5", Some(custom(1.0))).unwrap();
+        let same = row_in(&Prices::new(), "claude-opus-5-5").unwrap().price();
+        customize(&mut prices, "claude-opus-5-5", Some(same)).unwrap();
+        assert!(prices.is_empty());
+    }
+
+    #[test]
+    fn reads_saved_prices_line_by_line() {
+        let good = serde_json::json!({"input": 1.0, "output": 2, "cacheRead": 0.5, "cacheWrite5m": null});
+        let saved = serde_json::json!({
+            "anthropic/claude-opus-5-5-20260101": good,
+            "no-output": {"input": 1.0, "cacheRead": 0.5},
+            "text": {"input": "1", "output": 2, "cacheRead": 0.5},
+            "negative": {"input": -1, "output": 2, "cacheRead": 0.5},
+            "not-a-price": 3,
+        });
+        let prices = read_prices(saved).unwrap();
+        assert_eq!(prices, Prices::from([("claude-opus-5-5".to_string(), custom(1.0))]));
+        assert!(read_prices(serde_json::json!([1, 2])).unwrap().is_empty());
+        assert!(read_prices(serde_json::Value::Null).unwrap().is_empty());
+    }
+
+    #[test]
+    fn estimates_use_the_custom_prices() {
+        // The only test that sets the shared prices: it names a model no other test uses.
+        set_custom_prices(Prices::from([("only-here-1".to_string(), custom(3.0))]));
+        let usage = Usage {
+            input: 1_000_000,
+            output: 1_000_000,
+            cache_write_5m: 1_000_000,
+            ..Usage::default()
+        };
+        assert_eq!(cost_usd("only-here-1", &usage), Some(5.0));
+        set_custom_prices(Prices::new());
+        assert_eq!(cost_usd("only-here-1", &usage), None);
     }
 
     #[test]

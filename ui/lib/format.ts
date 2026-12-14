@@ -64,13 +64,13 @@ export function priceModel(row: { model: string; longAbove: number | null }): st
 
 /** A price in dollars per million tokens; "—" where the vendor does not bill it. */
 export function priceCell(value: number | null): string {
-  return value === null ? '—' : value.toFixed(2);
+  return value === null ? '—' : value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6, useGrouping: false });
 }
 
 export const NO_CACHE_WRITE = 'The vendor does not bill cache writes';
 
 /** Why a cost reads "—". */
-export const NO_COST = 'No estimate: the model has no list price, or the tool records no tokens';
+export const NO_COST = 'No estimate: the model has no known price, or the tool records no tokens';
 
 /** The title of a resume button: the command, or why there is none. */
 export function resumeTitle(agentLabel: string, command: string | null): string {

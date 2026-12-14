@@ -16,7 +16,7 @@ import {
   scopeLabel,
   sortExtensions,
   uninstallHint,
-  usageMap,
+  usageMap, usesText,
   usedBy,
   visibleRows,
   type ExtensionGroup,
@@ -39,7 +39,7 @@ const HIDE_NARROW = '@max-[640px]:hidden';
 /** Blue is kept for what is selected, so the two kinds are told apart by a quiet tone and by ice. */
 const KIND_TEXT = { skill: 'text-soft', agent: 'text-ice' } as const;
 const USES_HELP =
-  'How often the model called each skill (Skill tool) or agent (Agent tool) in the last 30 days, read from transcripts. Skills you start yourself as slash commands are not recorded as tool calls, so "unused" means "not called by the model in 30 days".';
+  'How often each skill or agent was used in the last 30 days: calls by the model, read from transcripts, plus skills you typed as slash commands, read from the prompt history. A built-in command with the same name as a skill cannot be told apart and is counted too.';
 const SORTS: [ExtensionSort, string, string][] = [
   ['name', 'Name', ''],
   ['uses', 'Uses', USES_HELP],
@@ -253,7 +253,7 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
             aria-pressed={unused}
             disabled={uses === null}
             onClick={() => setUnused((value) => !value)}
-            title={uses === null ? 'Usage is still being read from transcripts. This filter turns on when it is ready.' : `Only show entries with no recorded call in the last 30 days.\n${USES_HELP}`}
+            title={uses === null ? 'Usage is still being read from transcripts. This filter turns on when it is ready.' : `Only show entries with no recorded use in the last 30 days.\n${USES_HELP}`}
           >
             Unused 30d
           </button>
@@ -491,7 +491,7 @@ function Row({ item, usage, now, busy, selected, expanded, rowRef, onToggle, onD
             )}
             <dt className={caption}>Uses 30d</dt>
             <dd className="text-muted tabular-nums" title={USES_HELP}>
-              {usage ? (found ? `${found.count} call${found.count === 1 ? '' : 's'}, last ${clockTime(found.lastUsed)}` : 'Not called by the model in 30 days') : 'Reading transcripts…'}
+              {usage ? (found ? `${usesText(found)}, last ${clockTime(found.lastUsed)}` : 'Not used in 30 days') : 'Reading transcripts…'}
             </dd>
           </dl>
           <div className="flex flex-wrap items-center gap-2 pt-0.5">

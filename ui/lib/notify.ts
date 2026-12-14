@@ -64,7 +64,7 @@ export function watchSessions(watches: Watches | null, sessions: Session[], at: 
         push('errors', `${session.name}: ${session.errorStreak} tool calls failed in a row`, describe(session));
       }
       if (costThreshold > 0 && before && before.cost < costThreshold && cost >= costThreshold) {
-        push('cost', `${session.name} passed est. ${usd(costThreshold)}`, `${describe(session)} · est. ${usd(cost, session.costPartial)} at API list prices`);
+        push('cost', `${session.name} passed est. ${usd(costThreshold)}`, `${describe(session)} · est. ${usd(cost, session.costPartial)} at API prices`);
       }
     }
     next.set(session.key, { tone, busySince, errorStreak: session.errorStreak, cost });

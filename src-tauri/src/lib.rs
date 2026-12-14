@@ -225,6 +225,7 @@ pub fn run() {
             usage::usage_refresh,
             usage::usage_rebuild,
             usage::usage_tool_uses,
+            usage::usage_unpriced_models,
             shell::app_info,
             shell::set_prefs,
             shell::set_agent_enabled,
@@ -233,6 +234,8 @@ pub fn run() {
             shell::reset_config_dir,
             shell::open_trash,
             shell::prices,
+            shell::set_price,
+            shell::reset_prices,
             shell::open_app_link,
             shell::set_zoom,
             shell::pause_notifications

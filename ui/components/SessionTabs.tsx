@@ -15,7 +15,7 @@ import { Timeline } from './Timeline';
 import { TurnTape } from './TurnTape';
 import { Meter, Pill, Section, SkeletonRows, button, caption, cx, dataCell, dataHead, dataRow, dataTable } from './ui';
 
-export const ESTIMATE = 'Estimate at API list prices; subscription plans are billed differently';
+export const ESTIMATE = 'Estimate at API prices; subscription plans are billed differently';
 
 const STATE_TEXT: Record<SubagentState, string> = { running: 'text-work', finished: 'text-muted', unknown: 'text-muted' };
 const STATE_LABEL: Record<SubagentState, string> = { running: 'running', finished: 'finished', unknown: '—' };
@@ -309,7 +309,7 @@ export function CostTab({ data, pending, loading, todayCost, onShowPrices }: Tab
   return (
     <div className={GRID}>
       <div className="grid grid-cols-4 gap-3 @max-[760px]:grid-cols-2 @max-[360px]:grid-cols-1" title={ESTIMATE}>
-        <Tile label="Est. cost" value={usd(total, stats.costPartial)} note="whole session, API list prices" />
+        <Tile label="Est. cost" value={usd(total, stats.costPartial)} note="whole session, API prices" />
         <Tile label="Last hour" value={`${usd(pace.lastHour)}/h`} note="est., the latest 60 minutes" />
         <Tile label="While active" value={pace.perActiveHour === null ? '—' : `${usd(pace.perActiveHour)}/h`} note="est., per hour of activity" />
         <Tile
@@ -379,7 +379,7 @@ export function CostTab({ data, pending, loading, todayCost, onShowPrices }: Tab
 
       <Section title="Prices used" meta="US dollars per million tokens">
         {priced.length === 0 ? (
-          <Note>No model with a known list price yet.</Note>
+          <Note>No model with a known price yet.</Note>
         ) : (
           <table className={TABLE}>
             <thead>
@@ -396,10 +396,10 @@ export function CostTab({ data, pending, loading, todayCost, onShowPrices }: Tab
               {priced.map(({ model, price }) =>
                 price ? (
                   <tr key={model} className={dataRow} title={model}>
-                    <td className={cx(CELL, 'truncate font-mono')}>{priceModel(price)}</td>
-                    <td className={cx(CELL, 'text-right')}>{price.input.toFixed(2)}</td>
-                    <td className={cx(CELL, 'text-right')}>{price.output.toFixed(2)}</td>
-                    <td className={cx(CELL, 'text-right')}>{price.cacheRead.toFixed(2)}</td>
+                    <td className={cx(CELL, 'truncate font-mono')}>{priceModel(price)}{price.custom && <span className="ml-1.5 font-sans text-2xs text-muted" title="You set this price in Settings">edited</span>}</td>
+                    <td className={cx(CELL, 'text-right')}>{priceCell(price.input)}</td>
+                    <td className={cx(CELL, 'text-right')}>{priceCell(price.output)}</td>
+                    <td className={cx(CELL, 'text-right')}>{priceCell(price.cacheRead)}</td>
                     <td className={cx(CELL, 'text-right @max-[460px]:hidden')} title={price.cacheWrite5m === null ? NO_CACHE_WRITE : undefined}>{priceCell(price.cacheWrite5m)}</td>
                     <td className={cx(CELL, 'text-right @max-[460px]:hidden')} title={price.cacheWrite1h === null ? NO_CACHE_WRITE : undefined}>{priceCell(price.cacheWrite1h)}</td>
                   </tr>
@@ -410,12 +410,12 @@ export function CostTab({ data, pending, loading, todayCost, onShowPrices }: Tab
         )}
         {unpriced.length > 0 && (
           <p className="mt-1.5 text-2xs text-muted">
-            No list price known for {unpriced.map((model) => shortModel(model.model)).join(', ')}: those tokens are not in the estimate.
+            No price known for {unpriced.map((model) => shortModel(model.model)).join(', ')}: those tokens are not in the estimate.
           </p>
         )}
         <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
           <button className={button('secondary')} onClick={onShowPrices} title="Opens Settings at the price list every estimate uses">Full price table</button>
-          <span className="min-w-0 text-2xs text-muted">Every amount here is an estimate at API list prices; subscription plans are billed differently.</span>
+          <span className="min-w-0 text-2xs text-muted">Every amount here is an estimate at API prices; subscription plans are billed differently.</span>
         </div>
       </Section>
     </div>
