@@ -433,7 +433,7 @@ export function Dashboard() {
 
       {ready && tab === 'sessions' && (
         <main className={MAIN}>
-          <StatusStrip summary={summary} overview={overview} system={settings.systemSampling && settings.systemStrip ? state.system : null} budgetTone={budgetTone} budgetTitle={budget.length ? `${budget.map(budgetText).join(' · ')}. Estimate at API list prices.` : undefined} muted={paused ? 'paused' : null} />
+          <StatusStrip summary={summary} overview={overview} system={settings.systemSampling && settings.systemStrip ? state.system : null} budgetTone={budgetTone} budgetTitle={budget.length ? `${budget.map(budgetText).join(' · ')}. Estimate at API prices.` : undefined} muted={paused ? 'paused' : null} />
           <div className="flex min-h-0 flex-1">
             <aside className="flex min-h-0 min-w-0 shrink-0 flex-col gap-3 overflow-hidden" style={{ width: listWidth }} aria-label="Sessions">
               <SessionList

@@ -14,7 +14,7 @@ use chrono::{Datelike, NaiveDate, Offset, TimeZone};
 use memchr::memmem;
 use serde::{Deserialize, Serialize};
 
-use crate::pricing::{Usage, cost_usd};
+use crate::pricing::{Usage, base_model, cost_usd, price_row};
 use crate::providers::claude::RawUsage;
 use crate::providers::{Archived, Provider};
 use crate::transcript::{Stats, lenient, parse_timestamp};
@@ -235,7 +235,10 @@ pub struct Report {
 pub struct ToolUses {
     pub kind: ToolKind,
     pub name: String,
+    /// Calls by the model and commands typed by the user.
     pub count: u32,
+    /// How many of `count` the user typed as a slash command.
+    pub typed: u32,
     pub last_used: u64,
 }
 
@@ -430,6 +433,49 @@ struct Message {
     model: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     usage: Option<RawUsage>,
+}
+
+/// A line of `history.jsonl`: one prompt as the user typed it.
+#[derive(Deserialize)]
+struct PromptLine {
+    #[serde(default, deserialize_with = "lenient")]
+    display: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    timestamp: Option<u64>,
+}
+
+/// The name in a prompt that is a slash command: `deploy` of `/deploy now`. A path like `/home/me` is none.
+fn slash_command(prompt: &str) -> Option<&str> {
+    let name = prompt.trim_start().strip_prefix('/')?.split_whitespace().next()?;
+    let typed_right_after = prompt.trim_start()[1..].starts_with(name);
+    (typed_right_after && !name.contains(['/', '\\'])).then_some(name)
+}
+
+/// Slash commands in the prompt history from `since` to `now`: how often and when last. It holds built-in commands too;
+/// the caller matches names against what is installed. Transcripts are no source for these: a skill started this way
+/// leaves no `Skill` call there.
+fn typed_commands(history: &[u8], since: u64, now: u64) -> HashMap<String, ToolCell> {
+    let mut typed: HashMap<String, ToolCell> = HashMap::new();
+    for raw in history.split(|&byte| byte == b'\n') {
+        if !raw.contains(&b'/') {
+            continue;
+        }
+        let Ok(line) = serde_json::from_slice::<PromptLine>(raw) else {
+            continue;
+        };
+        let (Some(prompt), Some(at)) = (line.display, line.timestamp) else {
+            continue;
+        };
+        if !(since..=now).contains(&at) {
+            continue;
+        }
+        if let Some(name) = slash_command(&prompt) {
+            let cell = typed.entry(name.to_string()).or_default();
+            cell.count += 1;
+            cell.last = cell.last.max(at);
+        }
+    }
+    typed
 }
 
 #[derive(Deserialize)]
@@ -1459,7 +1505,22 @@ impl UsageIndex {
         }
     }
 
-    /// Skills and subagent types called in the last `days` days, most used first.
+    /// Models in the index that have tokens but no price, most tokens first.
+    pub fn unpriced_models(&self) -> Vec<String> {
+        let mut tokens: HashMap<&str, u64> = HashMap::new();
+        for (key, cell) in self.each() {
+            let model = base_model(self.strings.get(key.model));
+            if !model.is_empty() && !cell.usage.is_empty() {
+                *tokens.entry(model).or_default() += cell.usage.total();
+            }
+        }
+        let mut models: Vec<(&str, u64)> = tokens.into_iter().filter(|(model, _)| price_row(model).is_none()).collect();
+        models.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        models.into_iter().map(|(model, _)| model.to_string()).collect()
+    }
+
+    /// Skills and subagent types used in the last `days` days, most used first: called by the model, or typed by the
+    /// user as a slash command.
     pub fn tool_uses(&self, now: u64, days: u32) -> Vec<ToolUses> {
         let since = now.saturating_sub(u64::from(days) * DAY_MS);
         let mut totals: HashMap<(ToolKind, u32), ToolCell> = HashMap::new();
@@ -1477,9 +1538,31 @@ impl UsageIndex {
                 kind,
                 name: self.strings.get(name).to_string(),
                 count: cell.count,
+                typed: 0,
                 last_used: cell.last,
             })
             .collect();
+        // A missing history means nothing was typed. A tool that is off is not read.
+        let history = match self.hidden.contains(SOURCE) {
+            true => Vec::new(),
+            false => fs::read(self.root.join("history.jsonl")).unwrap_or_default(),
+        };
+        for (name, cell) in typed_commands(&history, since, now) {
+            match uses.iter_mut().find(|uses| uses.kind == ToolKind::Skill && uses.name == name) {
+                Some(uses) => {
+                    uses.count += cell.count;
+                    uses.typed = cell.count;
+                    uses.last_used = uses.last_used.max(cell.last);
+                }
+                None => uses.push(ToolUses {
+                    kind: ToolKind::Skill,
+                    name,
+                    count: cell.count,
+                    typed: cell.count,
+                    last_used: cell.last,
+                }),
+            }
+        }
         uses.sort_by(|a, b| {
             b.count
                 .cmp(&a.count)
@@ -2056,6 +2139,7 @@ mod tests {
                 kind: ToolKind::Skill,
                 name: "review".into(),
                 count: 2,
+                typed: 0,
                 last_used: ms("2026-12-04T10:00:00Z")
             }
         );
@@ -2066,6 +2150,72 @@ mod tests {
         assert!(month.iter().any(|uses| uses.name == "explore"));
         assert_eq!(serde_json::to_value(&week[0]).unwrap()["kind"], "skill");
         assert_eq!(serde_json::to_value(&week[0]).unwrap()["lastUsed"], ms("2026-12-04T10:00:00Z"));
+    }
+
+    #[test]
+    fn tells_slash_commands_from_paths() {
+        assert_eq!(slash_command("/deploy now"), Some("deploy"));
+        assert_eq!(slash_command("  /ops:deploy\nsecond line"), Some("ops:deploy"));
+        for prompt in ["", "/", "/ deploy", "deploy", "see /deploy", "/home/me/app", "// comment", "/c\\x"] {
+            assert_eq!(slash_command(prompt), None, "{prompt:?}");
+        }
+    }
+
+    #[test]
+    fn adds_skills_typed_as_slash_commands() {
+        let temp = Temp::new("typed");
+        write(
+            &temp.session("p", "s1"),
+            &[tool("t1", "2026-12-04T10:00:00Z", "Skill", json!({"skill": "review"}))],
+        );
+        let prompt = |at: &str, text: &str| {
+            let line = json!({"display": text, "timestamp": ms(at), "project": "/home/me/app", "sessionId": "s1"});
+            format!("{line}\n")
+        };
+        let mut index = temp.index();
+        index.update().unwrap();
+        let now = ms("2026-12-05T12:00:00Z");
+        assert_eq!(index.tool_uses(now, 7).len(), 1, "no history file");
+        write(
+            &temp.config().join("history.jsonl"),
+            &[
+                prompt("2026-11-01T10:00:00Z", "/review"),
+                prompt("2026-12-05T10:00:00Z", "/review the diff"),
+                "{\"display\":\"/broken\n".into(),
+                "{\"display\":\"/no-time\"}\n".into(),
+                prompt("2026-12-03T10:00:00Z", "/ops:deploy"),
+                prompt("2026-12-03T11:00:00Z", "  /ops:deploy again"),
+                prompt("2026-12-03T12:00:00Z", "/home/me/app is broken"),
+                prompt("2026-12-03T13:00:00Z", "run /review please"),
+            ],
+        );
+        let uses = index.tool_uses(now, 7);
+        let of = |name: &str| {
+            let uses = uses.iter().find(|uses| uses.name == name).unwrap();
+            (uses.kind, uses.count, uses.typed, uses.last_used)
+        };
+        assert_eq!(uses.len(), 2);
+        assert_eq!(of("review"), (ToolKind::Skill, 2, 1, ms("2026-12-05T10:00:00Z")));
+        assert_eq!(of("ops:deploy"), (ToolKind::Skill, 2, 2, ms("2026-12-03T11:00:00Z")));
+        index.set_hidden([SOURCE.to_string()]);
+        assert!(index.tool_uses(now, 7).iter().all(|uses| uses.typed == 0), "switched off: not read");
+    }
+
+    #[test]
+    fn lists_models_without_a_price_by_tokens() {
+        let temp = Temp::new("unpriced");
+        write(
+            &temp.session("p", "s1"),
+            &[
+                record("m1", "2026-12-05T09:00:00Z", "D:\\x", OPUS, 900, 1),
+                record("m2", "2026-12-05T09:01:00Z", "D:\\x", "mystery-a", 10, 1),
+                record("m3", "2026-12-05T09:02:00Z", "D:\\x", "mystery-b", 20, 1),
+                record("m4", "2026-12-05T09:03:00Z", "D:\\x", "mystery-c", 0, 0),
+            ],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        assert_eq!(index.unpriced_models(), ["mystery-b", "mystery-a"]);
     }
 
     #[test]

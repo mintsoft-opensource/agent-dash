@@ -4,7 +4,7 @@ import { enabledNotices, mutedReason, watchSessions, type Notice, type Watches }
 import { getSettings } from './settings';
 import { pushSample, type SystemSample } from './system';
 import { trackTapes, type Tapes } from './tape';
-import type { AppInfo, AppLinkId, Extension, LinkStatus, OpenTarget, PriceRow, RecentSession, SessionDetailData, Snapshot, TrashItem, WindowPrefs } from './types';
+import type { AppInfo, AppLinkId, CustomPrice, Extension, LinkStatus, OpenTarget, PriceRow, RecentSession, SessionDetailData, Snapshot, TrashItem, WindowPrefs } from './types';
 import type { ExportFormat, UsageApi, UsageOverview, UsageProgress, UsageQuery, UsageReport } from './usage';
 
 export interface LinkState {
@@ -128,6 +128,11 @@ export class AgentLink {
   resetConfigDir = () => call<string | null>('reset_config_dir');
   openTrash = () => call<void>('open_trash');
   prices = () => call<PriceRow[]>('prices');
+  /** Sets one line of the price list, or takes the user's price back (null); Rust checks it and returns the new list. */
+  setPrice = (model: string, price: CustomPrice | null) => call<PriceRow[]>('set_price', { model, price });
+  resetPrices = () => call<PriceRow[]>('reset_prices');
+  /** Models with recorded tokens but no price, most tokens first. */
+  unpricedModels = () => call<string[]>('usage_unpriced_models');
   /** Opens one of the app's own web pages in the browser; the address is fixed in Rust. */
   openLink = (link: AppLinkId) => call<void>('open_app_link', { link });
   /** Pauses notifications for some minutes; 0 resumes them. */

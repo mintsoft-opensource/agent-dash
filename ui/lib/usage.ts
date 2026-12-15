@@ -37,7 +37,7 @@ export const METRICS: { id: Metric; label: string }[] = [
   { id: 'all', label: 'All tokens' },
 ];
 export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-export const ESTIMATE_NOTE = 'Estimate at API list prices; subscription plans are billed differently';
+export const ESTIMATE_NOTE = 'Estimate at API prices; subscription plans are billed differently';
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const pad = (value: number) => String(value).padStart(2, '0');

@@ -286,6 +286,12 @@ pub async fn usage_tool_uses(shared: State<'_, UsageState>) -> Result<Vec<ToolUs
     with_index(shared, |index| Ok(index.tool_uses(now_ms(), TOOL_DAYS))).await
 }
 
+/// Models with recorded tokens but no price, for adding one in the settings.
+#[tauri::command]
+pub async fn usage_unpriced_models(shared: State<'_, UsageState>) -> Result<Vec<String>, String> {
+    with_index(shared, |index| Ok(index.unpriced_models())).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

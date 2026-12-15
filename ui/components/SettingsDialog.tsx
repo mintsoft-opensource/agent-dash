@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { budgetLines, budgetText } from '@/lib/budget';
 import { agentLabel } from '@/lib/agents';
-import { NO_CACHE_WRITE, priceCell, priceModel, sentence, usd } from '@/lib/format';
+import { sentence, usd } from '@/lib/format';
 import { playChime, type AgentLink } from '@/lib/link';
 import { ACCENTS, APPEARANCES, BUDGET_WARN_PERCENTS, DENSITIES, ERROR_STREAKS, FONT_SCALES, INTERVALS, MIN_BUSY_SECONDS, THEMES, money, resetSettings, type Settings } from '@/lib/settings';
 import type { AppInfo, AppLinkId, PriceRow, ProviderInfo } from '@/lib/types';
@@ -11,8 +11,9 @@ import { checkForUpdate, type UpdateCheck } from '@/lib/update';
 import { bytesLabel, hourMinute, localDay, progressLabel, type UsageOverview, type UsageProgress } from '@/lib/usage';
 import { AgentGlyph } from './icons';
 import { MiddleEllipsis } from './MiddleEllipsis';
+import { PriceTable } from './PriceTable';
 import type { ToastInput } from './Toasts';
-import { Dialog, Segmented, SkeletonRows, Switch, button, caption, cx, fieldInput } from './ui';
+import { Dialog, Segmented, SkeletonRows, Switch, button, cx, fieldInput } from './ui';
 
 interface Props {
   link: AgentLink | null;
@@ -60,11 +61,11 @@ function Choice<T extends string | number | boolean>({ value, options, label, on
 
 const Toggle = Switch;
 
-/** One setting: its name, the control, and a line that says what it does. */
-function Row({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+/** One setting: its name, the control, and a line that says what it does. `stacked` puts a wide control below the name. */
+function Row({ label, hint, stacked = false, children }: { label: string; hint?: ReactNode; stacked?: boolean; children: ReactNode }) {
   return (
     <RowName.Provider value={label}>
-      <div className="grid grid-cols-[148px_minmax(0,1fr)] items-start gap-x-5 gap-y-1.5 border-b border-line py-3.5 first:pt-1 last:border-b-0 max-[640px]:grid-cols-1">
+      <div className={cx('grid items-start gap-x-5 gap-y-1.5 border-b border-line py-3.5 first:pt-1 last:border-b-0 max-[640px]:grid-cols-1', stacked ? 'grid-cols-1' : 'grid-cols-[148px_minmax(0,1fr)]')}>
         <span className="pt-1 text-sm font-medium text-fg max-[640px]:pt-0">{label}</span>
         <div className="grid min-w-0 justify-items-start gap-2">
           {children}
@@ -108,6 +109,7 @@ export function SettingsDialog({ link, providers, settings, overview, pausedUnti
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [prices, setPrices] = useState<PriceRow[] | null>(null);
+  const [unpriced, setUnpriced] = useState<string[]>([]);
   const [progress, setProgress] = useState<UsageProgress | null>(null);
   const [update, setUpdate] = useState<UpdateCheck | 'checking' | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -147,6 +149,27 @@ export function SettingsDialog({ link, providers, settings, overview, pausedUnti
     };
   }, [link, section]);
 
+  // Asked again after every price change, so a model that just got a price leaves the list.
+  useEffect(() => {
+    if (!link || section !== 'data' || !prices) return;
+    let alive = true;
+    void link.unpricedModels().then((models) => alive && setUnpriced(models), () => {});
+    return () => {
+      alive = false;
+    };
+  }, [link, section, prices]);
+
+  /** Changes the price list in Rust and shows the list it answers with; false when it was refused. */
+  const editPrices = async (job: () => Promise<PriceRow[]>) => {
+    try {
+      setPrices(await job());
+      return true;
+    } catch (reason) {
+      onToast({ ok: false, message: String(reason) });
+      return false;
+    }
+  };
+
   /** Runs something Rust does, reports a failure, and reads the app's state again. */
   const act = async (job: () => Promise<unknown>, done?: string) => {
     try {
@@ -167,6 +190,7 @@ export function SettingsDialog({ link, providers, settings, overview, pausedUnti
       if (info?.autostart) await link.setAutostart(false);
       if (info?.prefs.configDir) await link.resetConfigDir();
       for (const id of info?.prefs.disabledAgents ?? []) await link.setAgentEnabled(id, true);
+      setPrices(await link.resetPrices());
     }, 'Settings are back to their defaults.');
   };
 
@@ -284,7 +308,7 @@ export function SettingsDialog({ link, providers, settings, overview, pausedUnti
                   <Choice value={settings.errorStreak} options={ERROR_STREAKS} disabled={!settings.notifyErrors} label={(count) => `${count} in a row`} onPick={(errorStreak) => onChange({ errorStreak })} />
                 </div>
               </Row>
-              <Row label="Session cost" hint="A running session's estimated cost passes this amount (API list prices).">
+              <Row label="Session cost" hint="A running session's estimated cost passes this amount (API prices).">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <Toggle on={settings.notifyCost} label="Notify on session cost" onChange={(notifyCost) => onChange({ notifyCost })} />
                   <MoneyField value={settings.costThreshold} label="Session cost threshold in dollars" onCommit={(costThreshold) => onChange({ costThreshold })} />
@@ -339,7 +363,7 @@ export function SettingsDialog({ link, providers, settings, overview, pausedUnti
                 ) : (
                   <span className="text-xs text-muted">The usage index has not answered yet.</span>
                 )}
-                <p className={NOTE}>Costs are estimates at API list prices; subscription plans are billed differently.</p>
+                <p className={NOTE}>Costs are estimates at API prices; subscription plans are billed differently.</p>
               </Row>
             </>
           )}
@@ -377,19 +401,9 @@ export function SettingsDialog({ link, providers, settings, overview, pausedUnti
                   <button type="button" className={button('secondary')} disabled={!link || !info?.trashDirs.length} onClick={() => void act(() => link!.openTrash())}>Open trash folder</button>
                 </div>
               </Row>
-              <Row label="Prices" hint="API list prices in US dollars per million tokens, as used for every estimate. Read-only: the list is part of the app. “—” means the vendor does not bill cache writes.">
+              <Row label="Prices" stacked hint="US dollars per million tokens, as used for every estimate. The app ships with the vendors' API list prices; a price you change applies to past usage too. “—” means the vendor does not bill cache writes.">
                 {prices ? (
-                  <div className="num grid w-full grid-cols-[minmax(0,1fr)_repeat(5,auto)] gap-x-4 gap-y-1 text-2xs select-text" role="table" aria-label="Price list">
-                    {['Model', 'In', 'Out', 'Cache read', 'Write 5m', 'Write 1h'].map((head, column) => (
-                      <span key={head} className={cx(caption, column > 0 && 'text-right')}>{head}</span>
-                    ))}
-                    {prices.flatMap((row) => [
-                      <span key={row.model} className="truncate" title={row.longAbove === null ? row.model : `${row.model}: prices for requests over ${row.longAbove.toLocaleString('en-US')} input tokens`}>{priceModel(row)}</span>,
-                      ...[row.input, row.output, row.cacheRead, row.cacheWrite5m, row.cacheWrite1h].map((value, column) => (
-                        <span key={`${row.model}-${column}`} className={cx('text-right', value === null && 'text-muted')} title={value === null ? NO_CACHE_WRITE : undefined}>{priceCell(value)}</span>
-                      )),
-                    ])}
-                  </div>
+                  <PriceTable rows={prices} unpriced={unpriced} onSet={(model, price) => editPrices(() => link!.setPrice(model, price))} onReset={() => editPrices(() => link!.resetPrices())} />
                 ) : (
                   link ? <SkeletonRows rows={5} label="Reading the price list" className="w-full" /> : <span className="text-xs text-muted">Shown in the desktop app.</span>
                 )}
@@ -465,7 +479,7 @@ export function SettingsDialog({ link, providers, settings, overview, pausedUnti
             <>
               <button type="button" className={button('danger')} onClick={resetAll}>Reset everything</button>
               <button type="button" className={button('ghost')} onClick={() => setConfirmReset(false)}>Keep</button>
-              <span className={NOTE}>All sections, launch at login, the chosen folder and the agents that are off go back to their defaults.</span>
+              <span className={NOTE}>All sections, launch at login, the chosen folder, the agents that are off and your prices go back to their defaults.</span>
             </>
           ) : (
             <button type="button" className={button('ghost')} onClick={() => setConfirmReset(true)}>Reset to defaults</button>

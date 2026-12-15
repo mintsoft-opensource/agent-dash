@@ -72,7 +72,7 @@ export function budgetNotices(seen: BudgetSeen, lines: BudgetLine[]): { seen: Bu
         kind: 'budget',
         key: '',
         title: line.level === 'crit' ? `${NAME[line.period]} budget is used up` : `${NAME[line.period]} budget is at ${Math.round(line.ratio * 100)}%`,
-        body: `${budgetText(line)} · estimate at API list prices`,
+        body: `${budgetText(line)} · estimate at API prices`,
       });
     }
     next[line.period] = { key: line.key, level: line.level };

@@ -144,7 +144,7 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
                       {statusLabel(session.status)} <span className="num font-normal text-muted">{since(session.statusSince, now)}</span>
                     </span>
                     <span className="truncate text-muted">{session.title ?? ''}</span>
-                    <span className="num whitespace-nowrap text-soft" title={session.cost === null ? NO_COST : 'Estimate at API list prices'}>{usd(session.cost, session.costPartial)}</span>
+                    <span className="num whitespace-nowrap text-soft" title={session.cost === null ? NO_COST : 'Estimate at API prices'}>{usd(session.cost, session.costPartial)}</span>
                   </div>
                   <div className="mt-1.5 pl-[15px]"><TurnTape spans={spans} now={now} height={3} /></div>
                 </>

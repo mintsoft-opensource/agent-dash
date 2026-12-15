@@ -189,7 +189,7 @@ export interface ToolFailure {
   text: string;
 }
 
-/** How fast the session spends, estimated at API list prices. */
+/** How fast the session spends, estimated at API prices. */
 export interface CostPace {
   lastHour: number;
   perActiveHour: number | null;
@@ -280,6 +280,8 @@ export interface WindowPrefs {
   alwaysOnTop: boolean;
   /** Ids of the agent CLIs that are switched off. */
   disabledAgents: string[];
+  /** Prices the user set, by price list line. */
+  prices: Record<string, CustomPrice>;
 }
 
 export interface AppInfo {
@@ -302,17 +304,24 @@ export interface AppInfo {
 }
 
 /** US dollars per million tokens. */
-export interface PriceRow {
-  /** The model id; a long-context line ends with `[long]`. */
-  model: string;
+export interface CustomPrice {
   input: number;
   output: number;
   cacheRead: number;
   /** Null where the vendor does not bill cache writes. */
   cacheWrite5m: number | null;
   cacheWrite1h: number | null;
+}
+
+export interface PriceRow extends CustomPrice {
+  /** The model id; a long-context line ends with `[long]`. */
+  model: string;
   /** On a long-context line: the input tokens a request must exceed for these prices to apply. */
   longAbove: number | null;
+  /** The user set these prices. */
+  custom: boolean;
+  /** The app has a price of its own for this line. */
+  builtIn: boolean;
 }
 
 export type AppLinkId = 'repository' | 'releases' | 'issues';
