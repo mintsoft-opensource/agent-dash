@@ -3,8 +3,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { agentLabel } from '@/lib/agents';
 import { NO_COST, clockTime, resumeTitle, shortModel, shortPath, since, tokens, usd } from '@/lib/format';
+import { getLayout, updateLayout } from '@/lib/layout';
 import type { Usage } from '@/lib/types';
 import {
+  activeFilters, toggleFilter, type FilterKind, type UsageFilters,
   ESTIMATE_NOTE, METRICS, PRESETS, WEEKDAYS, allowedGroups, blockState, buildQuery, cacheHitRatio, cacheTokens, folderName, formatMetric, freshTokens, splitProject,
   heatmapPeak, hourLabels, hourMinute, localDay, parseDay, passFinished, pollDelay, presetRange, progressFraction, progressLabel, rankGroups, seriesAxis,
   seriesPeak, seriesStacks, shortId, topSessions, validateRange,
@@ -26,7 +28,8 @@ const GROUP_LABEL: Record<GroupBy, string> = { day: 'Day', week: 'Week', month: 
 /** Columns a breakdown table drops when its panel is narrow, so the name keeps its room. */
 const NARROW = '@max-[470px]:hidden';
 const RELOAD_WHILE_INDEXING_MS = 10_000;
-const TOP_SESSIONS = 50;
+const FILTER_LABEL: Record<FilterKind, string> = { agent: 'Agent', project: 'Project', model: 'Model' };
+const FILTER_NAME: Record<FilterKind, (name: string) => string> = { agent: agentLabel, project: folderName, model: shortModel };
 
 interface Props {
   api: UsageApi;
@@ -37,11 +40,12 @@ interface Props {
 export function UsageView({ api, onToast, onCopy }: Props) {
   const [today, setToday] = useState(() => localDay(new Date()));
   const [now, setNow] = useState(() => Date.now());
-  const [preset, setPreset] = useState<Preset>('7d');
-  const [draft, setDraft] = useState(() => presetRange('7d', new Date()));
+  const [preset, setPreset] = useState<Preset>(() => getLayout().usagePreset);
+  const [draft, setDraft] = useState(() => presetRange(getLayout().usagePreset, new Date()));
   const [custom, setCustom] = useState(draft);
-  const [group, setGroup] = useState<GroupBy>('day');
-  const [metric, setMetric] = useState<Metric>('cost');
+  const [group, setGroupState] = useState<GroupBy>(() => getLayout().usageGroup);
+  const [metric, setMetricState] = useState<Metric>(() => getLayout().usageMetric);
+  const [filters, setFilters] = useState<UsageFilters>({});
   const [progress, setProgress] = useState<UsageProgress | null>(null);
   const [overview, setOverview] = useState<UsageOverview | null>(null);
   const [report, setReport] = useState<UsageReport | null>(null);
@@ -58,7 +62,16 @@ export function UsageView({ api, onToast, onCopy }: Props) {
   const range = preset === 'custom' ? custom : presetRange(preset, todayDate);
   const groups = allowedGroups(range.from, range.to);
   const { from, to, group: appliedGroup } = buildQuery(range.from, range.to, group);
-  const query = useMemo(() => ({ from, to, group: appliedGroup }), [from, to, appliedGroup]);
+  const query = useMemo(() => ({ from, to, group: appliedGroup, ...filters }), [from, to, appliedGroup, filters]);
+  const pick = (kind: FilterKind, name: string) => setFilters((current) => toggleFilter(current, kind, name));
+  const setGroup = (next: GroupBy) => {
+    setGroupState(next);
+    updateLayout({ usageGroup: next });
+  };
+  const setMetric = (next: Metric) => {
+    setMetricState(next);
+    updateLayout({ usageMetric: next });
+  };
 
   useEffect(() => {
     let alive = true;
@@ -129,6 +142,7 @@ export function UsageView({ api, onToast, onCopy }: Props) {
       setCustom(range);
     }
     setPreset(next);
+    if (next !== 'custom') updateLayout({ usagePreset: next });
   };
 
   const refresh = () =>
@@ -184,6 +198,21 @@ export function UsageView({ api, onToast, onCopy }: Props) {
           )}
         </div>
       </div>
+
+      {activeFilters(filters).length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filters">
+          <span className={cx(caption, 'pr-1')}>Only</span>
+          {activeFilters(filters).map(({ kind, name }) => (
+            <button key={kind} className={button('primary', 'sm')} onClick={() => pick(kind, name)} title={`Remove the ${FILTER_LABEL[kind].toLowerCase()} filter: ${kind === 'agent' ? agentLabel(name) : name}`}>
+              <span className="text-phosphor/70">{FILTER_LABEL[kind]}</span>
+              <span className="max-w-[240px] truncate">{FILTER_NAME[kind](name)}</span>
+              <span aria-hidden="true">×</span>
+            </button>
+          ))}
+          <button className={button('ghost', 'sm')} onClick={() => setFilters({})}>Clear</button>
+          <span className="text-2xs text-muted">The totals tiles still count everything; the chart, tables and export follow the filters.</span>
+        </div>
+      )}
 
       {progress?.running && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-amber/8 px-3.5 py-2 inset-ring inset-ring-amber/25" role="status">
@@ -245,7 +274,7 @@ export function UsageView({ api, onToast, onCopy }: Props) {
               )}
             </div>
             {empty ? (
-              <p className="py-10 text-center text-sm text-muted">{partial ? 'No usage indexed in this range yet' : 'No usage in this range'}</p>
+              <p className="py-10 text-center text-sm text-muted">{partial ? 'No usage indexed in this range yet' : activeFilters(filters).length > 0 ? 'No usage in this range for these filters' : 'No usage in this range'}</p>
             ) : (
               <BarChart
                 stacks={seriesStacks(report.series, metric).map((stack) => ({ values: stack.values, className: PART_FILL[stack.part] }))}
@@ -261,13 +290,13 @@ export function UsageView({ api, onToast, onCopy }: Props) {
           {!empty && (
             <>
               <div className="grid grid-cols-3 gap-3 max-[1300px]:grid-cols-1">
-                <GroupTable title="By project" groups={report.projects} metric={metric} now={now} name={shortPath} path />
-                <GroupTable title="By model" groups={report.models} metric={metric} now={now} name={shortModel} />
-                <GroupTable title="By agent" groups={report.sources} metric={metric} now={now} name={agentLabel} agent />
+                <GroupTable title="By project" groups={report.projects} metric={metric} now={now} name={shortPath} path active={filters.project} onPick={(name) => pick('project', name)} />
+                <GroupTable title="By model" groups={report.models} metric={metric} now={now} name={shortModel} active={filters.model} onPick={(name) => pick('model', name)} />
+                <GroupTable title="By agent" groups={report.sources} metric={metric} now={now} name={agentLabel} agent active={filters.agent} onPick={(name) => pick('agent', name)} />
               </div>
 
               <div className="grid grid-cols-[3fr_2fr] gap-3 max-[1300px]:grid-cols-1">
-                <Panel title="Top sessions by cost" meta={`${Math.min(TOP_SESSIONS, report.sessions.length)} of ${report.sessions.length}`}>
+                <Panel title="Top sessions by cost" meta={`${report.sessions.length} of ${report.sessionCount}`}>
                   <div className="max-h-[300px] min-w-0 overflow-x-hidden overflow-y-auto [scrollbar-width:thin]">
                     <table className={dataTable}>
                       <thead className={HEAD}>
@@ -283,7 +312,7 @@ export function UsageView({ api, onToast, onCopy }: Props) {
                         </tr>
                       </thead>
                       <tbody>
-                        {topSessions(report.sessions, TOP_SESSIONS).map((session) => (
+                        {topSessions(report.sessions, report.sessions.length).map((session) => (
                           <tr key={`${session.agent}:${session.sessionId}`} className={dataRow}>
                             <td className="px-1.5 leading-none"><AgentGlyph agent={session.agent} /></td>
                             <td className={CELL} title={`${agentLabel(session.agent)} · ${session.project}`}>{folderName(session.project)}</td>
@@ -450,7 +479,20 @@ function ProjectName({ path }: { path: string }): ReactNode {
   );
 }
 
-function GroupTable({ title, groups, metric, now, name, path, agent }: { title: string; groups: Group[]; metric: Metric; now: number; name: (value: string) => string; path?: boolean; agent?: boolean }): ReactNode {
+interface GroupTableProps {
+  title: string;
+  groups: Group[];
+  metric: Metric;
+  now: number;
+  name: (value: string) => string;
+  path?: boolean;
+  agent?: boolean;
+  /** The row the report is filtered to. */
+  active?: string;
+  onPick: (name: string) => void;
+}
+
+function GroupTable({ title, groups, metric, now, name, path, agent, active, onPick }: GroupTableProps): ReactNode {
   const ranked = rankGroups(groups, metric);
   return (
     <Panel title={title} meta={`${groups.length}`} className="@container">
@@ -471,18 +513,26 @@ function GroupTable({ title, groups, metric, now, name, path, agent }: { title: 
             </thead>
             <tbody>
               {ranked.map(({ item, share }) => (
-                <tr key={item.name} className={dataRow}>
-                  <td className={CELL} title={agent ? name(item.name) : item.name}>
-                    {path ? (
-                      <ProjectName path={name(item.name)} />
-                    ) : agent ? (
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <AgentGlyph agent={item.name} />
-                        <span className="truncate">{name(item.name)}</span>
-                      </span>
-                    ) : (
-                      name(item.name)
-                    )}
+                <tr key={item.name} className={cx(dataRow, active === item.name && 'bg-phosphor/10')}>
+                  <td className="truncate leading-[26px]">
+                    <button
+                      type="button"
+                      className="block w-full min-w-0 cursor-pointer truncate px-1.5 text-left hover:text-phosphor focus-visible:text-phosphor"
+                      aria-pressed={active === item.name}
+                      onClick={() => onPick(item.name)}
+                      title={`${active === item.name ? 'Show everything again' : 'Show only'} ${agent ? name(item.name) : item.name}`}
+                    >
+                      {path ? (
+                        <ProjectName path={name(item.name)} />
+                      ) : agent ? (
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <AgentGlyph agent={item.name} />
+                          <span className="truncate">{name(item.name)}</span>
+                        </span>
+                      ) : (
+                        name(item.name)
+                      )}
+                    </button>
                   </td>
                   <td className="px-1.5" title={`${share.toFixed(1)}%`}>
                     <Bar value={share} />

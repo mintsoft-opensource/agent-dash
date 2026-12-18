@@ -113,13 +113,20 @@ pub enum ExportFormat {
     Json,
 }
 
-/// Local days, inclusive, as `YYYY-MM-DD`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Local days, inclusive, as `YYYY-MM-DD`, and optional filters. A filter holds a name as the report shows it: the
+/// agent id (`claude`, `codex`, …), the project's cwd, or the model id, with `(unknown)` for a missing cwd or model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Query {
     pub from: String,
     pub to: String,
     pub group: Grouping,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -226,7 +233,10 @@ pub struct Report {
     pub models: Vec<Group>,
     /// By agent CLI.
     pub sources: Vec<Group>,
+    /// The most expensive sessions, at most [`TOP_SESSIONS`].
     pub sessions: Vec<SessionUse>,
+    /// Every session in the range, before `sessions` was cut.
+    pub session_count: usize,
     pub heatmap: Heatmap,
 }
 
@@ -756,6 +766,13 @@ impl UsageIndex {
     /// Indexed files.
     pub fn files(&self) -> usize {
         self.files.len() + self.foreign.len()
+    }
+
+    /// Indexed files of the sources that are switched on: the number the overview shows.
+    fn shown_files(&self) -> usize {
+        let claude = if self.hidden.contains(SOURCE) { 0 } else { self.files.len() };
+        let shown = |key: &&String| key.split_once(':').is_none_or(|(source, _)| !self.hidden.contains(source));
+        claude + self.foreign.keys().filter(shown).count()
     }
 
     /// Switches sources off by id (`claude`, `codex`, …): their files are not read and their usage is not reported.
@@ -1299,7 +1316,7 @@ impl UsageIndex {
             calendar_month: calendar.totals(&self.strings),
             block: self.block(now),
             first_at: all.first,
-            files: self.files.len(),
+            files: self.shown_files(),
             messages: all.messages,
         }
     }
@@ -1360,7 +1377,7 @@ impl UsageIndex {
         };
         for (key, cell) in self.each() {
             let local = zone(key.at());
-            if !(from..=to).contains(&local.day) {
+            if !(from..=to).contains(&local.day) || !self.matches(query, key) {
                 continue;
             }
             total.add(key, cell);
@@ -1412,6 +1429,7 @@ impl UsageIndex {
             })
             .collect();
         top.sort_by(|a, b| by_cost((a.cost, &a.usage), (b.cost, &b.usage)).then_with(|| a.session_id.cmp(&b.session_id)));
+        let session_count = top.len();
         top.truncate(TOP_SESSIONS);
         Ok(Report {
             from: query.from.clone(),
@@ -1438,33 +1456,43 @@ impl UsageIndex {
             models: groups(models, UNKNOWN),
             sources: groups(sources, SOURCE),
             sessions: top,
+            session_count,
             heatmap,
         })
     }
 
-    /// One row per local day × project × model in the range. `query.group` is ignored.
+    /// The name a report shows for a string id: `unknown` for an empty one.
+    fn name<'a>(&'a self, id: u32, unknown: &'a str) -> &'a str {
+        Some(self.strings.get(id)).filter(|name| !name.is_empty()).unwrap_or(unknown)
+    }
+
+    /// Whether a bucket passes the query's agent, project and model filters.
+    fn matches(&self, query: &Query, key: &Key) -> bool {
+        let pass = |filter: &Option<String>, id: u32, unknown: &str| filter.as_deref().is_none_or(|want| self.name(id, unknown) == want);
+        pass(&query.agent, key.source, SOURCE) && pass(&query.project, key.cwd, UNKNOWN) && pass(&query.model, key.model, UNKNOWN)
+    }
+
+    /// One row per local day × agent × project × model in the range, after the query's filters. `query.group` is ignored.
     pub fn export(&self, query: &Query, format: ExportFormat, zone: Zone) -> Result<String, String> {
         let (from, to) = range(query)?;
-        let mut rows: BTreeMap<(i32, u32, u32), (Usage, u64)> = BTreeMap::new();
+        let mut rows: BTreeMap<(i32, u32, u32, u32), (Usage, u64)> = BTreeMap::new();
         for (key, cell) in self.each() {
             let day = zone(key.at()).day;
-            if (from..=to).contains(&day) {
-                let row = rows.entry((day, key.cwd, key.model)).or_default();
+            if (from..=to).contains(&day) && self.matches(query, key) {
+                let row = rows.entry((day, key.source, key.cwd, key.model)).or_default();
                 row.0.add(&cell.usage);
                 row.1 += u64::from(cell.messages);
             }
         }
         let mut rows: Vec<ExportRow> = rows
             .into_iter()
-            .map(|((day, cwd, model), (usage, messages))| {
+            .map(|((day, source, cwd, model), (usage, messages))| {
                 let model = self.strings.get(model);
                 ExportRow {
                     date: date_of(day).format("%Y-%m-%d").to_string(),
-                    project: Some(self.strings.get(cwd))
-                        .filter(|cwd| !cwd.is_empty())
-                        .unwrap_or(UNKNOWN)
-                        .to_string(),
+                    project: self.name(cwd, UNKNOWN).to_string(),
                     model: model.to_string(),
+                    agent: self.name(source, SOURCE).to_string(),
                     input: usage.input,
                     output: usage.output,
                     cache_read: usage.cache_read,
@@ -1476,17 +1504,17 @@ impl UsageIndex {
                 }
             })
             .collect();
-        rows.sort_by(|a, b| (&a.date, &a.project, &a.model).cmp(&(&b.date, &b.project, &b.model)));
+        rows.sort_by(|a, b| (&a.date, &a.agent, &a.project, &a.model).cmp(&(&b.date, &b.agent, &b.project, &b.model)));
         match format {
             ExportFormat::Json => serde_json::to_string_pretty(&rows).map_err(|error| error.to_string()),
             ExportFormat::Csv => {
                 let mut out = String::from(
-                    "date,project,model,input,output,cacheRead,cacheWrite5m,cacheWrite1h,totalTokens,estimatedCostUsd,messages\n",
+                    "date,project,model,input,output,cacheRead,cacheWrite5m,cacheWrite1h,totalTokens,estimatedCostUsd,messages,agent\n",
                 );
                 for row in rows {
                     let cost = row.estimated_cost_usd.map(|cost| format!("{cost:.6}")).unwrap_or_default();
                     out.push_str(&format!(
-                        "{},{},{},{},{},{},{},{},{},{},{}\n",
+                        "{},{},{},{},{},{},{},{},{},{},{},{}\n",
                         row.date,
                         csv_field(&row.project),
                         csv_field(&row.model),
@@ -1497,7 +1525,8 @@ impl UsageIndex {
                         row.cache_write_1h,
                         row.total_tokens,
                         cost,
-                        row.messages
+                        row.messages,
+                        csv_field(&row.agent)
                     ));
                 }
                 Ok(out)
@@ -1587,6 +1616,8 @@ struct ExportRow {
     total_tokens: u64,
     estimated_cost_usd: Option<f64>,
     messages: u64,
+    /// Last, so the columns of earlier exports keep their places.
+    agent: String,
 }
 
 #[cfg(test)]
@@ -1705,6 +1736,7 @@ mod tests {
             from: from.into(),
             to: to.into(),
             group,
+            ..Query::default()
         }
     }
 
@@ -1946,6 +1978,28 @@ mod tests {
         assert_eq!(report.total.usage.input, 2610);
         assert!(report.projects.iter().any(|project| project.name == "/tmp/demo"));
         assert_eq!(index.files(), 2);
+        assert_eq!(
+            index.overview(ms("2026-12-05T12:00:00Z"), &fixed(0)).files,
+            2,
+            "the other tool's file counts too"
+        );
+        index.set_hidden(["codex".to_string()]);
+        assert_eq!(
+            index.overview(ms("2026-12-05T12:00:00Z"), &fixed(0)).files,
+            1,
+            "a tool that is off is not counted"
+        );
+        index.set_hidden([]);
+        let only_codex = Query {
+            agent: Some("codex".into()),
+            ..query("2026-12-01", "2026-12-31", Grouping::Day)
+        };
+        let filtered = index.report(&only_codex, &fixed(0)).unwrap();
+        assert_eq!(filtered.total.usage.input, 2600);
+        assert_eq!(filtered.sources.len(), 1);
+        assert!(filtered.sessions.iter().all(|session| session.agent == "codex"));
+        let csv = index.export(&only_codex, ExportFormat::Csv, &fixed(0)).unwrap();
+        assert!(csv.lines().skip(1).all(|line| line.ends_with(",codex")), "{csv}");
 
         // The session went on: its file is read again as a whole and what it said before is replaced.
         codex_home(&temp, 5000);
@@ -2235,7 +2289,7 @@ mod tests {
         let q = query("2026-12-01", "2026-12-31", Grouping::Day);
         let csv = index.export(&q, ExportFormat::Csv, &fixed(0)).unwrap();
         assert!(csv.starts_with("date,project,model,"));
-        assert!(csv.contains("2026-12-04,D:\\plain,mystery-model,1,1,0,0,0,2,,1\n"));
+        assert!(csv.contains("2026-12-04,D:\\plain,mystery-model,1,1,0,0,0,2,,1,claude\n"));
         assert!(csv.contains(&format!("2026-12-05,\"D:\\a,\"\"b\"\"\nc\",{OPUS},15,2,0,0,0,17,")));
 
         let json = index.export(&q, ExportFormat::Json, &fixed(0)).unwrap();
@@ -2250,6 +2304,62 @@ mod tests {
         write_export(&file, &csv).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), csv);
         assert!(matches!(serde_json::from_str::<ExportFormat>("\"csv\""), Ok(ExportFormat::Csv)));
+    }
+
+    #[test]
+    fn filters_a_report_by_project_model_and_agent() {
+        let temp = Temp::new("filters");
+        write(
+            &temp.session("p", "s1"),
+            &[
+                record("m1", "2026-12-05T09:00:00Z", "D:\\a", OPUS, 100, 0),
+                record("m2", "2026-12-05T09:05:00Z", "D:\\b", "mystery-b", 50, 0),
+            ],
+        );
+        write(
+            &temp.session("p", "s2"),
+            &[record("m3", "2026-12-05T10:00:00Z", "D:\\a", OPUS, 10, 0)],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        let base = query("2026-12-01", "2026-12-31", Grouping::Day);
+        let with = |patch: fn(&mut Query)| {
+            let mut q = base.clone();
+            patch(&mut q);
+            index.report(&q, &fixed(0)).unwrap()
+        };
+        let all = with(|_| {});
+        let a = with(|q| q.project = Some("D:\\a".into()));
+        let b = with(|q| q.project = Some("D:\\b".into()));
+        assert_eq!((a.total.usage.input, b.total.usage.input), (110, 50));
+        assert_eq!(
+            a.total.usage.input + b.total.usage.input,
+            all.total.usage.input,
+            "the filtered parts add up to the whole"
+        );
+        assert_eq!((a.projects.len(), a.models.len(), a.session_count), (1, 1, 2));
+        assert_eq!(a.models[0].name, OPUS);
+
+        let mystery = with(|q| q.model = Some("mystery-b".into()));
+        assert_eq!((mystery.total.usage.input, mystery.session_count), (50, 1));
+        assert_eq!(mystery.sessions[0].session_id, "s1");
+        let both = with(|q| {
+            q.project = Some("D:\\a".into());
+            q.model = Some("mystery-b".into());
+        });
+        assert_eq!(both.total.messages, 0);
+        assert_eq!(with(|q| q.agent = Some("claude".into())).total, all.total);
+        assert_eq!(with(|q| q.agent = Some("codex".into())).total.messages, 0);
+
+        let only_b = Query {
+            project: Some("D:\\b".into()),
+            ..base.clone()
+        };
+        let csv = index.export(&only_b, ExportFormat::Csv, &fixed(0)).unwrap();
+        assert_eq!(csv.lines().count(), 2, "{csv}");
+        assert!(csv.contains("D:\\b,mystery-b,"));
+        let parsed: Query = serde_json::from_value(json!({"from": "2026-12-01", "to": "2026-12-31", "group": "day"})).unwrap();
+        assert_eq!(parsed, base, "a query without filters still reads");
     }
 
     #[test]
@@ -2281,7 +2391,7 @@ mod tests {
         let q = query("2026-12-01", "2026-12-31", Grouping::Day);
         let csv = index.export(&q, ExportFormat::Csv, &fixed(0)).unwrap();
         assert!(
-            csv.ends_with("\n2026-12-05,'=cmd|' /C calc'!A0,'@model,10,1,0,0,0,11,,1\n"),
+            csv.ends_with("\n2026-12-05,'=cmd|' /C calc'!A0,'@model,10,1,0,0,0,11,,1,claude\n"),
             "{csv}"
         );
         let json = index.export(&q, ExportFormat::Json, &fixed(0)).unwrap();
@@ -2303,6 +2413,7 @@ mod tests {
         index.update().unwrap();
         let report = index.report(&query("2026-12-05", "2026-12-05", Grouping::Day), &fixed(0)).unwrap();
         assert_eq!(report.sessions.len(), 20);
+        assert_eq!(report.session_count, 22);
         let ids: Vec<&str> = report.sessions.iter().take(3).map(|session| session.session_id.as_str()).collect();
         assert_eq!(ids, ["s22", "s21", "s20"]);
         assert_eq!(report.sessions[0].project, "D:\\p22");

@@ -5,11 +5,15 @@ export interface Totals { usage: Usage; cost: number | null; costPartial: boolea
 export interface Block { start: number; end: number; lastAt: number; usage: Usage; cost: number | null; costPartial: boolean; burnPerHour: number | null; projected: number | null } // unix ms
 export interface UsageOverview { today: Totals; week: Totals; month: Totals; calendarMonth: Totals; block: Block | null; firstAt: number | null; files: number; messages: number } // week = last 7 local days, month = last 30
 export type GroupBy = 'day' | 'week' | 'month';
-export interface UsageQuery { from: string; to: string; group: GroupBy } // local days "YYYY-MM-DD", inclusive
+export interface UsageQuery extends UsageFilters { from: string; to: string; group: GroupBy } // local days "YYYY-MM-DD", inclusive
+/** What a report is narrowed to: an agent id, a project cwd or a model id, as the breakdown tables name them. */
+export type FilterKind = 'agent' | 'project' | 'model';
+export type UsageFilters = Partial<Record<FilterKind, string>>;
+export const FILTER_KINDS: FilterKind[] = ['agent', 'project', 'model'];
 export interface Period { label: string; start: string; end: string; usage: Usage; cost: number | null; costPartial: boolean; messages: number }
 export interface Group { name: string; usage: Usage; cost: number | null; costPartial: boolean; messages: number; lastAt: number | null }
 export interface SessionUse { agent: string; sessionId: string; resumeCommand: string | null; project: string; usage: Usage; cost: number | null; costPartial: boolean; messages: number; firstAt: number; lastAt: number }
-export interface UsageReport { from: string; to: string; group: GroupBy; total: Totals; series: Period[]; projects: Group[]; models: Group[]; sources: Group[] /* name = provider id */; sessions: SessionUse[]; heatmap: { cost: number[][]; tokens: number[][] } } // heatmap[weekday 0=Mon][hour 0-23]
+export interface UsageReport { from: string; to: string; group: GroupBy; total: Totals; series: Period[]; projects: Group[]; models: Group[]; sources: Group[] /* name = provider id */; sessions: SessionUse[] /* the most expensive, cut */; sessionCount: number /* before the cut */; heatmap: { cost: number[][]; tokens: number[][] } } // heatmap[weekday 0=Mon][hour 0-23]
 export interface UsageProgress { running: boolean; filesDone: number; filesTotal: number; bytesDone: number; bytesTotal: number; indexedFiles: number; cacheBytes: number; updatedAt: number | null; error: string | null }
 export type ExportFormat = 'csv' | 'json';
 export interface UsageApi {
@@ -167,6 +171,22 @@ export function rankGroups<T extends { usage: Usage; cost: number | null }>(grou
 }
 
 /** Most expensive sessions first; sessions without a price sort by tokens after priced ones. */
+/** Narrows to `name`, or drops the filter when it already holds `name`. */
+export function toggleFilter(filters: UsageFilters, kind: FilterKind, name: string): UsageFilters {
+  const next = { ...filters };
+  if (next[kind] === name) delete next[kind];
+  else next[kind] = name;
+  return next;
+}
+
+/** The filters that are set, in table order. */
+export function activeFilters(filters: UsageFilters): { kind: FilterKind; name: string }[] {
+  return FILTER_KINDS.flatMap((kind) => {
+    const name = filters[kind];
+    return name ? [{ kind, name }] : [];
+  });
+}
+
 export function topSessions(sessions: SessionUse[], limit: number): SessionUse[] {
   return [...sessions]
     .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || metricValue(b, 'all') - metricValue(a, 'all'))

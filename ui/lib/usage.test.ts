@@ -3,7 +3,7 @@ import type { Usage } from './types';
 import {
   addDays, allowedGroups, blockState, buildQuery, bytesLabel, bytesOf, cacheHitRatio, cacheTokens, folderName, formatMetric, freshTokens, heatmapPeak, hourLabels, splitProject,
   localDay, parseDay, passFinished, pollDelay, presetRange, progressFraction, progressLabel, rangeDays, rankGroups, seriesAxis, seriesPeak, seriesStacks, shares,
-  shortId, topSessions, validateRange, type Block, type Period, type SessionUse, type UsageProgress,
+  activeFilters, shortId, toggleFilter, topSessions, validateRange, type Block, type Period, type SessionUse, type UsageProgress,
 } from './usage';
 
 const use = (patch: Partial<Usage> = {}): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, ...patch });
@@ -15,6 +15,23 @@ const progress = (patch: Partial<UsageProgress> = {}): UsageProgress => ({
 });
 const sessionUse = (sessionId: string, cost: number | null, output = 0): SessionUse => ({
   agent: 'claude', sessionId, resumeCommand: null, project: `/p/${sessionId}`, usage: use({ output }), cost, costPartial: false, messages: 1, firstAt: 0, lastAt: 0,
+});
+
+describe('usage filters', () => {
+  it('sets, replaces and drops a filter, and lists them in table order', () => {
+    const one = toggleFilter({}, 'project', 'D:\\a');
+    expect(one).toEqual({ project: 'D:\\a' });
+    expect(toggleFilter(one, 'project', 'D:\\b')).toEqual({ project: 'D:\\b' });
+    expect(toggleFilter(one, 'project', 'D:\\a')).toEqual({});
+    const both = toggleFilter(one, 'agent', 'codex');
+    expect(one).toEqual({ project: 'D:\\a' });
+    expect(activeFilters({ ...both, model: 'gpt-6' })).toEqual([
+      { kind: 'agent', name: 'codex' },
+      { kind: 'project', name: 'D:\\a' },
+      { kind: 'model', name: 'gpt-6' },
+    ]);
+    expect(activeFilters({ model: '' })).toEqual([]);
+  });
 });
 
 describe('usage ranges', () => {
