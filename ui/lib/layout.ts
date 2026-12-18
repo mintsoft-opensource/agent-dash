@@ -35,9 +35,20 @@ export interface Layout {
   detailTab: DetailTab;
   /** The agent chip above the session list; null is "All". */
   agentFilter: string | null;
+  /** The usage tab's range preset (a custom range is not kept), grouping and metric. */
+  usagePreset: UsagePreset;
+  usageGroup: UsageGroup;
+  usageMetric: UsageMetric;
 }
 
-export const DEFAULT_LAYOUT: Layout = { tab: 'sessions', listWidth: LIST_DEFAULT, selected: null, sort: 'started', reverse: false, collapsed: ['events'], detailTab: 'activity', agentFilter: null };
+export type UsagePreset = 'today' | '7d' | '30d';
+export type UsageGroup = 'day' | 'week' | 'month';
+export type UsageMetric = 'cost' | 'fresh' | 'all';
+const USAGE_PRESETS: UsagePreset[] = ['today', '7d', '30d'];
+const USAGE_GROUPS: UsageGroup[] = ['day', 'week', 'month'];
+const USAGE_METRICS: UsageMetric[] = ['cost', 'fresh', 'all'];
+
+export const DEFAULT_LAYOUT: Layout = { tab: 'sessions', listWidth: LIST_DEFAULT, selected: null, sort: 'started', reverse: false, collapsed: ['events'], detailTab: 'activity', agentFilter: null, usagePreset: '7d', usageGroup: 'day', usageMetric: 'cost' };
 
 export function clampListWidth(width: number): number {
   return Number.isFinite(width) ? Math.round(Math.max(LIST_MIN, Math.min(LIST_MAX, width))) : LIST_DEFAULT;
@@ -54,6 +65,9 @@ export function sanitizeLayout(input: unknown): Layout {
     collapsed: Array.isArray(raw.collapsed) ? [...new Set(raw.collapsed.filter((id): id is string => typeof id === 'string' && id.length <= 64))].slice(0, 64) : DEFAULT_LAYOUT.collapsed,
     detailTab: DETAIL_TABS.includes(raw.detailTab as DetailTab) ? (raw.detailTab as DetailTab) : DEFAULT_LAYOUT.detailTab,
     agentFilter: typeof raw.agentFilter === 'string' && /^[a-z0-9_-]{1,32}$/.test(raw.agentFilter) ? raw.agentFilter : null,
+    usagePreset: USAGE_PRESETS.includes(raw.usagePreset as UsagePreset) ? (raw.usagePreset as UsagePreset) : DEFAULT_LAYOUT.usagePreset,
+    usageGroup: USAGE_GROUPS.includes(raw.usageGroup as UsageGroup) ? (raw.usageGroup as UsageGroup) : DEFAULT_LAYOUT.usageGroup,
+    usageMetric: USAGE_METRICS.includes(raw.usageMetric as UsageMetric) ? (raw.usageMetric as UsageMetric) : DEFAULT_LAYOUT.usageMetric,
   };
 }
 

@@ -56,7 +56,7 @@ export function StatusStrip({ summary, overview, system, budgetTone = 'ok', budg
     { label: 'Today', value: today ? usd(today.cost, today.costPartial) : null, note: 'est.', title: budgetTitle ?? `Every session today, running or ended. ${ESTIMATE}`, tint: BUDGET_TEXT[budgetTone] },
     { label: 'Fresh', value: today ? tokens(freshTokens(today.usage)) : null, title: 'Input and output tokens today' },
     { label: 'Cache', value: today ? tokens(cacheTokens(today.usage)) : null, title: 'Cache read and cache write tokens today' },
-    { label: 'Burn', value: block?.burnPerHour != null ? `${usd(block.burnPerHour)}/h` : '—', title: block ? `Estimated cost per hour in the current 5-hour block (est. ${usd(block.cost, block.costPartial)} so far)` : 'No activity in the current 5-hour block' },
+    { label: 'Burn', value: block?.burnPerHour != null ? `${usd(block.burnPerHour)}/h` : '—', note: block?.burnPerHour != null ? 'est.' : undefined, title: block ? `Estimated cost per hour in the current 5-hour block (est. ${usd(block.cost, block.costPartial)} so far)` : 'No activity in the current 5-hour block' },
     { label: 'Running', value: tokens(summary.tokens), note: `est. ${usd(summary.cost, summary.costPartial)}`, title: `Tokens and estimated cost of the ${summary.total} running session${summary.total === 1 ? '' : 's'} since they started` },
   ];
   return (

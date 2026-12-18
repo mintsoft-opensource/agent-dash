@@ -376,8 +376,8 @@ describe('turn tape', () => {
 describe('layout', () => {
   it('keeps valid values and replaces the rest', () => {
     expect(sanitizeLayout(null)).toEqual(DEFAULT_LAYOUT);
-    expect(sanitizeLayout({ tab: 'usage', listWidth: 400.4, selected: 'codex:s-1', sort: 'cost', reverse: true, collapsed: ['recent', 'recent', 7], detailTab: 'cost', agentFilter: 'codex' })).toEqual({ tab: 'usage', listWidth: 400, selected: 'codex:s-1', sort: 'cost', reverse: true, collapsed: ['recent'], detailTab: 'cost', agentFilter: 'codex' });
-    expect(sanitizeLayout({ tab: 'nope', listWidth: 'wide', selected: 4, sort: 'x', reverse: 'yes', collapsed: 'all', detailTab: 'files', agentFilter: 'Not An Id!' })).toEqual(DEFAULT_LAYOUT);
+    expect(sanitizeLayout({ tab: 'usage', listWidth: 400.4, selected: 'codex:s-1', sort: 'cost', reverse: true, collapsed: ['recent', 'recent', 7], detailTab: 'cost', agentFilter: 'codex', usagePreset: '30d', usageGroup: 'week', usageMetric: 'all' })).toEqual({ tab: 'usage', listWidth: 400, selected: 'codex:s-1', sort: 'cost', reverse: true, collapsed: ['recent'], detailTab: 'cost', agentFilter: 'codex', usagePreset: '30d', usageGroup: 'week', usageMetric: 'all' });
+    expect(sanitizeLayout({ tab: 'nope', listWidth: 'wide', selected: 4, sort: 'x', reverse: 'yes', collapsed: 'all', detailTab: 'files', agentFilter: 'Not An Id!', usagePreset: 'custom', usageGroup: 'year', usageMetric: 42 })).toEqual(DEFAULT_LAYOUT);
   });
 
   it('steps through the detail tabs and wraps around', () => {

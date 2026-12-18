@@ -107,6 +107,7 @@ fn main() {
             from: "2020-01-01".into(),
             to: "2099-12-31".into(),
             group: Grouping::Month,
+            ..Query::default()
         };
         if let Ok(report) = index.report(&query, &local_time) {
             for source in &report.sources {

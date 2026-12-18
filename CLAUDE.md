@@ -18,7 +18,7 @@
 | `crates/core/src/stats.rs` | `Stats` → `SessionStats`(세션 상세가 쓰는 파생 값 전부: 현재 턴, 5분 bucket 활동·context 시리즈, 모델별 비용과 적용 단가, 비용 속도) |
 | `crates/core/src/monitor.rs` | provider들의 `discover` + 세션별 `Reader` → `Snapshot`. 세션의 `agent`는 provider id, `key`는 `<agent>:<session id>`, 도구가 상태를 기록하지 않으면 `status_inferred`. `Snapshot.providers`에 found·data_dir·enabled·세션 수. 꺼진 provider(`set_disabled`)는 읽지 않는다. `extension_sources()`로 스킬 목록을 락 밖에서 읽는다 |
 | `crates/core/src/pricing.rs` | 모델별 API 단가: Claude(캐시 쓰기 5분 1.25배·1시간 2배, 캐시 읽기는 모델별), OpenAI·Gemini(캐시 쓰기 없음, long-context 구간은 모델 id에 `[long]`을 붙여 따로 센다: `tiered_model`), `price_table`·`price_row`. 사용자 단가(`Prices`, `customize`로 검증)는 프로세스 전역 `CUSTOM`에 있고 `prefs.json`의 `prices`에 저장된다. 테스트는 map을 받는 `row_in`·`table_in`을 쓴다 |
-| `crates/core/src/usage.rs` | 사용량 인덱스. 켜진 provider의 모든 세션을 증분으로 읽어 (15분 UTC 슬롯, 세션, cwd, 모델, source) bucket으로 저장. 세션은 `(source, session)`으로 묶고 `agent`·`resume_command`를 붙인다. 개요·기간 리포트·heatmap·CSV/JSON export·스킬/에이전트 호출 횟수 |
+| `crates/core/src/usage.rs` | 사용량 인덱스. 켜진 provider의 모든 세션을 증분으로 읽어 (15분 UTC 슬롯, 세션, cwd, 모델, source) bucket으로 저장. 세션은 `(source, session)`으로 묶고 `agent`·`resume_command`를 붙인다. 개요·기간 리포트(`Query`의 agent·project·model 필터는 리포트에 보이는 이름과 같은 값, 비면 `(unknown)`)·heatmap·CSV/JSON export(열은 뒤에만 붙인다)·스킬/에이전트 호출 횟수 |
 | `crates/core/src/recent.rs` | 끝난 세션 목록: Claude Code는 `history.jsonl`(제목은 transcript 끝 256KB에서만 찾는다), 다른 도구는 provider의 `archive()` |
 | `crates/core/src/system.rs` | `sysinfo` 샘플러: CPU·메모리·swap·디스크·네트워크 + 세션 프로세스 트리별 CPU·메모리(세션 `key`로 구분, pid가 없는 세션은 없음) |
 | `crates/core/src/store.rs` | 앱 자체 JSON 파일(환경설정, 창 위치) 읽기·쓰기. 앱 데이터 폴더 전용 |

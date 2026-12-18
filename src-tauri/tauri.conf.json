@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "agent-dash",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "com.mintsoft.agentdash",
   "build": {
     "frontendDist": "../ui/out",
@@ -32,8 +32,8 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
-    "shortDescription": "Dashboard for Claude Code sessions",
-    "longDescription": "A cross-platform desktop dashboard for local Claude Code sessions: status, tokens, estimated cost, timelines, and the skills and agents they load.",
+    "shortDescription": "Dashboard for local AI coding agent sessions",
+    "longDescription": "A cross-platform desktop dashboard for the sessions of local AI coding agents (Claude Code, Codex CLI, Gemini CLI and more): status, tokens, estimated cost, usage reports, system load, and the skills and agents they load.",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "linux": { "deb": { "depends": [] } }
   }
