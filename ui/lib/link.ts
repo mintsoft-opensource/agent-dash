@@ -1,10 +1,10 @@
 import { MAX_EVENTS, diffSessions, type SessionEvent } from './events';
 import type { ExtensionUse } from './extensions';
-import { enabledNotices, mutedReason, watchSessions, type Notice, type Watches } from './notify';
+import type { BudgetStatus, NotifyPrefs } from './notify';
 import { getSettings } from './settings';
 import { pushSample, type SystemSample } from './system';
 import { trackTapes, type Tapes } from './tape';
-import type { AppInfo, AppLinkId, CustomPrice, Extension, LinkStatus, OpenTarget, PriceRow, RecentSession, SessionDetailData, Snapshot, TrashItem, WindowPrefs } from './types';
+import type { AppInfo, AppLinkId, CustomPrice, EndedDetail, Extension, LinkStatus, OpenTarget, PriceRow, RecentSession, SessionDetailData, Snapshot, TrashItem, WindowPrefs } from './types';
 import type { ExportFormat, UsageApi, UsageOverview, UsageProgress, UsageQuery, UsageReport } from './usage';
 
 export interface LinkState {
@@ -18,11 +18,13 @@ export interface LinkState {
   system: SystemSample[];
   /** Unix ms until which notifications are paused; 0 when they are not. */
   pausedUntil: number;
-  /** A session picked outside the page (the tray menu), with the time it was picked. */
+  /** A session picked outside the page (the tray menu or a notification), with the time it was picked. */
   focus: { key: string; at: number } | null;
+  /** The budgets that are set, as Rust measured them; null until it answered. */
+  budget: BudgetStatus | null;
 }
 
-const initialState: LinkState = { status: 'connecting', error: null, snapshot: null, tapes: new Map(), events: [], system: [], pausedUntil: 0, focus: null };
+const initialState: LinkState = { status: 'connecting', error: null, snapshot: null, tapes: new Map(), events: [], system: [], pausedUntil: 0, focus: null, budget: null };
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
@@ -34,7 +36,6 @@ export class AgentLink {
   private state: LinkState = initialState;
   private unlisten: (() => void) | null = null;
   private closed = false;
-  private watches: Watches | null = null;
 
   constructor() {
     void this.start();
@@ -53,16 +54,8 @@ export class AgentLink {
   }
 
   private receive(snapshot: Snapshot) {
-    const settings = getSettings();
     const previous = this.state.snapshot;
     const fresh = diffSessions(previous?.sessions ?? null, snapshot.sessions, snapshot.at);
-    const watched = watchSessions(this.watches, snapshot.sessions, snapshot.at, {
-      minBusyMs: settings.minBusySec * 1000,
-      errorStreak: settings.errorStreak,
-      costThreshold: settings.notifyCost ? settings.costThreshold : 0,
-    });
-    this.watches = watched.watches;
-    this.announce(watched.notices);
     this.update({
       snapshot,
       tapes: trackTapes(this.state.tapes, snapshot.sessions, snapshot.at),
@@ -70,15 +63,6 @@ export class AgentLink {
       status: 'online',
       error: null,
     });
-  }
-
-  /** Sends the notices whose kind is switched on, unless notifications are paused or it is quiet hours. */
-  announce(notices: Notice[]) {
-    const settings = getSettings();
-    const wanted = enabledNotices(notices, settings);
-    if (wanted.length === 0 || mutedReason(settings, new Date(), this.state.pausedUntil)) return;
-    wanted.forEach((notice) => void sendNotice(notice));
-    if (settings.chime) playChime();
   }
 
   private async start() {
@@ -89,11 +73,17 @@ export class AgentLink {
         listen<SystemSample | null>('system', ({ payload }) => this.update({ system: payload ? pushSample(this.state.system, payload) : [] })),
         listen<number>('notifications-paused', ({ payload }) => this.update({ pausedUntil: payload })),
         listen<string>('select-session', ({ payload }) => this.update({ focus: { key: payload, at: Date.now() } })),
+        // Rust sent desktop notifications; the tone is the page's own.
+        listen<number>('notified', () => {
+          if (getSettings().chime) playChime();
+        }),
+        listen<BudgetStatus>('budget', ({ payload }) => this.update({ budget: payload })),
       ]);
       const unlisten = () => stops.forEach((stop) => stop());
       if (this.closed) unlisten();
       else this.unlisten = unlisten;
       void this.info().then((info) => this.update({ pausedUntil: info.pausedUntil }), () => {});
+      void this.budgetStatus().then((budget) => this.update({ budget }), () => {});
     } catch (error) {
       this.update({ status: 'offline', error: String(error) });
     }
@@ -114,6 +104,11 @@ export class AgentLink {
   /** Ended sessions from the prompt history; the query is matched in Rust. */
   recent = (query: string) => call<RecentSession[]>('recent_sessions', { query });
   openRecent = (key: string) => call<void>('open_recent', { key });
+  /** Stats, subagents and timeline of an ended session, read once from its file; the key is looked up in Rust. */
+  recentDetail = (key: string) => call<EndedDetail>('recent_detail', { key });
+  /** Hands the notification and budget settings to Rust, which decides notifications on its refresh loop. */
+  setNotifyPrefs = (prefs: NotifyPrefs) => call<NotifyPrefs>('set_notify_prefs', { prefs });
+  budgetStatus = () => call<BudgetStatus>('budget_status');
   /** Skill and subagent calls of the last 30 days, from the usage index. */
   toolUses = () => call<ExtensionUse[]>('usage_tool_uses');
 
@@ -153,15 +148,6 @@ export class AgentLink {
     this.closed = true;
     this.unlisten?.();
   }
-}
-
-async function sendNotice(notice: Notice): Promise<void> {
-  try {
-    const api = await import('@tauri-apps/plugin-notification');
-    let granted = await api.isPermissionGranted();
-    if (!granted) granted = (await api.requestPermission()) === 'granted';
-    if (granted) api.sendNotification({ title: notice.title, body: notice.body });
-  } catch {}
 }
 
 /** Two short notes from the page itself. The system's own notification sound is the operating system's setting. */

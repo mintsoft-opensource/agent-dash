@@ -1,3 +1,4 @@
+import type { AgentBudget } from './notify';
 import { readStored } from './storage';
 
 export type Theme = 'phosphor' | 'amber' | 'matrix';
@@ -42,6 +43,8 @@ export interface Settings {
   budgetMonthly: number;
   /** Percent of a budget from which the cost is shown as a warning. */
   budgetWarnPercent: number;
+  /** Budgets for one agent CLI, by agent id. */
+  agentBudgets: Record<string, AgentBudget>;
   /** Sample CPU, memory, disks, network and the agents' processes on every refresh. */
   systemSampling: boolean;
   /** Show the CPU, memory and network strip on the Sessions tab. */
@@ -92,6 +95,7 @@ export const DEFAULT_SETTINGS: Settings = {
   budgetDaily: 0,
   budgetMonthly: 0,
   budgetWarnPercent: 75,
+  agentBudgets: {},
   systemSampling: true,
   systemStrip: true,
 };
@@ -101,6 +105,21 @@ export function money(value: unknown, fallback: number): number {
   const amount = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
   if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) return fallback;
   return Math.min(MAX_MONEY, Math.round(amount * 100) / 100);
+}
+
+const AGENT_ID = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/** The budgets of single agents: amounts as `money` takes them; an agent with neither budget is left out. */
+export function agentBudgets(input: unknown): Record<string, AgentBudget> {
+  const budgets: Record<string, AgentBudget> = {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return budgets;
+  for (const [agent, value] of Object.entries(input as Record<string, unknown>)) {
+    if (!AGENT_ID.test(agent) || !value || typeof value !== 'object') continue;
+    const raw = value as Partial<Record<keyof AgentBudget, unknown>>;
+    const budget = { daily: money(raw.daily, 0), monthly: money(raw.monthly, 0) };
+    if (budget.daily > 0 || budget.monthly > 0) budgets[agent] = budget;
+  }
+  return budgets;
 }
 
 export function sanitize(input: unknown): Settings {
@@ -134,6 +153,7 @@ export function sanitize(input: unknown): Settings {
     budgetDaily: money(raw.budgetDaily, base.budgetDaily),
     budgetMonthly: money(raw.budgetMonthly, base.budgetMonthly),
     budgetWarnPercent: pick(raw.budgetWarnPercent, BUDGET_WARN_PERCENTS, base.budgetWarnPercent),
+    agentBudgets: agentBudgets(raw.agentBudgets),
     systemSampling: flag(raw.systemSampling, base.systemSampling),
     systemStrip: flag(raw.systemStrip, base.systemStrip),
   };

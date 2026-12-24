@@ -206,6 +206,30 @@ pub fn ids() -> Vec<&'static str> {
     all(None).iter().map(|provider| provider.id()).collect()
 }
 
+/// The product name of an agent CLI, as `ui/lib/agents.ts` writes it; an id the app has no name for is returned as it is.
+pub fn label(id: &str) -> &str {
+    match id {
+        "claude" => "Claude Code",
+        "codex" => "Codex CLI",
+        "qwen" => "Qwen Code",
+        "gemini" => "Gemini CLI",
+        "cline" => "Cline CLI",
+        "copilot" => "Copilot CLI",
+        "droid" => "Factory Droid",
+        "roo" => "Roo Code CLI",
+        "continue" => "Continue CLI",
+        "kiro" => "Kiro CLI",
+        "cursor" => "Cursor CLI",
+        "goose" => "Goose",
+        "crush" => "Crush",
+        "opencode" => "opencode",
+        "pi" => "pi",
+        "amp" => "Amp",
+        "aider" => "Aider",
+        other => other,
+    }
+}
+
 /// The key of a session across providers: `claude:<session id>`.
 pub fn session_key(provider: &str, session_id: &str) -> String {
     format!("{provider}:{session_id}")
@@ -227,6 +251,18 @@ pub(crate) fn tool_dir(variable: &str, fallback: &[&str]) -> Option<PathBuf> {
             let mut dir = home()?;
             dir.extend(fallback);
             Some(dir)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn labels_match_the_page() {
+        let page = include_str!("../../../../ui/lib/agents.ts");
+        for id in super::ids() {
+            let entry = format!("{{ id: '{id}', label: '{}'", super::label(id));
+            assert!(page.contains(&entry), "{id}: ui/lib/agents.ts has no `{entry}`");
         }
     }
 }

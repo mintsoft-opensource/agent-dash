@@ -1,19 +1,19 @@
 'use client';
 
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { budgetLines, budgetText } from '@/lib/budget';
 import { agentLabel } from '@/lib/agents';
 import { sentence, usd } from '@/lib/format';
 import { playChime, type AgentLink } from '@/lib/link';
+import type { BudgetStatus } from '@/lib/notify';
 import { ACCENTS, APPEARANCES, BUDGET_WARN_PERCENTS, DENSITIES, ERROR_STREAKS, FONT_SCALES, INTERVALS, MIN_BUSY_SECONDS, THEMES, money, resetSettings, type Settings } from '@/lib/settings';
 import type { AppInfo, AppLinkId, PriceRow, ProviderInfo } from '@/lib/types';
 import { checkForUpdate, type UpdateCheck } from '@/lib/update';
-import { bytesLabel, hourMinute, localDay, progressLabel, type UsageOverview, type UsageProgress } from '@/lib/usage';
+import { bytesLabel, hourMinute, progressLabel, type UsageOverview, type UsageProgress } from '@/lib/usage';
 import { AgentGlyph } from './icons';
 import { MiddleEllipsis } from './MiddleEllipsis';
 import { PriceTable } from './PriceTable';
 import type { ToastInput } from './Toasts';
-import { Dialog, Segmented, SkeletonRows, Switch, button, cx, fieldInput } from './ui';
+import { Dialog, Segmented, SkeletonRows, Switch, button, cx, dataHead, fieldInput } from './ui';
 
 interface Props {
   link: AgentLink | null;
@@ -22,6 +22,8 @@ interface Props {
   settings: Settings;
   /** Today's and this month's estimated cost, for the budget section. */
   overview: UsageOverview | null;
+  /** The budgets as Rust measured them; null until it answered. */
+  budget: BudgetStatus | null;
   pausedUntil: number;
   onChange: (patch: Partial<Settings>) => void;
   onToast: (toast: ToastInput) => void;
@@ -104,7 +106,7 @@ function MoneyField({ value, label, onCommit }: { value: number; label: string; 
   );
 }
 
-export function SettingsDialog({ link, providers, settings, overview, pausedUntil, onChange, onToast, onClose, start = 'general' }: Props) {
+export function SettingsDialog({ link, providers, settings, overview, budget, pausedUntil, onChange, onToast, onClose, start = 'general' }: Props) {
   const [section, setSection] = useState<SectionId>(start);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -210,7 +212,13 @@ export function SettingsDialog({ link, providers, settings, overview, pausedUnti
   const agentEnabled = (provider: ProviderInfo) => (info ? !info.prefs.disabledAgents.includes(provider.id) : provider.enabled);
 
   const paused = pausedUntil > Date.now();
-  const lines = budgetLines(overview, settings, localDay(new Date()));
+  const lines = budget?.lines ?? [];
+  /** Agents with a budget, and the others this computer has, for the per-tool budgets. */
+  const budgetAgents = [...new Set([...Object.keys(settings.agentBudgets), ...(providers ?? []).filter((provider) => provider.found && agentEnabled(provider)).map((provider) => provider.id)])];
+  const setAgentBudget = (agent: string, patch: Partial<{ daily: number; monthly: number }>) => {
+    const before = settings.agentBudgets[agent] ?? { daily: 0, monthly: 0 };
+    onChange({ agentBudgets: { ...settings.agentBudgets, [agent]: { ...before, ...patch } } });
+  };
   const noTray = info ? !info.tray : false;
   const noApp = !link || !info;
 
@@ -349,6 +357,30 @@ export function SettingsDialog({ link, providers, settings, overview, pausedUnti
               <Row label="Monthly" hint="For the calendar month. 0 means no monthly budget.">
                 <MoneyField value={settings.budgetMonthly} label="Monthly budget in dollars" onCommit={(budgetMonthly) => onChange({ budgetMonthly })} />
               </Row>
+              <Row label="Per tool" hint="Budgets for one agent CLI, next to the ones above. 0 means none.">
+                {budgetAgents.length === 0 ? (
+                  <span className="text-xs text-muted">{providers ? 'No agent CLI was found on this computer.' : 'Waiting for the first snapshot.'}</span>
+                ) : (
+                  <div className="grid w-full max-w-[460px] grid-cols-[18px_minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1.5">
+                    <span />
+                    <span />
+                    <span className={dataHead}>Daily</span>
+                    <span className={dataHead}>Monthly</span>
+                    {budgetAgents.map((agent) => {
+                      const set = settings.agentBudgets[agent] ?? { daily: 0, monthly: 0 };
+                      const spend = overview?.agents.find((item) => item.agent === agent);
+                      return (
+                        <div key={agent} className="contents">
+                          <AgentGlyph agent={agent} size={16} />
+                          <span className="min-w-0 truncate text-sm" title={spend ? `Today est. ${usd(spend.today.cost, spend.today.costPartial)} · this month est. ${usd(spend.calendarMonth.cost, spend.calendarMonth.costPartial)}` : 'No usage this month'}>{agentLabel(agent)}</span>
+                          <MoneyField value={set.daily} label={`Daily budget for ${agentLabel(agent)} in dollars`} onCommit={(daily) => setAgentBudget(agent, { daily })} />
+                          <MoneyField value={set.monthly} label={`Monthly budget for ${agentLabel(agent)} in dollars`} onCommit={(monthly) => setAgentBudget(agent, { monthly })} />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Row>
               <Row label="Warn at" hint="From this share of a budget Today on the Sessions tab turns amber; at the budget it turns red.">
                 <Choice value={settings.budgetWarnPercent} options={BUDGET_WARN_PERCENTS} label={(percent) => `${percent}%`} onPick={(budgetWarnPercent) => onChange({ budgetWarnPercent })} />
               </Row>
@@ -357,7 +389,7 @@ export function SettingsDialog({ link, providers, settings, overview, pausedUnti
                   <div className="grid gap-1 text-xs tabular-nums select-text">
                     {lines.length === 0 && <span className="text-muted">No budget is set. Today est. {usd(overview.today.cost, overview.today.costPartial)} · this month est. {usd(overview.calendarMonth.cost, overview.calendarMonth.costPartial)}</span>}
                     {lines.map((line) => (
-                      <span key={line.period} className={line.level === 'crit' ? 'text-red' : line.level === 'warn' ? 'text-amber' : undefined}>{budgetText(line)}</span>
+                      <span key={`${line.agent ?? ''}:${line.period}`} className={line.level === 'crit' ? 'text-red' : line.level === 'warn' ? 'text-amber' : undefined}>{line.text}</span>
                     ))}
                   </div>
                 ) : (

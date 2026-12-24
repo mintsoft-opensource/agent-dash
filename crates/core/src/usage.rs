@@ -153,7 +153,7 @@ pub struct Block {
     pub projected: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
     pub today: Totals,
@@ -167,6 +167,17 @@ pub struct Overview {
     pub first_at: Option<u64>,
     pub files: usize,
     pub messages: u64,
+    /// Today and month to date of every agent CLI with usage this month, most expensive first: what a budget for one
+    /// tool is checked against.
+    pub agents: Vec<AgentSpend>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSpend {
+    pub agent: String,
+    pub today: Totals,
+    pub calendar_month: Totals,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -238,6 +249,30 @@ pub struct Report {
     /// Every session in the range, before `sessions` was cut.
     pub session_count: usize,
     pub heatmap: Heatmap,
+    /// The same filters over the days just before the range, as many as it has.
+    pub previous: Comparison,
+}
+
+/// The range before a report's, for "12% more than the 7 days before".
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comparison {
+    pub from: String,
+    pub to: String,
+    pub total: Totals,
+    /// The range's cost over the previous one's, minus 1: 0.12 is 12% more. `None` when either cost is unknown or the
+    /// previous one is 0, since a share of nothing means nothing.
+    pub cost_change: Option<f64>,
+    /// The same for all tokens.
+    pub token_change: Option<f64>,
+}
+
+/// `now / before - 1`, or `None` when there is nothing to compare with.
+fn change(now: Option<f64>, before: Option<f64>) -> Option<f64> {
+    match (now, before) {
+        (Some(now), Some(before)) if before > 0.0 && now.is_finite() && before.is_finite() => Some(now / before - 1.0),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1290,6 +1325,7 @@ impl UsageIndex {
         let month_start = today_date.with_day(1).map_or(today, day_of);
         let (mut day, mut week, mut month, mut calendar, mut all) =
             (Acc::default(), Acc::default(), Acc::default(), Acc::default(), Acc::default());
+        let mut agents: HashMap<u32, (Acc, Acc)> = HashMap::new();
         for (key, cell) in self.each() {
             all.add(key, cell);
             let local = zone(key.at()).day;
@@ -1307,8 +1343,28 @@ impl UsageIndex {
             }
             if local >= month_start {
                 calendar.add(key, cell);
+                let agent = agents.entry(key.source).or_default();
+                agent.1.add(key, cell);
+                if local == today {
+                    agent.0.add(key, cell);
+                }
             }
         }
+        let mut agents: Vec<AgentSpend> = agents
+            .into_iter()
+            .map(|(source, (today, month))| AgentSpend {
+                agent: self.name(source, SOURCE).to_string(),
+                today: today.totals(&self.strings),
+                calendar_month: month.totals(&self.strings),
+            })
+            .collect();
+        agents.sort_by(|a, b| {
+            by_cost(
+                (a.calendar_month.cost, &a.calendar_month.usage),
+                (b.calendar_month.cost, &b.calendar_month.usage),
+            )
+            .then_with(|| a.agent.cmp(&b.agent))
+        });
         Overview {
             today: day.totals(&self.strings),
             week: week.totals(&self.strings),
@@ -1318,6 +1374,7 @@ impl UsageIndex {
             first_at: all.first,
             files: self.shown_files(),
             messages: all.messages,
+            agents,
         }
     }
 
@@ -1375,9 +1432,18 @@ impl UsageIndex {
             cost: [[0.0; 24]; 7],
             tokens: [[0; 24]; 7],
         };
+        let before = (from - (to - from + 1), from - 1);
+        let mut previous = Acc::default();
         for (key, cell) in self.each() {
             let local = zone(key.at());
-            if !(from..=to).contains(&local.day) || !self.matches(query, key) {
+            if !self.matches(query, key) {
+                continue;
+            }
+            if (before.0..=before.1).contains(&local.day) {
+                previous.add(key, cell);
+                continue;
+            }
+            if !(from..=to).contains(&local.day) {
                 continue;
             }
             total.add(key, cell);
@@ -1431,11 +1497,12 @@ impl UsageIndex {
         top.sort_by(|a, b| by_cost((a.cost, &a.usage), (b.cost, &b.usage)).then_with(|| a.session_id.cmp(&b.session_id)));
         let session_count = top.len();
         top.truncate(TOP_SESSIONS);
+        let (total, previous) = (total.totals(strings), previous.totals(strings));
         Ok(Report {
             from: query.from.clone(),
             to: query.to.clone(),
             group: query.group,
-            total: total.totals(strings),
+            total: total.clone(),
             series: periods
                 .into_iter()
                 .zip(series)
@@ -1458,6 +1525,13 @@ impl UsageIndex {
             sessions: top,
             session_count,
             heatmap,
+            previous: Comparison {
+                from: date_of(before.0).format("%Y-%m-%d").to_string(),
+                to: date_of(before.1).format("%Y-%m-%d").to_string(),
+                cost_change: change(total.cost, previous.cost),
+                token_change: change(Some(total.usage.total() as f64), Some(previous.usage.total() as f64)),
+                total: previous,
+            },
         })
     }
 
@@ -2052,6 +2126,10 @@ mod tests {
         assert_eq!(overview.messages, 5);
         assert_eq!(overview.files, 1);
         assert_eq!(overview.first_at, Some(ms("2026-10-01T00:00:00Z")));
+        assert_eq!(overview.agents.len(), 1, "one agent with usage this month");
+        let claude = &overview.agents[0];
+        assert_eq!(claude.agent, "claude");
+        assert_eq!((claude.today.usage.input, claude.calendar_month.usage.input), (1, 1 + 2 + 4));
         assert!(!overview.month.cost_partial);
 
         let utc = index.overview(now, &fixed(0));
@@ -2304,6 +2382,60 @@ mod tests {
         write_export(&file, &csv).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), csv);
         assert!(matches!(serde_json::from_str::<ExportFormat>("\"csv\""), Ok(ExportFormat::Csv)));
+    }
+
+    #[test]
+    fn compares_a_range_with_the_same_number_of_days_before_it() {
+        let temp = Temp::new("previous");
+        write(
+            &temp.session("p", "s1"),
+            &[
+                // Before the 7 days of the previous range: counted nowhere.
+                record("m0", "2026-11-20T09:00:00Z", "D:\\a", OPUS, 1000, 0),
+                // The previous range, 2026-11-24 ..= 2026-11-30.
+                record("m1", "2026-11-24T09:00:00Z", "D:\\a", OPUS, 100, 0),
+                record("m2", "2026-11-30T23:00:00Z", "D:\\b", OPUS, 100, 0),
+                // The range itself.
+                record("m3", "2026-12-01T09:00:00Z", "D:\\a", OPUS, 300, 0),
+                record("m4", "2026-12-07T09:00:00Z", "D:\\a", OPUS, 0, 0),
+            ],
+        );
+        let mut index = temp.index();
+        index.update().unwrap();
+        let report = index.report(&query("2026-12-01", "2026-12-07", Grouping::Day), &fixed(0)).unwrap();
+        let previous = &report.previous;
+        assert_eq!((previous.from.as_str(), previous.to.as_str()), ("2026-11-24", "2026-11-30"));
+        assert_eq!((report.total.usage.input, previous.total.usage.input), (300, 200));
+        assert!(
+            (previous.token_change.unwrap() - 0.5).abs() < 1e-9,
+            "300 tokens against 200 is 50% more"
+        );
+        assert!(
+            (previous.cost_change.unwrap() - 0.5).abs() < 1e-9,
+            "one model, so the cost changes as the tokens do"
+        );
+        assert!(
+            report
+                .series
+                .iter()
+                .all(|period| period.start >= day_of(NaiveDate::from_ymd_opt(2026, 12, 1).unwrap()))
+        );
+
+        let filtered = Query {
+            project: Some("D:\\a".into()),
+            ..query("2026-12-01", "2026-12-07", Grouping::Day)
+        };
+        let filtered = index.report(&filtered, &fixed(0)).unwrap();
+        assert_eq!(filtered.previous.total.usage.input, 100, "the previous range follows the filters");
+
+        let empty = index.report(&query("2026-11-01", "2026-11-03", Grouping::Day), &fixed(0)).unwrap();
+        assert_eq!(
+            (empty.previous.cost_change, empty.previous.token_change),
+            (None, None),
+            "nothing before to compare with"
+        );
+        assert_eq!(change(Some(1.0), Some(0.0)), None);
+        assert_eq!(change(None, Some(2.0)), None);
     }
 
     #[test]

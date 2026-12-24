@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { budgetLevel, budgetLines, budgetNotices, budgetText, worstLevel } from './budget';
-import { enabledNotices, inQuietHours, minutesOf, mutedReason, watchSessions } from './notify';
-import { DEFAULT_SETTINGS, MAX_MONEY, money, sanitize } from './settings';
+import { budgetTitle, notifyPrefs } from './notify';
+import { DEFAULT_SETTINGS, MAX_MONEY, agentBudgets, money, sanitize } from './settings';
 import { readStored, type KeyValueStore } from './storage';
 import type { Session } from './types';
 import { compareVersions, parseVersion, readRelease } from './update';
@@ -71,104 +70,29 @@ describe('settings', () => {
 
 });
 
-describe('notification rules', () => {
-  const at = 1_000_000;
-
-  it('notifies once when the error streak reaches the threshold', () => {
-    const first = watchSessions(null, [session('a', { errorStreak: 5 }), session('b', { errorStreak: 1 })], at);
-    expect(first.notices).toEqual([]);
-    const second = watchSessions(first.watches, [session('a', { errorStreak: 6 }), session('b', { errorStreak: 3 })], at + 2000);
-    expect(second.notices.map((notice) => [notice.kind, notice.key, notice.title])).toEqual([['errors', 'claude:b', 'b: 3 tool calls failed in a row']]);
-    const third = watchSessions(second.watches, [session('a', { errorStreak: 0 }), session('b', { errorStreak: 4 })], at + 4000);
-    expect(third.notices).toEqual([]);
-    const again = watchSessions(third.watches, [session('a', { errorStreak: 5 }), session('b', { errorStreak: 4 })], at + 6000, { errorStreak: 5 });
-    expect(again.notices.map((notice) => notice.key)).toEqual(['claude:a']);
+describe('notification settings for Rust', () => {
+  it('keeps the budgets of single agents that have an amount', () => {
+    expect(agentBudgets({ codex: { daily: '5', monthly: 100.004 }, qwen: { daily: 0, monthly: 0 }, 'Bad Id': { daily: 1 }, gemini: 'x' })).toEqual({ codex: { daily: 5, monthly: 100 } });
+    expect(agentBudgets(null)).toEqual({});
+    expect(agentBudgets([1])).toEqual({});
+    expect(agentBudgets({ codex: { daily: -1, monthly: 3 } })).toEqual({ codex: { daily: 0, monthly: 3 } });
+    expect(sanitize({ agentBudgets: { codex: { monthly: 20 } } }).agentBudgets).toEqual({ codex: { daily: 0, monthly: 20 } });
   });
 
-  it('notifies when a session crosses the cost threshold while it is watched', () => {
-    const first = watchSessions(null, [session('a', { cost: 4 }), session('rich', { cost: 90 })], at, { costThreshold: 5 });
-    const second = watchSessions(first.watches, [session('a', { cost: 5.2 }), session('rich', { cost: 95 }), session('resumed', { cost: 40 })], at + 2000, { costThreshold: 5 });
-    expect(second.notices.map((notice) => [notice.kind, notice.key])).toEqual([['cost', 'claude:a']]);
-    expect(second.notices[0].title).toBe('a passed est. $5.00');
-    expect(watchSessions(second.watches, [session('a', { cost: 9 })], at + 4000, { costThreshold: 5 }).notices).toEqual([]);
-    expect(watchSessions(first.watches, [session('a', { cost: 500 })], at + 2000).notices).toEqual([]);
+  it('hands over exactly what Rust decides with', () => {
+    const prefs = notifyPrefs({ ...DEFAULT_SETTINGS, notifyErrors: true, agentBudgets: { codex: { daily: 1, monthly: 0 } } });
+    expect(Object.keys(prefs).sort()).toEqual(
+      ['agentBudgets', 'budgetDaily', 'budgetMonthly', 'budgetWarnPercent', 'costThreshold', 'errorStreak', 'minBusySec', 'notifyBudget', 'notifyCost', 'notifyErrors', 'notifyFinished', 'notifyWaiting', 'quietFrom', 'quietHours', 'quietTo'],
+    );
+    expect(prefs.notifyErrors).toBe(true);
+    expect(prefs.agentBudgets).toEqual({ codex: { daily: 1, monthly: 0 } });
   });
 
-  it('uses the chosen minimum working time for finished turns', () => {
-    const start = watchSessions(null, [session('a')], at);
-    const working = watchSessions(start.watches, [session('a', { status: 'busy' })], at + 1000);
-    const done = [session('a', { status: 'idle' })];
-    expect(watchSessions(working.watches, done, at + 13_000, { minBusyMs: 10_000 }).notices.map((notice) => notice.kind)).toEqual(['finished']);
-    expect(watchSessions(working.watches, done, at + 13_000, { minBusyMs: 60_000 }).notices).toEqual([]);
-  });
-
-  it('switches every kind on and off', () => {
-    const notices = (['waiting', 'finished', 'errors', 'cost', 'budget'] as const).map((kind) => ({ kind, key: kind, title: '', body: '' }));
-    expect(enabledNotices(notices, { notifyWaiting: true, notifyFinished: true }).map((notice) => notice.kind)).toEqual(['waiting', 'finished']);
-    expect(enabledNotices(notices, { notifyWaiting: false, notifyFinished: false, notifyErrors: true, notifyCost: true, notifyBudget: true }).map((notice) => notice.kind)).toEqual(['errors', 'cost', 'budget']);
-  });
-
-  it('knows the quiet hours, also past midnight', () => {
-    expect(minutesOf('00:00')).toBe(0);
-    expect(minutesOf('23:59')).toBe(1439);
-    expect(minutesOf('24:00')).toBeNull();
-    expect(minutesOf('7:30')).toBeNull();
-    const night = (minutes: number) => inQuietHours(minutes, '22:00', '08:00');
-    expect([21 * 60 + 59, 22 * 60, 23 * 60 + 59, 0, 7 * 60 + 59, 8 * 60, 12 * 60].map(night)).toEqual([false, true, true, true, true, false, false]);
-    const lunch = (minutes: number) => inQuietHours(minutes, '12:00', '13:00');
-    expect([11 * 60 + 59, 12 * 60, 12 * 60 + 59, 13 * 60].map(lunch)).toEqual([false, true, true, false]);
-    expect(inQuietHours(600, '10:00', '10:00')).toBe(false);
-    expect(inQuietHours(600, 'x', '11:00')).toBe(false);
-  });
-
-  it('holds notifications back while paused or in quiet hours', () => {
-    const quiet = { quietHours: true, quietFrom: '22:00', quietTo: '08:00' };
-    const evening = new Date(2026, 11, 5, 23, 15);
-    const noon = new Date(2026, 11, 5, 12, 0);
-    expect(mutedReason(quiet, evening, 0)).toBe('quiet');
-    expect(mutedReason(quiet, noon, 0)).toBeNull();
-    expect(mutedReason({ ...quiet, quietHours: false }, evening, 0)).toBeNull();
-    expect(mutedReason(quiet, noon, noon.getTime() + 1)).toBe('paused');
-    expect(mutedReason(quiet, noon, noon.getTime())).toBeNull();
-  });
-});
-
-describe('budget', () => {
-  const settings = { budgetDaily: 50, budgetMonthly: 400, budgetWarnPercent: 75 };
-  const spend = (today: number | null, month: number | null) => ({ today: { cost: today }, calendarMonth: { cost: month } });
-
-  it('warns from the warning share and turns critical at the budget', () => {
-    expect([0, 37.49, 37.5, 49.99, 50, 80].map((spent) => budgetLevel(spent, 50, 75))).toEqual(['ok', 'ok', 'warn', 'warn', 'crit', 'crit']);
-    expect(budgetLevel(1000, 0, 75)).toBe('ok');
-    expect(budgetLevel(1000, Number.NaN, 75)).toBe('ok');
-  });
-
-  it('makes one line per budget that is set', () => {
-    expect(budgetLines(null, settings, '2026-12-05')).toEqual([]);
-    expect(budgetLines(spend(10, 20), { ...settings, budgetDaily: 0, budgetMonthly: 0 }, '2026-12-05')).toEqual([]);
-    const lines = budgetLines(spend(40, null), settings, '2026-12-05');
-    expect(lines).toEqual([
-      { period: 'today', key: '2026-12-05', spent: 40, limit: 50, ratio: 0.8, level: 'warn' },
-      { period: 'month', key: '2026-12', spent: 0, limit: 400, ratio: 0, level: 'ok' },
-    ]);
-    expect(worstLevel(lines)).toBe('warn');
-    expect(worstLevel([])).toBe('ok');
-    expect(budgetText(lines[0])).toBe("Today's est. $40.00 of $50.00 budget (80%)");
-  });
-
-  it('notifies when a level rises, once, and starts over on a new day', () => {
-    const look = (seen: Parameters<typeof budgetNotices>[0], today: number, day = '2026-12-05') => budgetNotices(seen, budgetLines(spend(today, 0), settings, day));
-    const first = look({}, 60);
-    expect(first.notices).toEqual([]);
-    expect(first.seen.today).toEqual({ key: '2026-12-05', level: 'crit' });
-    const calm = look({}, 10);
-    const warned = look(calm.seen, 38);
-    expect(warned.notices.map((notice) => [notice.kind, notice.title])).toEqual([['budget', "Today's budget is at 76%"]]);
-    expect(look(warned.seen, 45).notices).toEqual([]);
-    const used = look(warned.seen, 51);
-    expect(used.notices.map((notice) => notice.title)).toEqual(["Today's budget is used up"]);
-    expect(look(used.seen, 2, '2026-12-06').notices).toEqual([]);
-    expect(look(used.seen, 40, '2026-12-06').notices.map((notice) => notice.title)).toEqual(["Today's budget is at 80%"]);
+  it('writes the budget tooltip from what Rust measured', () => {
+    const line = { agent: null, period: 'today' as const, key: '2026-12-24', spent: 8, limit: 10, ratio: 0.8, level: 'warn' as const, text: "Today's est. $8.00 of $10.00 budget (80%)" };
+    expect(budgetTitle(null)).toBeUndefined();
+    expect(budgetTitle({ lines: [], level: null })).toBeUndefined();
+    expect(budgetTitle({ lines: [line, { ...line, agent: 'codex', text: 'Codex CLI: x' }], level: 'warn' })).toBe("Today's est. $8.00 of $10.00 budget (80%) · Codex CLI: x. Estimate at API prices.");
   });
 });
 

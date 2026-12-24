@@ -3,7 +3,11 @@ import type { Usage } from './types';
 
 export interface Totals { usage: Usage; cost: number | null; costPartial: boolean; messages: number }
 export interface Block { start: number; end: number; lastAt: number; usage: Usage; cost: number | null; costPartial: boolean; burnPerHour: number | null; projected: number | null } // unix ms
-export interface UsageOverview { today: Totals; week: Totals; month: Totals; calendarMonth: Totals; block: Block | null; firstAt: number | null; files: number; messages: number } // week = last 7 local days, month = last 30
+export interface UsageOverview { today: Totals; week: Totals; month: Totals; calendarMonth: Totals; block: Block | null; firstAt: number | null; files: number; messages: number; agents: AgentSpend[] } // week = last 7 local days, month = last 30
+/** Today and month to date of one agent CLI, most expensive first. */
+export interface AgentSpend { agent: string; today: Totals; calendarMonth: Totals }
+/** The days just before a report's range, as many as it has, with the same filters. A change is a share: 0.12 = 12% more; null = nothing to compare with. */
+export interface Comparison { from: string; to: string; total: Totals; costChange: number | null; tokenChange: number | null }
 export type GroupBy = 'day' | 'week' | 'month';
 export interface UsageQuery extends UsageFilters { from: string; to: string; group: GroupBy } // local days "YYYY-MM-DD", inclusive
 /** What a report is narrowed to: an agent id, a project cwd or a model id, as the breakdown tables name them. */
@@ -13,7 +17,7 @@ export const FILTER_KINDS: FilterKind[] = ['agent', 'project', 'model'];
 export interface Period { label: string; start: string; end: string; usage: Usage; cost: number | null; costPartial: boolean; messages: number }
 export interface Group { name: string; usage: Usage; cost: number | null; costPartial: boolean; messages: number; lastAt: number | null }
 export interface SessionUse { agent: string; sessionId: string; resumeCommand: string | null; project: string; usage: Usage; cost: number | null; costPartial: boolean; messages: number; firstAt: number; lastAt: number }
-export interface UsageReport { from: string; to: string; group: GroupBy; total: Totals; series: Period[]; projects: Group[]; models: Group[]; sources: Group[] /* name = provider id */; sessions: SessionUse[] /* the most expensive, cut */; sessionCount: number /* before the cut */; heatmap: { cost: number[][]; tokens: number[][] } } // heatmap[weekday 0=Mon][hour 0-23]
+export interface UsageReport { from: string; to: string; group: GroupBy; total: Totals; series: Period[]; projects: Group[]; models: Group[]; sources: Group[] /* name = provider id */; sessions: SessionUse[] /* the most expensive, cut */; sessionCount: number /* before the cut */; heatmap: { cost: number[][]; tokens: number[][] }; previous: Comparison } // heatmap[weekday 0=Mon][hour 0-23]
 export interface UsageProgress { running: boolean; filesDone: number; filesTotal: number; bytesDone: number; bytesTotal: number; indexedFiles: number; cacheBytes: number; updatedAt: number | null; error: string | null }
 export type ExportFormat = 'csv' | 'json';
 export interface UsageApi {
@@ -294,4 +298,12 @@ export function heatmapPeak(rows: number[][], metric: Metric): string {
   }
   if (row < 0) return 'No activity in this range';
   return `Busiest hour ${WEEKDAYS[row] ?? '?'} ${pad(column)}:00 · ${metric === 'cost' ? `est. ${usd(value)}` : `${tokens(value)} tokens`}`;
+}
+
+/** A change from Rust's `Comparison` as people read it: "+12%", "−5%", "0%", or "—" when there is nothing to compare with. */
+export function changeText(change: number | null): string {
+  if (change === null || !Number.isFinite(change)) return '—';
+  const percent = Math.round(change * 100);
+  if (percent === 0) return '0%';
+  return percent > 0 ? `+${percent}%` : `−${-percent}%`;
 }

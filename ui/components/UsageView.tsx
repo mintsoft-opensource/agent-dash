@@ -2,12 +2,12 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { agentLabel } from '@/lib/agents';
-import { NO_COST, clockTime, resumeTitle, shortModel, shortPath, since, tokens, usd } from '@/lib/format';
+import { NO_COST, clockTime, resumeTitle, shortModel, shortPath, since, tokens, totalTokens, usd } from '@/lib/format';
 import { getLayout, updateLayout } from '@/lib/layout';
 import type { Usage } from '@/lib/types';
 import {
   activeFilters, toggleFilter, type FilterKind, type UsageFilters,
-  ESTIMATE_NOTE, METRICS, PRESETS, WEEKDAYS, allowedGroups, blockState, buildQuery, cacheHitRatio, cacheTokens, folderName, formatMetric, freshTokens, splitProject,
+  ESTIMATE_NOTE, METRICS, changeText, rangeDays, PRESETS, WEEKDAYS, allowedGroups, blockState, buildQuery, cacheHitRatio, cacheTokens, folderName, formatMetric, freshTokens, splitProject,
   heatmapPeak, hourLabels, hourMinute, localDay, parseDay, passFinished, pollDelay, presetRange, progressFraction, progressLabel, rankGroups, seriesAxis,
   seriesPeak, seriesStacks, shortId, topSessions, validateRange,
   type Block, type ExportFormat, type Group, type GroupBy, type Metric, type Preset, type StackPart, type Totals, type UsageApi, type UsageOverview,
@@ -272,6 +272,12 @@ export function UsageView({ api, onToast, onCopy }: Props) {
                   <Swatch className={PART_FILL.cache} label="Cache (read + write)" />
                 </span>
               )}
+              <span
+                className="ml-auto min-w-0 truncate text-xs text-muted tabular-nums"
+                title={`${report.previous.from} – ${report.previous.to}, the same number of days before, with the same filters: est. ${usd(report.previous.total.cost, report.previous.total.costPartial)} · ${tokens(totalTokens(report.previous.total.usage))} tokens. ${ESTIMATE_NOTE}`}
+              >
+                vs the {rangeDays(report.from, report.to) === 1 ? 'day' : `${rangeDays(report.from, report.to)} days`} before: est. cost <b className="font-medium text-fg">{changeText(report.previous.costChange)}</b> · tokens <b className="font-medium text-fg">{changeText(report.previous.tokenChange)}</b>
+              </span>
             </div>
             {empty ? (
               <p className="py-10 text-center text-sm text-muted">{partial ? 'No usage indexed in this range yet' : activeFilters(filters).length > 0 ? 'No usage in this range for these filters' : 'No usage in this range'}</p>

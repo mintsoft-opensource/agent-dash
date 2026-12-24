@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Usage } from './types';
 import {
-  addDays, allowedGroups, blockState, buildQuery, bytesLabel, bytesOf, cacheHitRatio, cacheTokens, folderName, formatMetric, freshTokens, heatmapPeak, hourLabels, splitProject,
+  addDays, allowedGroups, changeText, blockState, buildQuery, bytesLabel, bytesOf, cacheHitRatio, cacheTokens, folderName, formatMetric, freshTokens, heatmapPeak, hourLabels, splitProject,
   localDay, parseDay, passFinished, pollDelay, presetRange, progressFraction, progressLabel, rangeDays, rankGroups, seriesAxis, seriesPeak, seriesStacks, shares,
   activeFilters, shortId, toggleFilter, topSessions, validateRange, type Block, type Period, type SessionUse, type UsageProgress,
 } from './usage';
@@ -15,6 +15,18 @@ const progress = (patch: Partial<UsageProgress> = {}): UsageProgress => ({
 });
 const sessionUse = (sessionId: string, cost: number | null, output = 0): SessionUse => ({
   agent: 'claude', sessionId, resumeCommand: null, project: `/p/${sessionId}`, usage: use({ output }), cost, costPartial: false, messages: 1, firstAt: 0, lastAt: 0,
+});
+
+describe('change from the range before', () => {
+  it('reads as a signed percentage', () => {
+    expect(changeText(null)).toBe('—');
+    expect(changeText(Number.NaN)).toBe('—');
+    expect(changeText(0.004)).toBe('0%');
+    expect(changeText(0.123)).toBe('+12%');
+    expect(changeText(-0.05)).toBe('−5%');
+    expect(changeText(2.5)).toBe('+250%');
+    expect(changeText(-1)).toBe('−100%');
+  });
 });
 
 describe('usage filters', () => {

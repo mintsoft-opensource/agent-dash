@@ -64,7 +64,7 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
               onPointerMove={() => setIndex(row)}
               onClick={() => run(command)}
             >
-              <span className="micro w-[8ch] shrink-0">{command.group}</span>
+              <span className="micro w-[68px] shrink-0">{command.group}</span>
               <span className="min-w-0 flex-1 truncate">{command.label}</span>
               {command.hint && <span className="num shrink-0 text-2xs text-muted">{command.hint}</span>}
             </li>

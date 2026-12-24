@@ -1,4 +1,6 @@
+import { useEffect, useRef } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
+import { nextFocusIndex } from '../lib/focus';
 import { Chevron } from './icons';
 
 export type Tone = 'ok' | 'warn' | 'crit';
@@ -111,16 +113,46 @@ export function Stats({ items, column = false }: { items: [string, ReactNode, st
   );
 }
 
-/** `large` is for a dialog with its own navigation; it grows to 900px and never past the window. */
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]';
+
+/** What Tab reaches inside `root`, in order: not the roving items of a group (tabindex -1), nor hidden ones. */
+function tabbable(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((item) => item.tabIndex >= 0 && item.getClientRects().length > 0);
+}
+
+/**
+ * Focus moves into the dialog on open, Tab stays inside it, and focus returns to where it was on close.
+ * `large` is for a dialog with its own navigation; it grows to 900px and never past the window.
+ */
 export function Dialog({ title, wide = false, large = false, onClose, children }: { title: string; wide?: boolean; large?: boolean; onClose: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // A field with autoFocus inside already has the focus; keep it there.
+    if (box.current && !box.current.contains(document.activeElement)) (tabbable(box.current)[0] ?? box.current).focus();
+    return () => before?.focus();
+  }, []);
+  const trap = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Tab' || !box.current) return;
+    const items = tabbable(box.current);
+    const next = nextFocusIndex(items.length, items.indexOf(document.activeElement as HTMLElement), event.shiftKey);
+    if (items.length === 0) event.preventDefault();
+    else if (next !== null) {
+      event.preventDefault();
+      items[next].focus();
+    }
+  };
   return (
     <div className="fixed inset-0 z-60 grid place-items-center bg-black/50 p-4 backdrop-blur-[3px]" onClick={onClose}>
       <div
-        className={cx('pop grid w-full min-w-0 animate-rise gap-3 rounded-lg px-5 pt-4 pb-5', large ? 'max-w-[900px]' : wide ? 'max-w-[560px]' : 'max-w-[440px]')}
+        ref={box}
+        className={cx('pop grid w-full min-w-0 animate-rise gap-3 rounded-lg px-5 pt-4 pb-5 outline-none', large ? 'max-w-[900px]' : wide ? 'max-w-[560px]' : 'max-w-[440px]')}
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
+        onKeyDown={trap}
       >
         <h3 className="text-base font-semibold text-fg">{title}</h3>
         {children}

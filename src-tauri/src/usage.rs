@@ -58,6 +58,22 @@ impl UsageShared {
         lock(&self.index).as_ref().map(|index| index.cache_path().to_path_buf())
     }
 
+    /// The index is still reading files it has not read before (at start, or after a rebuild).
+    pub fn indexing(&self) -> bool {
+        lock(&self.progress).running
+    }
+
+    /// The overview now, or `None` before the index is open or while the indexer holds it: the refresh loop asks,
+    /// and must not wait for a chunk of transcript to be read.
+    pub fn overview(&self) -> Option<Overview> {
+        let index = match self.index.try_lock() {
+            Ok(index) => index,
+            Err(std::sync::TryLockError::Poisoned(poison)) => poison.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        index.as_ref().map(|index| index.overview(now_ms(), &local_time))
+    }
+
     pub fn refresh(&self) {
         lock(&self.signal).refresh = true;
         self.wake.notify_all();

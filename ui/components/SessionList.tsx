@@ -67,7 +67,7 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
             onChange={(event) => onFilter(event.target.value)}
             spellCheck={false}
           />
-          <select className={cx(fieldInput, 'w-[11ch] min-w-0 cursor-pointer px-1.5 text-2xs text-soft')} value={sort} onChange={(event) => onSort(event.target.value as SortKey)} aria-label="Sort sessions by" title="Sort by">
+          <select className={cx(fieldInput, 'w-[96px] min-w-0 cursor-pointer px-1.5 text-2xs text-soft')} value={sort} onChange={(event) => onSort(event.target.value as SortKey)} aria-label="Sort sessions by" title="Sort by">
             {SORT_KEYS.map((key) => <option key={key} value={key}>{SORT_LABEL[key]}</option>)}
           </select>
           <button className={iconButton} onClick={onReverse} aria-pressed={reverse} title={reverse ? 'Reversed order' : 'Reverse the order'} aria-label="Reverse the order">
@@ -124,7 +124,7 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
                     <i className={cx('block size-[7px] rounded-full', lampClass)} />
                     <AgentGlyph agent={session.agent} />
                   </span>
-                  <span className={cx('text-2xs leading-none font-medium uppercase', active ? 'text-phosphor' : 'text-fg')}>{session.name.slice(0, 2)}</span>
+                  <span className={cx('text-2xs leading-none font-medium', active ? 'text-phosphor' : 'text-fg')}>{session.name.slice(0, 2).toUpperCase()}</span>
                   <ContextGauge session={session} bare className="w-full" />
                 </div>
               ) : (
