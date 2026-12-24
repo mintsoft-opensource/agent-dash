@@ -58,6 +58,9 @@ export function pickSession(sessions: Pick<Session, 'key' | 'status' | 'lastActi
   return best?.key ?? null;
 }
 
+/** The status of an ended session read from its file. */
+export const ENDED = 'ended';
+
 export function statusTone(status: string): Tone {
   if (status === 'waiting') return 'waiting';
   if (status === 'busy') return 'busy';

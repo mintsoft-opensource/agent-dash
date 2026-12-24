@@ -28,7 +28,7 @@
 
 **비목표 (v0.1)**
 - 세션 제어(메시지 전송, 승인/거절, 중단). 내부 named pipe·소켓 프로토콜은 쓰지 않는다.
-- 원격 서버 세션 (v0.4 이후 btop-gui WebSocket 에이전트 방식으로 검토).
+- 원격 서버 세션 (v0.5 이후 btop-gui WebSocket 에이전트 방식으로 검토).
 - Antigravity 지원. 그리고 Claude Code 외 도구의 실기 검증: 실데이터로 확인한 것은 Claude Code·Codex CLI·Qwen Code뿐이고 나머지는 소스·서드파티 파서 근거의 "미검증" 지원이다(README 표).
 - 영구 삭제, 원격 전송. 네트워크 요청은 사용자가 누른 업데이트 확인뿐이다.
 
@@ -117,7 +117,8 @@
 - **v0.1** 위 목표 전부 (알림·트레이, 사용량 인덱스, recent, 스킬 사용 횟수, 시스템 부하, 에이전트 CLI 17종 provider 포함), 3 OS 릴리스
 - **v0.2** 단가표 수정(구현됨), 슬래시 명령으로 실행한 스킬 집계(구현됨), (선택) Notikit 푸시
 - **v0.3** Usage 필터(행을 눌러 agent·project·model로 좁히기, export에도 적용, export에 agent 열), Top sessions 전체 수·인덱싱 파일 수 바로잡기, Usage 범위·묶음·지표 저장(구현됨)
-- **v0.4** 미검증 provider의 실기 검증(macOS·Linux 포함), 알림 판정을 core로 옮기기(창을 숨겨도 알림, 알림을 누르면 세션 선택), Antigravity 검토
+- **v0.4** 알림 판정을 core로 옮기기(창을 숨겨도 알림, 알림을 누르면 세션 선택), 도구별 예산, 끝난 세션 상세, Usage 이전 기간 대비 증감, Dialog 포커스 트랩 등 접근성 정리(구현됨)
+- **v0.5** 미검증 provider의 실기 검증(macOS·Linux 포함), Antigravity 검토
 - **이후** 원격 호스트 에이전트(WebSocket): "네트워크는 업데이트 확인뿐" 규칙과 CSP를 먼저 바꾸고 인증·암호화를 설계해야 한다
 
 ## 10. 완료 기준 (v0.1)

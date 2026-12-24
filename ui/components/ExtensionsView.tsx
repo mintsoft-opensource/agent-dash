@@ -395,15 +395,19 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
 function SortHeader({ sort, value, label, title, right = false, onSort }: { sort: ExtensionSort; value: ExtensionSort; label: string; title: string; right?: boolean; onSort: (sort: ExtensionSort) => void }) {
   const active = sort === value;
   return (
-    <button
-      className={cx('cursor-pointer truncate uppercase transition-colors duration-150 hover:text-fg', right && 'text-right', active && 'text-phosphor')}
-      aria-sort={active ? (value === 'name' ? 'ascending' : 'descending') : 'none'}
-      title={title ? `${title}\nClick to sort.` : 'Click to sort.'}
-      onClick={() => onSort(value)}
-    >
-      {label}
-      {active && <span aria-hidden>{value === 'name' ? ' ↑' : ' ↓'}</span>}
-    </button>
+    // The list is a list, not a table, so the sort is told by the button itself: pressed, and named with its order.
+    <span className={cx('flex min-w-0', right && 'justify-end')}>
+      <button
+        className={cx('min-w-0 cursor-pointer truncate uppercase transition-colors duration-150 hover:text-fg', right && 'text-right', active && 'text-phosphor')}
+        aria-pressed={active}
+        aria-label={`Sort by ${label.toLowerCase()}${active ? (value === 'name' ? ', A to Z' : ', highest first') : ''}`}
+        title={title ? `${title}\nClick to sort.` : 'Click to sort.'}
+        onClick={() => onSort(value)}
+      >
+        {label}
+        {active && <span aria-hidden>{value === 'name' ? ' ↑' : ' ↓'}</span>}
+      </button>
+    </span>
   );
 }
 

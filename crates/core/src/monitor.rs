@@ -14,7 +14,7 @@ use crate::transcript::{Event, Stats};
 /// Bytes read per transcript per refresh, so a huge first read does not hold the monitor for long.
 const READ_BUDGET: u64 = 32 << 20;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     /// The agent CLI the session belongs to: the id of its provider (`claude`, `codex`, `qwen`, …).
@@ -173,7 +173,7 @@ impl Monitor {
                     cwd.insert(key.clone(), place);
                 }
                 let resume = provider.resume_command(&live.session_id);
-                sessions.push(session_view(id, key, live, tracker, resume));
+                sessions.push(session_view(id, key, live, &tracker.stats, tracker.reader.as_deref(), resume));
             }
             infos.push(ProviderInfo {
                 id,
@@ -290,14 +290,19 @@ impl ExtensionSources {
     }
 }
 
-fn session_view(agent: &'static str, key: String, live: Live, tracker: &Tracker, resume_command: Option<String>) -> Session {
-    let stats = &tracker.stats;
+fn session_view(
+    agent: &'static str,
+    key: String,
+    live: Live,
+    stats: &Stats,
+    reader: Option<&dyn Reader>,
+    resume_command: Option<String>,
+) -> Session {
     let (cost, cost_partial) = stats.cost();
     let subagents = stats.subagents_share();
     let name = live.name.clone().unwrap_or_else(|| folder_name(&live.cwd));
     let status_inferred = live.status.is_none();
     let status_since = if status_inferred { stats.status_since } else { live.status_since };
-    let reader = tracker.reader.as_ref();
     Session {
         agent,
         key,
@@ -337,6 +342,50 @@ fn session_view(agent: &'static str, key: String, live: Live, tracker: &Tracker,
         cwd: live.cwd,
     }
 }
+
+/// Everything the detail page shows about a session that ended: read once, from the start of its file to the end.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndedDetail {
+    /// `status` is `ended`; there is no pid.
+    pub session: Session,
+    pub stats: SessionStats,
+    pub subagents: Vec<Subagent>,
+    pub timeline: Vec<Event>,
+}
+
+/// Reads an ended session to the end. `live.cwd` may be empty: the transcript's own cwd is taken then.
+pub(crate) fn read_ended(
+    agent: &'static str,
+    mut live: Live,
+    mut reader: Box<dyn Reader>,
+    resume_command: Option<String>,
+) -> std::io::Result<(EndedDetail, bool)> {
+    let mut stats = Stats::default();
+    reader.refresh(u64::MAX, &mut stats)?;
+    let found = reader.has_transcript();
+    if live.cwd.is_empty() {
+        live.cwd = stats.cwd.clone().unwrap_or_default();
+    }
+    live.pid = None;
+    live.status = Some(ENDED.to_string());
+    live.status_since = stats.last_activity;
+    let now = now_ms();
+    let key = session_key(agent, &live.session_id);
+    let subagents = reader.subagents(&stats, now);
+    let timeline = stats.events.iter().cloned().collect();
+    let detail_stats = session_stats(&stats, now, crate::usage::local_day_start(now));
+    let detail = EndedDetail {
+        session: session_view(agent, key, live, &stats, Some(reader.as_ref()), resume_command),
+        stats: detail_stats,
+        subagents,
+        timeline,
+    };
+    Ok((detail, found))
+}
+
+/// The status of a session read by [`read_ended`].
+pub const ENDED: &str = "ended";
 
 fn folder_name(cwd: &str) -> String {
     crate::providers::folder_name(cwd)

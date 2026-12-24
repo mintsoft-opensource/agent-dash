@@ -13,7 +13,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::providers::{self, Provider, session_key};
+use crate::monitor::{EndedDetail, read_ended};
+use crate::providers::{self, Live, Provider, Source, session_key};
 use crate::transcript::Stats;
 
 /// Longest prompt text returned per row, in chars.
@@ -24,6 +25,10 @@ const TITLE_TAIL: u64 = 256 * 1024;
 const MISSING_RECHECK: Duration = Duration::from_secs(60);
 /// Session files looked at per tool other than Claude Code, newest first. Each is read as a whole, once.
 const FILES_PER_TOOL: usize = 40;
+/// An ended session's detail is kept this long, so going back and forth between sessions reads each file once.
+const DETAIL_KEEP: Duration = Duration::from_secs(300);
+/// Details kept at once; each holds at most a few hundred timeline events.
+const DETAILS_KEPT: usize = 4;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -238,6 +243,8 @@ pub struct Recent {
     providers: Vec<Box<dyn Provider>>,
     /// Session key → size and time of the file a row was made from, and the row (`None`: nothing worth listing).
     foreign: HashMap<String, (u64, u64, Option<RecentSession>)>,
+    /// Details read lately, newest last.
+    details: Vec<(String, Instant, EndedDetail)>,
 }
 
 impl Recent {
@@ -415,11 +422,125 @@ impl Recent {
         rows
     }
 
+    /// Everything the detail page shows about an ended session, read from its file to the end. The key must be one the
+    /// list of ended sessions holds, so only sessions the app listed are read; agents in `hidden` are not read.
+    pub fn detail(&mut self, config_dir: Option<&Path>, key: &str, hidden: &HashSet<String>) -> Result<EndedDetail, String> {
+        match self.lookup(config_dir, key, hidden)? {
+            Lookup::Kept(detail) => Ok(detail),
+            Lookup::Read(pending) => {
+                let detail = pending.read()?;
+                self.keep(key, &detail);
+                Ok(detail)
+            }
+        }
+    }
+
+    /// The first half of [`Recent::detail`]: a detail read lately, or the session's reader, still unread. Reading a
+    /// whole transcript takes a while, so a caller that shares this `Recent` reads the [`Pending`] without holding it,
+    /// then hands the result to [`Recent::keep`].
+    pub fn lookup(&mut self, config_dir: Option<&Path>, key: &str, hidden: &HashSet<String>) -> Result<Lookup, String> {
+        self.details.retain(|(_, at, _)| at.elapsed() < DETAIL_KEEP);
+        if let Some((_, _, detail)) = self.details.iter().find(|(kept, _, _)| kept == key) {
+            return Ok(Lookup::Kept(detail.clone()));
+        }
+        let gone = || "That session is not in the list of ended sessions any more.".to_string();
+        let (agent, session_id) = key.split_once(':').ok_or_else(gone)?;
+        if hidden.contains(agent) {
+            return Err(gone());
+        }
+        let live = |cwd: String| Live {
+            session_id: session_id.to_string(),
+            pid: None,
+            cwd,
+            name: None,
+            started_at: None,
+            status: None,
+            status_since: None,
+            version: None,
+            kind: None,
+            entrypoint: None,
+            source: Source::None,
+        };
+        let pending = if agent == providers::claude::ID {
+            let dir = config_dir.ok_or_else(gone)?;
+            let project = self
+                .groups(dir)
+                .iter()
+                .find(|g| g.session_id == session_id)
+                .ok_or_else(gone)?
+                .project
+                .clone();
+            let claude = providers::claude::Claude::new(Some(dir.to_path_buf()));
+            let reader = claude.open(&live(project.clone())).ok_or_else(gone)?;
+            Pending {
+                agent: claude.id(),
+                live: live(project),
+                reader,
+                resume: claude.resume_command(session_id),
+            }
+        } else {
+            if !matches!(self.foreign.get(key), Some((_, _, Some(_)))) {
+                return Err(gone());
+            }
+            let provider = self.providers.iter().find(|p| p.id() == agent).ok_or_else(gone)?;
+            let item = provider
+                .archive()
+                .into_iter()
+                .filter(|item| item.session_id == session_id)
+                .max_by_key(|item| item.modified)
+                .ok_or_else(gone)?;
+            let reader = provider.open_archived(&item).ok_or_else(gone)?;
+            Pending {
+                agent: provider.id(),
+                live: live(String::new()),
+                reader,
+                resume: provider.resume_command(session_id),
+            }
+        };
+        Ok(Lookup::Read(pending))
+    }
+
+    /// Keeps a detail read from a [`Pending`] for a few minutes.
+    pub fn keep(&mut self, key: &str, detail: &EndedDetail) {
+        self.details.retain(|(kept, _, _)| kept != key);
+        if self.details.len() >= DETAILS_KEPT {
+            self.details.remove(0);
+        }
+        self.details.push((key.to_string(), Instant::now(), detail.clone()));
+    }
+
     /// The session's cwd, if it is an absolute path.
     pub fn project(&mut self, config_dir: &Path, session_id: &str) -> Option<PathBuf> {
         let group = self.groups(config_dir).iter().find(|g| g.session_id == session_id)?;
         let path = PathBuf::from(&group.project);
         path.is_absolute().then_some(path)
+    }
+}
+
+/// What [`Recent::lookup`] found. Returned once per request and taken apart at once, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
+pub enum Lookup {
+    Kept(EndedDetail),
+    Read(Pending),
+}
+
+/// An ended session's reader, opened and not read yet.
+pub struct Pending {
+    agent: &'static str,
+    live: Live,
+    reader: Box<dyn crate::providers::Reader>,
+    resume: Option<String>,
+}
+
+impl Pending {
+    /// Reads the whole session. A session whose records are gone is an error, not an empty session.
+    pub fn read(self) -> Result<EndedDetail, String> {
+        let failed = |error: String| format!("The session could not be read: {error}");
+        let (detail, found) = read_ended(self.agent, self.live, self.reader, self.resume).map_err(|error| failed(error.to_string()))?;
+        if !found {
+            return Err(failed("its file is gone".to_string()));
+        }
+        Ok(detail)
     }
 }
 
@@ -560,6 +681,31 @@ mod tests {
             Some(PathBuf::from("D:\\work\\alpha")).filter(|p| p.is_absolute())
         );
         assert_eq!(recent.project(&dir, "missing"), None);
+
+        let usage = r#""usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}"#;
+        let reply = format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-05T09:00:05Z","cwd":"D:\\work\\alpha","message":{{"id":"m1","model":"claude-opus-5-5",{usage},"content":[{{"type":"text","text":"done"}}]}}}}"#
+        );
+        fs::write(
+            project_dir.join("a.jsonl"),
+            format!(
+                "{reply}
+"
+            ),
+        )
+        .unwrap();
+        let detail = recent.detail(Some(&dir), "claude:a", &HashSet::new()).unwrap();
+        assert_eq!(
+            (detail.session.status.as_str(), detail.session.cwd.as_str()),
+            (crate::ENDED, "D:\\work\\alpha")
+        );
+        assert_eq!((detail.stats.usage.input, detail.stats.usage.output), (10, 5));
+        assert_eq!(detail.session.resume_command.as_deref(), Some("claude --resume a"));
+        assert!(
+            recent.detail(Some(&dir), "claude:missing", &HashSet::new()).is_err(),
+            "not in the history"
+        );
+        assert!(recent.detail(None, "claude:b", &HashSet::new()).is_err(), "no Claude Code folder");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -611,6 +757,27 @@ mod tests {
             Some(std::env::temp_dir()).filter(|path| path.is_absolute())
         );
         assert_eq!(recent.project_of(Some(&claude), "codex:unknown"), None);
+
+        let detail = recent.detail(Some(&claude), &row.key, &HashSet::new()).unwrap();
+        assert_eq!(
+            (detail.session.status.as_str(), detail.session.pid, detail.session.prompts),
+            (crate::ENDED, None, 1)
+        );
+        assert_eq!(detail.session.key, row.key);
+        assert_eq!(detail.session.cwd, folder, "the cwd comes from the session file");
+        assert_eq!(
+            detail.session.resume_command.as_deref(),
+            Some(format!("codex resume {id}").as_str())
+        );
+        assert!(
+            recent.detail(Some(&claude), "codex:unknown", &HashSet::new()).is_err(),
+            "only listed sessions are read"
+        );
+        assert!(
+            recent.detail(Some(&claude), &format!("codex:{empty}"), &HashSet::new()).is_err(),
+            "a file that was not listed"
+        );
+        assert!(recent.detail(Some(&claude), "no-colon", &HashSet::new()).is_err());
 
         assert_eq!(
             recent.list_all(Some(&claude), &none, &none, "NEEDLE", 10).len(),

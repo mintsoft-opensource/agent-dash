@@ -1,18 +1,18 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { budgetLines, budgetNotices, budgetText, worstLevel, type BudgetSeen } from '@/lib/budget';
 import type { ExtensionUse } from '@/lib/extensions';
 import { agentLabel } from '@/lib/agents';
 import { shortPath } from '@/lib/format';
 import { shortcutKey } from '@/lib/keys';
 import { DETAIL_TABS, DETAIL_TAB_LABEL, LIST_DEFAULT, LIST_MAX, LIST_MIN, TABS, TAB_LABEL, clampListWidth, getLayout, getServerLayout, stepDetailTab, subscribeLayout, toggleCollapsed, updateLayout, type DetailTab, type Tab } from '@/lib/layout';
 import { AgentLink, copyText, isTauri, type LinkState } from '@/lib/link';
+import { budgetTitle, notifyPrefs } from '@/lib/notify';
 import type { Command } from '@/lib/palette';
 import { activeAgent, agentChips, arrange, byAgent, pickSession, statusLabel, summarize, type SortKey } from '@/lib/sessions';
 import { getServerSettings, getSettings, subscribeSettings, updateSettings } from '@/lib/settings';
-import type { OpenTarget, Session } from '@/lib/types';
-import { localDay, type UsageOverview } from '@/lib/usage';
+import type { EndedDetail, OpenTarget, Session } from '@/lib/types';
+import type { UsageOverview } from '@/lib/usage';
 import { CommandPalette } from './CommandPalette';
 import { ErrorBoundary } from './ErrorBoundary';
 import { EventLog } from './EventLog';
@@ -123,6 +123,8 @@ export function Dashboard() {
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [overview, setOverview] = useState<UsageOverview | null>(null);
   const [uses, setUses] = useState<ExtensionUse[] | null>(null);
+  /** An ended session opened from Recent; it takes the detail pane until a running session is picked. */
+  const [ended, setEnded] = useState<{ key: string; detail: EndedDetail | null; error: string | null } | null>(null);
   const { toasts, push, dismiss } = useToasts();
   const filterRef = useRef<HTMLInputElement>(null);
   const extensionFilterRef = useRef<HTMLInputElement>(null);
@@ -142,7 +144,6 @@ export function Dashboard() {
   const systemDark = useMedia(DARK_QUERY, true);
   const narrow = useMedia(NARROW_QUERY, false);
   const systemReducedMotion = useMedia(REDUCED_MOTION_QUERY, false);
-  const budgetSeen = useRef<BudgetSeen>({});
   const colorMode = settings.appearance === 'system' ? (systemDark ? 'dark' : 'light') : settings.appearance;
   const { tab, selected, sort, reverse, collapsed, detailTab, agentFilter } = layout;
   const setTab = useCallback((next: Tab) => updateLayout({ tab: next }), []);
@@ -180,7 +181,11 @@ export function Dashboard() {
   const agent = activeAgent(agentFilter, chips);
   const rows = useMemo(() => arrange(byAgent(all, agent), filter, sort, reverse), [all, agent, filter, sort, reverse]);
   const summary = useMemo(() => summarize(all), [all]);
-  const current = all.find((session) => session.key === selected) ?? null;
+  const running = all.find((session) => session.key === selected) ?? null;
+  /** The running session the detail pane shows; null while it shows an ended one. */
+  const current = ended ? null : running;
+  /** The session in the detail pane, running or ended: the detail tabs and copying its resume command work for both. */
+  const shown = current ?? ended?.detail?.session ?? null;
   const projectKey = useMemo(() => [...new Set(all.map((session) => session.cwd))].sort().join('|'), [all]);
   const runningKey = useMemo(() => all.map((session) => session.key).sort().join('|'), [all]);
 
@@ -221,19 +226,41 @@ export function Dashboard() {
     };
   }, [link, tab]);
 
-  // A session picked in the tray menu.
+  // A session picked in the tray menu or in a notification.
   const focus = state?.focus ?? null;
   useEffect(() => {
-    if (focus) updateLayout({ tab: 'sessions', selected: focus.key });
+    if (!focus) return;
+    setEnded(null);
+    updateLayout({ tab: 'sessions', selected: focus.key });
   }, [focus]);
 
-  const budget = useMemo(() => budgetLines(overview, settings, localDay(new Date(now || Date.now()))), [overview, settings, now]);
-  const budgetTone = worstLevel(budget);
+  // Rust decides notifications and measures budgets; it gets the settings it needs whenever they change.
+  const prefs = JSON.stringify(notifyPrefs(settings));
   useEffect(() => {
-    const next = budgetNotices(budgetSeen.current, budget);
-    budgetSeen.current = next.seen;
-    link?.announce(next.notices);
-  }, [link, budget]);
+    if (!link) return;
+    link.setNotifyPrefs(JSON.parse(prefs)).catch((reason) => push({ ok: false, message: `Notification settings were not kept: ${String(reason)}` }));
+  }, [link, prefs, push]);
+
+  const pick = useCallback(
+    (id: string | null) => {
+      setEnded(null);
+      select(id);
+    },
+    [select],
+  );
+
+  /** Reads an ended session from Recent into the detail pane. */
+  const openEnded = useCallback(
+    (key: string) => {
+      if (!link) return;
+      setEnded({ key, detail: null, error: null });
+      link.recentDetail(key).then(
+        (detail) => setEnded((open) => (open?.key === key ? { key, detail, error: null } : open)),
+        (reason) => setEnded((open) => (open?.key === key ? { key, detail: null, error: String(reason) } : open)),
+      );
+    },
+    [link],
+  );
 
   const copy = useCallback(
     async (text: string, label: string) => {
@@ -273,17 +300,22 @@ export function Dashboard() {
       label: `${session.name}${session.title ? ` — ${session.title}` : ''}`,
       hint: statusLabel(session.status),
       keywords: `${session.cwd} ${session.branch ?? ''} ${session.model ?? ''} ${session.agent} ${agentLabel(session.agent)}`,
-      run: () => updateLayout({ tab: 'sessions', selected: session.key }),
+      run: () => {
+        setEnded(null);
+        updateLayout({ tab: 'sessions', selected: session.key });
+      },
     }));
     TABS.forEach((item, index) => list.push({ id: `tab-${item}`, group: 'Go to', label: TAB_LABEL[item], hint: String(index + 1), run: () => setTab(item) }));
-    if (current) {
+    if (shown) {
       DETAIL_TABS.forEach((item, index) =>
         list.push({ id: `detail-${item}`, group: 'Go to', label: `Session detail: ${DETAIL_TAB_LABEL[item].toLowerCase()}`, hint: `Ctrl ${index + 1}`, keywords: 'tab', run: () => updateLayout({ tab: 'sessions', detailTab: item }) }),
       );
-      if (current.resumeCommand) {
-        const command = current.resumeCommand;
-        list.push({ id: 'copy-resume', group: 'Action', label: `Copy resume command of ${current.name}`, hint: 'c', keywords: `resume continue ${command}`, run: () => void copy(command, 'Resume command') });
+      if (shown.resumeCommand) {
+        const command = shown.resumeCommand;
+        list.push({ id: 'copy-resume', group: 'Action', label: `Copy resume command of ${shown.name}`, hint: 'c', keywords: `resume continue ${command}`, run: () => void copy(command, 'Resume command') });
       }
+    }
+    if (current) {
       list.push(
         { id: 'open-terminal', group: 'Action', label: `Open a terminal in ${current.name}`, hint: 't', keywords: 'shell folder', run: () => void openIn(current.key, 'terminal') },
         { id: 'open-folder', group: 'Action', label: `Show the folder of ${current.name}`, hint: 'o', keywords: 'explorer finder files', run: () => void openIn(current.key, 'folder') },
@@ -298,7 +330,7 @@ export function Dashboard() {
       { id: 'help', group: 'Action', label: 'Show keyboard shortcuts', hint: '?', keywords: 'help keys', run: () => setDialog('help') },
     );
     return list;
-  }, [all, current, colorMode, collapsed, paused, link, copy, openIn, push, setTab, toggle]);
+  }, [all, current, shown, colorMode, collapsed, paused, link, copy, openIn, push, setTab, toggle]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -313,7 +345,7 @@ export function Dashboard() {
         if (typing) (event.target as HTMLElement).blur();
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && tab === 'sessions' && current) {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && tab === 'sessions' && shown) {
         const at = ['1', '2', '3', '4', '5', '6'].indexOf(shortcutKey(event));
         if (at >= 0) {
           event.preventDefault();
@@ -338,15 +370,16 @@ export function Dashboard() {
         if (rows.length === 0) return;
         const at = rows.findIndex((session) => session.key === selected);
         const delta = key === 'ArrowDown' ? 1 : -1;
-        select(rows[at < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, at + delta))].key);
-      } else if (tab === 'sessions' && current && (key === '[' || key === ']')) setDetailTab(stepDetailTab(getLayout().detailTab, key === ']' ? 1 : -1));
-      else if (tab === 'sessions' && current && key === 'c') copyResume(current);
+        pick(rows[at < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, at + delta))].key);
+      } else if (tab === 'sessions' && shown && (key === '[' || key === ']')) setDetailTab(stepDetailTab(getLayout().detailTab, key === ']' ? 1 : -1));
+      else if (tab === 'sessions' && shown && key === 'c') copyResume(shown);
       else if (tab === 'sessions' && current && key === 't') void openIn(current.key, 'terminal');
       else if (tab === 'sessions' && current && key === 'o') void openIn(current.key, 'folder');
+      else if (tab === 'sessions' && ended && key === 'o') void link?.openRecent(ended.key).catch((reason) => push({ ok: false, message: String(reason) }));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dialog, tab, rows, selected, current, copyResume, openIn, select, setTab, setDetailTab]);
+  }, [dialog, tab, rows, selected, current, shown, ended, link, push, copyResume, openIn, pick, setTab, setDetailTab]);
 
   const status = state?.status ?? 'connecting';
   const ready = snapshot && snapshot.found && link && state;
@@ -377,7 +410,7 @@ export function Dashboard() {
           ))}
         </nav>
         <button
-          className="ml-auto flex h-7 w-[280px] min-w-0 shrink cursor-pointer items-center gap-2 rounded-sm border border-line bg-field/70 px-2.5 text-xs text-muted transition-colors duration-150 hover:border-line-strong hover:text-fg max-[760px]:w-auto"
+          className="ml-auto flex h-7 w-[280px] min-w-0 shrink cursor-pointer items-center gap-2 rounded-sm bg-field px-2.5 text-xs text-muted transition-colors duration-150 hover:bg-fg/8 hover:text-fg max-[760px]:w-auto"
           onClick={() => setDialog('palette')}
           title="Jump to a session, switch tab or run an action"
           aria-label="Open the command palette"
@@ -433,7 +466,7 @@ export function Dashboard() {
 
       {ready && tab === 'sessions' && (
         <main className={MAIN}>
-          <StatusStrip summary={summary} overview={overview} system={settings.systemSampling && settings.systemStrip ? state.system : null} budgetTone={budgetTone} budgetTitle={budget.length ? `${budget.map(budgetText).join(' · ')}. Estimate at API prices.` : undefined} muted={paused ? 'paused' : null} />
+          <StatusStrip summary={summary} overview={overview} system={settings.systemSampling && settings.systemStrip ? state.system : null} budgetTone={state.budget?.level ?? 'ok'} budgetTitle={budgetTitle(state.budget)} muted={paused ? 'paused' : null} />
           <div className="flex min-h-0 flex-1">
             <aside className="flex min-h-0 min-w-0 shrink-0 flex-col gap-3 overflow-hidden" style={{ width: listWidth }} aria-label="Sessions">
               <SessionList
@@ -447,18 +480,18 @@ export function Dashboard() {
                 filter={filter}
                 chips={chips}
                 agent={agent}
-                selected={selected}
+                selected={ended ? null : selected}
                 compact={narrow}
                 fill={narrow || recentFolded}
                 onSort={(key: SortKey) => updateLayout({ sort: key })}
                 onReverse={() => updateLayout({ reverse: !reverse })}
                 onFilter={setFilter}
                 onAgent={(next) => updateLayout({ agentFilter: next })}
-                onSelect={select}
+                onSelect={pick}
               />
               {!narrow && (
                 <ErrorBoundary name="The recent list">
-                  <RecentList link={link} filter={filter} runningKey={runningKey} now={now} collapsed={recentFolded} onToggle={() => toggle('recent')} onCopy={(text, label) => void copy(text, label)} onError={(message) => push({ ok: false, message })} />
+                  <RecentList link={link} filter={filter} runningKey={runningKey} now={now} collapsed={recentFolded} viewing={ended?.key ?? null} onDetail={openEnded} onToggle={() => toggle('recent')} onCopy={(text, label) => void copy(text, label)} onError={(message) => push({ ok: false, message })} />
                 </ErrorBoundary>
               )}
             </aside>
@@ -476,7 +509,35 @@ export function Dashboard() {
             )}
             <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
               <ErrorBoundary name="The session detail">
-                {current ? (
+                {ended ? (
+                  ended.detail ? (
+                    <SessionDetail
+                      link={link}
+                      session={ended.detail.session}
+                      ended={ended.detail}
+                      now={now || ended.detail.session.statusSince || 0}
+                      intervalMs={settings.intervalMs}
+                      spans={[]}
+                      system={null}
+                      tab={detailTab}
+                      onTab={setDetailTab}
+                      todayCost={overview?.today.cost ?? null}
+                      onShowPrices={() => {
+                        setSettingsStart('data');
+                        setDialog('settings');
+                      }}
+                      onCopyResume={() => ended.detail && copyResume(ended.detail.session)}
+                      onOpen={() => void link.openRecent(ended.key).catch((reason) => push({ ok: false, message: String(reason) }))}
+                      onClose={() => setEnded(null)}
+                    />
+                  ) : (
+                    <Panel className="grid min-h-0 flex-1 place-content-center justify-items-center gap-2 text-center" aria-busy={!ended.error}>
+                      <p className="text-base font-semibold text-fg">{ended.error ? 'The session could not be read' : 'Reading the ended session…'}</p>
+                      <p className="max-w-[420px] text-sm text-muted select-text">{ended.error ?? 'A long session is read from start to end once; this can take a few seconds.'}</p>
+                      <button className={button()} onClick={() => setEnded(null)}>Back to running sessions</button>
+                    </Panel>
+                  )
+                ) : current ? (
                   <SessionDetail
                     link={link}
                     session={current}
@@ -547,7 +608,7 @@ export function Dashboard() {
         </span>
       </footer>
 
-      {dialog === 'settings' && <SettingsDialog link={link} providers={snapshot?.providers ?? null} settings={settings} overview={overview} pausedUntil={pausedUntil} onChange={updateSettings} onToast={push} start={settingsStart} onClose={() => { setDialog(null); setSettingsStart('general'); }} />}
+      {dialog === 'settings' && <SettingsDialog link={link} providers={snapshot?.providers ?? null} settings={settings} overview={overview} budget={state?.budget ?? null} pausedUntil={pausedUntil} onChange={updateSettings} onToast={push} start={settingsStart} onClose={() => { setDialog(null); setSettingsStart('general'); }} />}
       {dialog === 'palette' && <CommandPalette commands={commands} onClose={() => setDialog(null)} />}
       {dialog === 'help' && <HelpOverlay onClose={() => setDialog(null)} />}
       <Toasts toasts={toasts} onDismiss={dismiss} />

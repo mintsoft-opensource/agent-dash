@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use agent_dash_core::notify::{NotifyPrefs, read_notify};
 use agent_dash_core::recent::Recent;
 use agent_dash_core::{
     CustomPrice, Monitor, PriceRow, Prices, Snapshot, Target, config_dir, customize, open, open_link, price_table, providers, read_prices,
@@ -73,6 +74,9 @@ pub struct Prefs {
     /// Prices the user set, by price list line; every other line keeps the app's own.
     #[serde(deserialize_with = "read_prices")]
     pub prices: Prices,
+    /// Notification and budget settings, as the page last handed them over.
+    #[serde(deserialize_with = "read_notify")]
+    pub notify: NotifyPrefs,
 }
 
 pub struct Shell {
@@ -106,6 +110,16 @@ impl Shell {
 
     pub fn prefs(&self) -> Prefs {
         lock(&self.prefs).clone()
+    }
+
+    pub fn paused_until(&self) -> u64 {
+        self.paused_until.load(Ordering::Relaxed)
+    }
+
+    /// Keeps checked notification settings.
+    pub fn set_notify(&self, notify: NotifyPrefs) -> Result<(), String> {
+        let before = std::mem::replace(&mut lock(&self.prefs).notify, notify);
+        self.save().inspect_err(|_| lock(&self.prefs).notify = before)
     }
 
     fn save(&self) -> Result<(), String> {

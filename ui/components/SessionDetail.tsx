@@ -8,7 +8,7 @@ import type { AgentLink } from '@/lib/link';
 import { contextGauge, contextTitle, statusLabel, statusTone, type Level } from '@/lib/sessions';
 import type { SystemSample } from '@/lib/system';
 import type { Span } from '@/lib/tape';
-import type { OpenTarget, Session, SessionDetailData } from '@/lib/types';
+import type { EndedDetail, OpenTarget, Session, SessionDetailData } from '@/lib/types';
 import { ContextGauge } from './ContextGauge';
 import { AgentGlyph, Icon, type IconName } from './icons';
 import { ActivityTab, AgentsTab, CostTab, ESTIMATE, SystemTab, TokensTab, ToolsTab } from './SessionTabs';
@@ -36,16 +36,21 @@ interface Props {
   onCopyResume: () => void;
   onOpen: (target: OpenTarget) => void;
   onShowPrices: () => void;
+  /** An ended session, read once: shown as it is, without refreshing. */
+  ended?: EndedDetail;
+  /** Leaves an ended session for the running ones. */
+  onClose?: () => void;
 }
 
-export function SessionDetail({ link, session, now, intervalMs, spans, system, tab, onTab, todayCost, onCopyResume, onOpen, onShowPrices }: Props) {
-  const [data, setData] = useState<SessionDetailData | null>(null);
+export function SessionDetail({ link, session, now, intervalMs, spans, system, tab, onTab, todayCost, onCopyResume, onOpen, onShowPrices, ended, onClose }: Props) {
+  const [polled, setPolled] = useState<SessionDetailData | null>(null);
+  const data = ended ?? polled;
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const id = session.key;
 
   useEffect(() => {
-    setData(null);
+    setPolled(null);
     setError(null);
   }, [id]);
 
@@ -54,12 +59,13 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
   }, [id, tab]);
 
   useEffect(() => {
+    if (ended) return;
     let alive = true;
     const load = () =>
       link.detail(id).then(
         (next) => {
           if (!alive) return;
-          setData(next);
+          setPolled(next);
           setError(null);
         },
         (reason) => alive && setError(String(reason)),
@@ -70,7 +76,7 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
       alive = false;
       clearInterval(timer);
     };
-  }, [link, id, intervalMs]);
+  }, [link, id, intervalMs, ended]);
 
   const tone = statusTone(session.status);
   const gauge = contextGauge(session);
@@ -96,8 +102,9 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
         </h2>
         <div className="flex min-w-0 flex-wrap gap-1.5">
           <button className={button('primary')} disabled={!session.resumeCommand} onClick={onCopyResume} title={`${resumeTitle(agentLabel(session.agent), session.resumeCommand)}${session.resumeCommand ? ' (c)' : ''}`}><Icon name="copy" size={13} />Copy resume</button>
-          <button className={button()} onClick={() => onOpen('terminal')} title="Open a terminal in this folder (t)"><Icon name="terminal" size={13} />Terminal</button>
-          <button className={button()} onClick={() => onOpen('folder')} title="Show this folder (o)"><Icon name="folder" size={13} />Folder</button>
+          {!ended && <button className={button()} onClick={() => onOpen('terminal')} title="Open a terminal in this folder (t)"><Icon name="terminal" size={13} />Terminal</button>}
+          <button className={button()} onClick={() => onOpen('folder')} title={ended ? 'Show the project folder' : 'Show this folder (o)'}><Icon name="folder" size={13} />Folder</button>
+          {onClose && <button className={button()} onClick={onClose} title="Back to the running sessions"><Icon name="close" size={13} />Close</button>}
         </div>
       </header>
 
@@ -105,7 +112,11 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
         <span className={METRIC}>
           <i className={cx('size-2 shrink-0 rounded-full', lamp(tone, session.statusInferred))} title={session.statusInferred ? INFERRED_TITLE : undefined} aria-hidden={!session.statusInferred} role={session.statusInferred ? 'img' : undefined} aria-label={session.statusInferred ? INFERRED_TITLE : undefined} />
           <b className={cx('truncate text-sm font-semibold', STATUS_TEXT[tone])}>{sentence(statusLabel(session.status))}</b>
-          <span className="shrink-0 text-muted">for <span className="num">{since(session.statusSince, now)}</span></span>
+          {ended ? (
+            <span className="shrink-0 text-muted"><span className="num">{since(session.statusSince, now)}</span> ago</span>
+          ) : (
+            <span className="shrink-0 text-muted">for <span className="num">{since(session.statusSince, now)}</span></span>
+          )}
         </span>
         <span className={METRIC} title={gauge ? contextTitle(gauge) : 'Context window estimate: no reply read yet'}>
           <span className={caption}>Context</span>

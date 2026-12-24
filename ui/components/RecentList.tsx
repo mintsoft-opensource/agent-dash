@@ -19,13 +19,17 @@ interface Props {
   runningKey: string;
   now: number;
   collapsed: boolean;
+  /** The ended session the detail pane shows, if any. */
+  viewing: string | null;
+  /** Opens an ended session in the detail pane. */
+  onDetail: (key: string) => void;
   onToggle: () => void;
   onCopy: (text: string, label: string) => void;
   onError: (message: string) => void;
 }
 
 /** Sessions that ended, newest first, from the agent CLIs' prompt histories. */
-export function RecentList({ link, filter, runningKey, now, collapsed, onToggle, onCopy, onError }: Props) {
+export function RecentList({ link, filter, runningKey, now, collapsed, viewing, onDetail, onToggle, onCopy, onError }: Props) {
   const [rows, setRows] = useState<RecentSession[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -78,7 +82,7 @@ export function RecentList({ link, filter, runningKey, now, collapsed, onToggle,
               const expanded = open === row.key;
               const resume = row.transcript ? row.resumeCommand : null;
               return (
-                <li key={row.key} className={cx('min-w-0 overflow-hidden rounded-md px-2.5 py-1.5 transition-colors duration-150', expanded ? 'bg-fg/6' : 'hover:bg-fg/5')}>
+                <li key={row.key} className={cx('min-w-0 overflow-hidden rounded-md px-2.5 py-1.5 transition-colors duration-150', viewing === row.key ? 'bg-phosphor/10' : expanded ? 'bg-fg/6' : 'hover:bg-fg/5')} aria-current={viewing === row.key ? 'true' : undefined}>
                   <button className="block w-full min-w-0 cursor-pointer text-left" onClick={() => setOpen(expanded ? null : row.key)} aria-expanded={expanded} title={`${agentLabel(row.agent)} · ${row.project}\n${row.prompts} prompt${row.prompts === 1 ? '' : 's'}`}>
                     <span className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-2">
                       <AgentGlyph agent={row.agent} />
@@ -94,6 +98,7 @@ export function RecentList({ link, filter, runningKey, now, collapsed, onToggle,
                   </button>
                   {expanded && (
                     <div className="mt-2 mb-0.5 flex flex-wrap gap-1.5 pl-6">
+                      <button className={SMALL_BUTTON} disabled={!row.transcript} onClick={() => onDetail(row.key)} title={row.transcript ? 'Show tokens, cost, subagents and tools of this session' : 'The transcript file is gone'}><Icon name="info" size={11} />Details</button>
                       <button className={SMALL_BUTTON} disabled={!resume} onClick={() => resume && onCopy(resume, 'Resume command')} title={row.transcript ? resumeTitle(agentLabel(row.agent), row.resumeCommand) : 'The transcript file is gone'}><Icon name="copy" size={11} />Copy resume</button>
                       <button className={SMALL_BUTTON} onClick={() => void link.openRecent(row.key).catch((reason) => onError(String(reason)))} title="Show the project folder"><Icon name="folder" size={11} />Folder</button>
                     </div>

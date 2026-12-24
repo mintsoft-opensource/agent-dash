@@ -19,13 +19,15 @@
 | `crates/core/src/monitor.rs` | provider들의 `discover` + 세션별 `Reader` → `Snapshot`. 세션의 `agent`는 provider id, `key`는 `<agent>:<session id>`, 도구가 상태를 기록하지 않으면 `status_inferred`. `Snapshot.providers`에 found·data_dir·enabled·세션 수. 꺼진 provider(`set_disabled`)는 읽지 않는다. `extension_sources()`로 스킬 목록을 락 밖에서 읽는다 |
 | `crates/core/src/pricing.rs` | 모델별 API 단가: Claude(캐시 쓰기 5분 1.25배·1시간 2배, 캐시 읽기는 모델별), OpenAI·Gemini(캐시 쓰기 없음, long-context 구간은 모델 id에 `[long]`을 붙여 따로 센다: `tiered_model`), `price_table`·`price_row`. 사용자 단가(`Prices`, `customize`로 검증)는 프로세스 전역 `CUSTOM`에 있고 `prefs.json`의 `prices`에 저장된다. 테스트는 map을 받는 `row_in`·`table_in`을 쓴다 |
 | `crates/core/src/usage.rs` | 사용량 인덱스. 켜진 provider의 모든 세션을 증분으로 읽어 (15분 UTC 슬롯, 세션, cwd, 모델, source) bucket으로 저장. 세션은 `(source, session)`으로 묶고 `agent`·`resume_command`를 붙인다. 개요·기간 리포트(`Query`의 agent·project·model 필터는 리포트에 보이는 이름과 같은 값, 비면 `(unknown)`)·heatmap·CSV/JSON export(열은 뒤에만 붙인다)·스킬/에이전트 호출 횟수 |
-| `crates/core/src/recent.rs` | 끝난 세션 목록: Claude Code는 `history.jsonl`(제목은 transcript 끝 256KB에서만 찾는다), 다른 도구는 provider의 `archive()` |
+| `crates/core/src/recent.rs` | 끝난 세션 목록: Claude Code는 `history.jsonl`(제목은 transcript 끝 256KB에서만 찾는다), 다른 도구는 provider의 `archive()`. `detail`은 목록에 있는 key만 처음부터 끝까지 한 번 읽어 `EndedDetail`(status `ended`)을 만들고 5분·4개까지 캐시한다 |
+| `crates/core/src/notify.rs` | 알림 판정(`Watcher`: 첫 snapshot은 기록만, 상태·실패 연속·세션 비용·예산 단계가 오를 때 `Notice`), 예산(`budget_lines`: 전체·도구별 일·월), 조용한 시간, 설정 검증(`NotifyPrefs::checked`) |
 | `crates/core/src/system.rs` | `sysinfo` 샘플러: CPU·메모리·swap·디스크·네트워크 + 세션 프로세스 트리별 CPU·메모리(세션 `key`로 구분, pid가 없는 세션은 없음) |
 | `crates/core/src/store.rs` | 앱 자체 JSON 파일(환경설정, 창 위치) 읽기·쓰기. 앱 데이터 폴더 전용 |
 | `crates/core/src/extensions.rs` | 스킬·에이전트 목록(사용자·실행 중 세션의 프로젝트·플러그인, 도구별 폴더). 같은 폴더를 가리키는 항목(`~/.agents/skills`와 그 링크)은 하나로 합치고 `used_by`에 도구를 적는다. 휴지통 이동·복원은 Claude Code 항목만 |
 | `crates/core/src/open.rs` | 터미널/폴더 열기, 허용된 링크 열기 (OS별 후보를 `Command::args`로 순서대로 시도) |
 | `crates/core/examples/snapshot.rs` | 실데이터 확인용: `cargo run -p agent-dash-core --example snapshot`은 집계만 출력한다(provider별 found·세션 수·끝난 세션 수·스킬 수). `-- --usage`는 사용량 합계, `-- --json`은 스냅샷 전체(내용 포함) |
 | `src-tauri/src/lib.rs` | Tauri 2 셸. 스레드 둘: 스냅샷 루프(`snapshot` emit, 트레이 갱신)와 시스템 샘플러(`system` emit). 세션·확장·recent 커맨드 |
+| `src-tauri/src/notify.rs` | 스냅샷 루프에서 알림을 보내고(창이 숨어도), 30초마다 예산을 잰다. 알림 id → 세션 key를 기억해 알림을 누르면 창을 열고 `select-session`. 소리(chime)만 page가 `notified`를 받아 낸다 |
 | `src-tauri/src/usage.rs` | 인덱서 스레드(Condvar로 깨움)와 `usage_*` 커맨드. `Monitor` 락을 잡지 않는다 |
 | `src-tauri/src/shell.rs` | 창(닫으면 트레이로, 위치·크기 저장), 트레이 메뉴, 네이티브 다이얼로그(`rfd`), 환경설정(`set_prefs`), autostart, zoom |
 | `ui/components/Dashboard.tsx` | 단일 화면. 헤더 탭(Sessions / Skills & agents / Usage / System), 요약 strip, palette, 설정, 단축키 |
@@ -37,10 +39,11 @@
 | `ui/components/Tooltip.tsx` | `TooltipLayer`: `title` 속성을 350ms 지연 tooltip 카드로 바꾼다. Dashboard에 한 번만 둔다 |
 | `ui/components/charts.tsx` | 직접 만든 차트(Bar는 HTML 막대, Line·Spark는 gradient area SVG, Heatmap). hover crosshair와 tooltip 카드. 차트 라이브러리를 쓰지 않는다 |
 | `ui/components/icons.tsx` | 아이콘·에이전트 glyph를 모아 둔 한 곳. 아이콘 교체는 이 파일만 바꾼다 |
-| `ui/lib/*.ts` | 순수 함수와 저장소: `agents`(도구 id → 이름), `sessions`(정렬·필터·에이전트 칩), `extensions`(used-by), `settings`(환경설정), `layout`(탭·선택·목록 폭·상세 탭·에이전트 필터), `notify`·`budget`(알림 규칙), `system`(10분 ring buffer), `usage`, `tape`, `palette`, `detail`, `chart`(곡선·area path), `tooltip`(tooltip 위치) |
+| `ui/lib/*.ts` | 순수 함수와 저장소: `agents`(도구 id → 이름), `sessions`(정렬·필터·에이전트 칩), `extensions`(used-by), `settings`(환경설정), `layout`(탭·선택·목록 폭·상세 탭·에이전트 필터), `notify`(Rust에 넘기는 알림·예산 설정, 예산 tooltip), `system`(10분 ring buffer), `usage`, `tape`, `palette`, `detail`, `chart`(곡선·area path), `tooltip`(tooltip 위치) |
 
-Tauri 이벤트: `snapshot`, `system`(샘플링을 끄면 `null` 한 번), `notifications-paused`, `select-session`(트레이에서 세션 선택).
-커맨드: `set_interval`, `set_system_sampling`, `session_detail`, `open_in`, `list_extensions`, `remove_extension`, `list_trash`, `restore_extension`, `recent_sessions`, `open_recent`, `usage_progress`, `usage_overview`, `usage_report`, `usage_export`, `usage_export_save`, `usage_refresh`, `usage_rebuild`, `usage_tool_uses`, `usage_unpriced_models`, `app_info`, `set_prefs`, `set_agent_enabled`, `set_autostart`, `choose_config_dir`, `reset_config_dir`, `open_trash`, `prices`, `set_price`, `reset_prices`, `open_app_link`, `set_zoom`, `pause_notifications`. 세션을 가리키는 커맨드(`session_detail`, `open_in`, `open_recent`)는 세션 `key`를 받는다.
+Tauri 이벤트: `snapshot`, `system`(샘플링을 끄면 `null` 한 번), `notifications-paused`, `select-session`(트레이·알림에서 세션 선택), `notified`(알림을 보냄, page가 소리를 낸다), `budget`(예산 상태가 바뀜).
+커맨드: `set_interval`, `set_system_sampling`, `session_detail`, `open_in`, `list_extensions`, `remove_extension`, `list_trash`, `restore_extension`, `recent_sessions`, `open_recent`, `recent_detail`, `set_notify_prefs`, `budget_status`, `usage_progress`, `usage_overview`, `usage_report`, `usage_export`, `usage_export_save`, `usage_refresh`, `usage_rebuild`, `usage_tool_uses`, `usage_unpriced_models`, `app_info`, `set_prefs`, `set_agent_enabled`, `set_autostart`, `choose_config_dir`, `reset_config_dir`, `open_trash`, `prices`, `set_price`, `reset_prices`, `open_app_link`, `set_zoom`, `pause_notifications`. 세션을 가리키는 커맨드(`session_detail`, `open_in`, `open_recent`, `recent_detail`)는 세션 `key`를 받는다.
+알림·예산 설정은 page의 localStorage가 편집 원본이고, 바뀔 때마다 `set_notify_prefs`로 Rust에 넘겨 `prefs.json`의 `notify`에 검증된 사본을 둔다(page가 뜨기 전에도 그 사본으로 판정). 도구 이름은 `ui/lib/agents.ts`와 `providers::label`이 같아야 한다.
 
 ## 데이터 사실 (2026-12 Windows 실측, macOS·Linux 미검증)
 - 실데이터로 확인한 도구는 Claude Code, Codex CLI(끝난 세션·사용량), Qwen Code(끝난 세션·사용량)뿐이다. 나머지는 upstream 소스나 서드파티 파서를 근거로 합성 fixture로만 검증했다(근거는 각 provider 파일 doc, 사용자용 표는 README).

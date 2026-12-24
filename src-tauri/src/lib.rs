@@ -1,3 +1,4 @@
+mod notify;
 mod shell;
 mod usage;
 
@@ -7,9 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use agent_dash_core::recent::{Recent, RecentSession};
+use agent_dash_core::recent::{Lookup, Recent, RecentSession};
 use agent_dash_core::system::{Sampler, SystemSample};
-use agent_dash_core::{Event, Extension, Monitor, SessionStats, Subagent, Target, TrashItem, open, providers, skills};
+use agent_dash_core::{EndedDetail, Event, Extension, Monitor, SessionStats, Subagent, Target, TrashItem, open, providers, skills};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
@@ -48,7 +49,10 @@ fn publish(app: &AppHandle, state: &AppState, roots: &Roots) -> bool {
         .iter()
         .filter_map(|session| Some((session.key.clone(), session.pid?)))
         .collect();
-    app.emit("snapshot", &snapshot).is_ok()
+    let sent = app.emit("snapshot", &snapshot).is_ok();
+    // After the page has the snapshot: notifications never hold one back.
+    notify::on_snapshot(app, &snapshot);
+    sent
 }
 
 /// One tick of the system sampler. It has its own thread, so a slow sample (listing every process on a busy
@@ -182,6 +186,32 @@ async fn recent_sessions(state: State<'_, AppState>, recent: State<'_, RecentSta
     .map_err(|error| error.to_string())?
 }
 
+/// Everything the detail page shows about an ended session, read once from its file. The key is looked up in the list
+/// of ended sessions here.
+#[tauri::command]
+async fn recent_detail(state: State<'_, AppState>, recent: State<'_, RecentState>, key: String) -> Result<EndedDetail, String> {
+    let (state, recent) = (state.inner().clone(), recent.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let (dir, hidden) = {
+            let monitor = lock(&state);
+            let hidden: HashSet<String> = monitor.disabled().into_iter().collect();
+            (monitor.config_dir().map(Path::to_path_buf), hidden)
+        };
+        // The list is looked up under the lock; the file is read without it, so the list and Folder stay quick.
+        let lookup = lock(&recent).lookup(dir.as_deref(), &key, &hidden)?;
+        match lookup {
+            Lookup::Kept(detail) => Ok(detail),
+            Lookup::Read(pending) => {
+                let detail = pending.read()?;
+                lock(&recent).keep(&key, &detail);
+                Ok(detail)
+            }
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Shows the project folder of an ended session. The key is looked up in the list of ended sessions here.
 #[tauri::command]
 async fn open_recent(state: State<'_, AppState>, recent: State<'_, RecentState>, key: String) -> Result<(), String> {
@@ -217,6 +247,9 @@ pub fn run() {
             restore_extension,
             recent_sessions,
             open_recent,
+            recent_detail,
+            notify::set_notify_prefs,
+            notify::budget_status,
             usage::usage_progress,
             usage::usage_overview,
             usage::usage_report,
@@ -263,6 +296,8 @@ pub fn run() {
             }
             // A desktop without a tray (some Linux sessions) still gets the window.
             let _ = shell::build_tray(&handle, &shell);
+            app.manage(notify::Notifier::new(shell.prefs().notify));
+            notify::listen(&handle);
             app.manage(shell.clone());
             app.manage(usage::spawn(data_dir, config, disabled));
             shell::restore_window(&handle, &shell);

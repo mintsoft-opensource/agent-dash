@@ -254,6 +254,11 @@ export interface SessionDetailData {
   timeline: TimelineEvent[];
 }
 
+/** An ended session read once: the detail page's data and the session it is about (status `ended`, no pid). */
+export interface EndedDetail extends SessionDetailData {
+  session: Session;
+}
+
 export interface RecentSession {
   agent: string;
   /** `<agent>:<session id>`. */

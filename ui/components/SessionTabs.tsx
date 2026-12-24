@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { cacheHitRatio, countNames, cumulative, modeLabel, percentOf, recap, shareOfToday, subagentName, subagentTotals, tokenKinds, tokenRows, turnView } from '@/lib/detail';
 import { agentLabel } from '@/lib/agents';
 import { NO_CACHE_WRITE, NO_COST, clockTime, duration, priceCell, priceModel, sentence, shortModel, shortPath, since, tokens, totalTokens, usd } from '@/lib/format';
-import { contextGauge, statusLabel, statusTone } from '@/lib/sessions';
+import { ENDED, contextGauge, statusLabel, statusTone } from '@/lib/sessions';
 import { LOAD_TEXT, bytes, loadLevel, peak, sessionSeries, shareOfLoad, type SystemSample } from '@/lib/system';
 import type { Span } from '@/lib/tape';
 import type { ActivityBucket, Session, SessionDetailData, SessionStats, SubagentState } from '@/lib/types';
@@ -126,19 +126,28 @@ function TurnCard({ session, stats, now }: { session: Session; stats: SessionSta
 
 export function ActivityTab({ session, now, spans, data, pending, loading }: TabProps & { session: Session; now: number; spans: Span[] }) {
   const tone = statusTone(session.status);
+  const over = session.status === ENDED;
   const summary = recap(session);
   const mode = modeLabel(session.permissionMode);
   const stats = data?.stats ?? null;
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       <div className="grid shrink-0 grid-cols-2 gap-3 @max-[640px]:grid-cols-1">
-        <Section title="Now" meta={`since ${clockTime(session.statusSince)}`}>
+        <Section title={over ? 'Ended' : 'Now'} meta={`${over ? 'last activity' : 'since'} ${clockTime(session.statusSince)}`}>
           <p className="flex min-w-0 items-baseline gap-2">
             <b className={cx('truncate text-xl font-semibold', STATUS_TEXT[tone])}>{sentence(statusLabel(session.status))}</b>
-            <span className="shrink-0 text-xs text-muted">for <span className="num">{since(session.statusSince, now)}</span></span>
+            {over ? (
+              <span className="shrink-0 text-xs text-muted"><span className="num">{since(session.statusSince, now)}</span> ago</span>
+            ) : (
+              <span className="shrink-0 text-xs text-muted">for <span className="num">{since(session.statusSince, now)}</span></span>
+            )}
           </p>
-          <TurnTape spans={spans} now={now} height={5} className="mt-2" />
-          <p className="num mt-1 flex justify-between text-2xs text-muted" aria-hidden><span>60 min ago</span><span>now</span></p>
+          {!over && (
+            <>
+              <TurnTape spans={spans} now={now} height={5} className="mt-2" />
+              <p className="num mt-1 flex justify-between text-2xs text-muted" aria-hidden><span>60 min ago</span><span>now</span></p>
+            </>
+          )}
           <div className="mt-2 flex min-w-0 flex-wrap gap-1.5">
             <Pill label="Model">{shortModel(session.model)}</Pill>
             {mode && <Pill label="Mode" title={`Permission mode: ${session.permissionMode}`}>{mode}</Pill>}
@@ -536,6 +545,7 @@ export function ToolsTab({ data, pending, loading }: TabProps) {
 }
 
 export function SystemTab({ session, system }: { session: Session; system: SystemSample[] | null }) {
+  if (session.status === ENDED) return <Note>This session has ended, so there is no process left to sample.</Note>;
   if (system === null) return <Note>System sampling is off. Turn it on in Settings, under General, to see this session&apos;s processes.</Note>;
   if (session.pid === null) return <Note>{agentLabel(session.agent)} runs this session without a process the app can see, so there is nothing to sample.</Note>;
   const series = sessionSeries(system, session.key);

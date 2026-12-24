@@ -218,7 +218,7 @@ export function Heatmap({ rows, rowLabels, columnLabels, tip, ariaLabel, classNa
   const peak = Math.max(0, ...rows.flat());
   return (
     <div className={cx('relative', className)} role="img" aria-label={ariaLabel} onPointerLeave={() => setHover(null)}>
-      <div className="grid gap-[3px]" style={{ gridTemplateColumns: `4ch repeat(${columns}, minmax(0, 1fr))` }}>
+      <div className="grid gap-[3px]" style={{ gridTemplateColumns: `28px repeat(${columns}, minmax(0, 1fr))` }}>
         {rows.map((row, rowIndex) => [
           <span key={`label-${rowIndex}`} className="text-2xs leading-[14px] text-muted">{rowLabels[rowIndex]}</span>,
           ...row.map((value, column) => (

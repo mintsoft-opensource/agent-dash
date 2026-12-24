@@ -1,6 +1,7 @@
 mod config;
 mod extensions;
 mod monitor;
+pub mod notify;
 mod open;
 mod pricing;
 pub mod providers;
@@ -9,7 +10,7 @@ mod transcript;
 
 pub use config::{config_dir, validate_config_dir};
 pub use extensions::{Extension, Kind, Scope, TrashItem};
-pub use monitor::{ExtensionSources, Monitor, Session, Snapshot};
+pub use monitor::{ENDED, EndedDetail, ExtensionSources, Monitor, Session, Snapshot};
 pub use open::{Target, is_web_link, open, open_link};
 pub use pricing::{
     CostParts, CustomPrice, LONG_TIER, PriceRow, Prices, Usage, base_model, cost_usd, customize, price_row, price_table, read_prices,
