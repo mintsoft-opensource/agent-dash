@@ -40,7 +40,7 @@ pub struct RecentSession {
     pub session_id: String,
     /// The session's cwd as written in the history.
     pub project: String,
-    /// Last path segment of `project`.
+    /// Last path segment of `project`, or the tool's name when no folder is known.
     pub name: String,
     /// The latest prompt, or the latest one matching the query; clipped.
     pub prompt: String,
@@ -313,14 +313,14 @@ impl Recent {
                     let read = provider
                         .open_archived(&item)
                         .is_some_and(|mut reader| reader.refresh(u64::MAX, &mut stats).is_ok());
-                    let row = (read && (stats.prompts > 0 || !stats.usage().is_empty())).then(|| {
+                    let row = (read && (provider.opaque() || stats.prompts > 0 || !stats.usage().is_empty())).then(|| {
                         let project = stats.cwd.clone().unwrap_or_default();
                         RecentSession {
                             agent: agent.to_string(),
                             key: key.clone(),
                             resume_command: provider.resume_command(&item.session_id),
                             session_id: item.session_id.clone(),
-                            name: last_segment(&project),
+                            name: providers::session_name(agent, &project),
                             project,
                             prompt: clip(stats.last_prompt.as_deref().unwrap_or_default(), PROMPT_CHARS),
                             at: stats.last_activity.unwrap_or(item.modified),
@@ -792,6 +792,32 @@ mod tests {
         let hidden: HashSet<String> = ["claude".to_string()].into();
         assert_eq!(recent.list_all(Some(&claude), &none, &hidden, "", 10).len(), 1);
         assert_eq!(recent.list_all(None, &none, &none, "", 10).len(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lists_sessions_whose_conversation_cannot_be_read() {
+        let dir = std::env::temp_dir().join(format!("agent-dash-recent-{}-opaque", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("conversations")).unwrap();
+        fs::write(dir.join("conversations").join("c-1.pb"), "encrypted").unwrap();
+        let antigravity = providers::antigravity::Antigravity::at(Some(dir.clone()));
+        let mut recent = Recent::with_providers(vec![Box::new(antigravity)]);
+        let none = HashSet::new();
+        let rows = recent.list_all(None, &none, &none, "", 10);
+        assert_eq!(
+            rows.len(),
+            1,
+            "nothing was asked as far as its files say, and it is a session all the same"
+        );
+        assert_eq!(
+            (rows[0].key.as_str(), rows[0].name.as_str(), rows[0].project.as_str()),
+            ("antigravity:c-1", "Antigravity", ""),
+            "named after its tool: no folder is known"
+        );
+        assert!(rows[0].resume_command.is_none());
+        let detail = recent.detail(None, "antigravity:c-1", &none).unwrap();
+        assert_eq!((detail.session.name.as_str(), detail.session.cost), ("Antigravity", None));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

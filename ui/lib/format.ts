@@ -72,6 +72,9 @@ export const NO_CACHE_WRITE = 'The vendor does not bill cache writes';
 /** Why a cost reads "—". */
 export const NO_COST = 'No estimate: the model has no known price, or the tool records no tokens';
 
+/** Why the folder buttons of a session are off. */
+export const NO_FOLDER = 'The tool does not record the project folder';
+
 /** The title of a resume button: the command, or why there is none. */
 export function resumeTitle(agentLabel: string, command: string | null): string {
   return command ? `Copy \`${command}\`` : `${agentLabel} has no resume command`;

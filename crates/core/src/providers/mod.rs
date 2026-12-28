@@ -11,6 +11,7 @@ use crate::transcript::Stats;
 
 pub mod aider;
 pub mod amp;
+pub mod antigravity;
 pub mod claude;
 pub mod cline;
 pub mod codex;
@@ -159,6 +160,18 @@ pub trait Provider: Send {
         Vec::new()
     }
 
+    /// The tool's conversations cannot be read, only told apart: a session is one even when nothing was asked in it
+    /// as far as its records say.
+    fn opaque(&self) -> bool {
+        false
+    }
+
+    /// The field that names the kind of a record in the tool's JSONL files, and the kinds the reader knows, those it
+    /// skips on purpose included. Only [`crate::verify`] asks: a kind outside the list hints at a changed format.
+    fn record_kinds(&self) -> Option<(&'static str, &'static [&'static str])> {
+        None
+    }
+
     /// The command that continues a session, where the tool has one.
     fn resume_command(&self, _session_id: &str) -> Option<String> {
         None
@@ -179,6 +192,7 @@ pub fn others() -> Vec<Box<dyn Provider>> {
         Box::new(codex::Codex::new()),
         Box::new(qwen::Qwen::new()),
         Box::new(gemini::Gemini::new()),
+        Box::new(antigravity::Antigravity::new()),
         Box::new(cline::Cline::new()),
     ];
     #[cfg(feature = "sqlite")]
@@ -213,6 +227,7 @@ pub fn label(id: &str) -> &str {
         "codex" => "Codex CLI",
         "qwen" => "Qwen Code",
         "gemini" => "Gemini CLI",
+        "antigravity" => "Antigravity",
         "cline" => "Cline CLI",
         "copilot" => "Copilot CLI",
         "droid" => "Factory Droid",
@@ -228,6 +243,14 @@ pub fn label(id: &str) -> &str {
         "aider" => "Aider",
         other => other,
     }
+}
+
+/// The name of a session its tool gave none: that of its folder, or the tool's when no folder is known.
+pub(crate) fn session_name(agent: &str, cwd: &str) -> String {
+    if cwd.is_empty() {
+        return label(agent).to_string();
+    }
+    folder_name(cwd)
 }
 
 /// The key of a session across providers: `claude:<session id>`.

@@ -314,6 +314,10 @@ impl Provider for Kiro {
     fn resume_command(&self, session_id: &str) -> Option<String> {
         Some(format!("kiro-cli chat --resume-id {session_id}"))
     }
+
+    fn record_kinds(&self) -> Option<(&'static str, &'static [&'static str])> {
+        Some(("kind", &["Prompt", "AssistantMessage", "ToolResults", "Clear"]))
+    }
 }
 
 #[cfg(test)]

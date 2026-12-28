@@ -4,6 +4,8 @@
 //! Codex keeps no registry of running sessions. A thread counts as running while its writer holds
 //! `thread-writer-locks/<thread id>.lock` (only the file names are read; opening a lock would break the writer), or
 //! while a `codex` process sits in the thread's folder and the rollout was written since that process started.
+//! Newer versions also write a `token_usage_record` per response. Its running total is that of the `token_count` next to
+//! it (0.154 to 0.166, compared on macOS), so it is not read: counting both would count twice.
 //! Whether Codex waits for an approval is not in the rollout, so the status is `busy` or `idle`, and inferred.
 
 use std::collections::HashMap;
@@ -563,6 +565,21 @@ impl Provider for Codex {
 
     fn resume_command(&self, session_id: &str) -> Option<String> {
         Some(format!("codex resume {session_id}"))
+    }
+
+    fn record_kinds(&self) -> Option<(&'static str, &'static [&'static str])> {
+        Some((
+            "type",
+            &[
+                "session_meta",
+                "turn_context",
+                "event_msg",
+                "response_item",
+                "compacted",
+                "world_state",
+                "token_usage_record",
+            ],
+        ))
     }
 }
 

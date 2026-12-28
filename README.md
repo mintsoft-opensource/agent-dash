@@ -1,6 +1,6 @@
 # AGENT-DASH
 
-> A **cross-platform desktop dashboard for the coding-agent CLIs running on your machine** — [Claude Code](https://code.claude.com), Codex CLI, Qwen Code, Gemini CLI and thirteen more. Who is working, who needs you, what it costs, and the skills and agents they load.
+> A **cross-platform desktop dashboard for the coding-agent CLIs running on your machine** — [Claude Code](https://code.claude.com), Codex CLI, Qwen Code, Gemini CLI and fourteen more. Who is working, who needs you, what it costs, and the skills and agents they load.
 > macOS · Windows · Linux. Sibling of [pm2-gui](https://github.com/mintsoft-opensource/pm2-gui) and [btop-gui](https://github.com/mintsoft-opensource/btop-gui).
 
 Apache-2.0 · Maintained by MintSoft · An independent project, not affiliated with or endorsed by Anthropic, OpenAI, Google, Alibaba, GitHub or any other vendor whose tool it reads.
@@ -26,7 +26,7 @@ Apache-2.0 · Maintained by MintSoft · An independent project, not affiliated w
 Costs are **estimates at API prices**, by default each vendor's list prices (input, output, cache writes, cache reads; the long-context tier of the OpenAI and Gemini models that have one). Subscription plans are billed differently. A tool billed in credits, or a model with no known list price, shows "—" instead of a cost. You can change any price, or add one for such a model, in Settings → Data; it applies to past usage too.
 
 ## Supported agents
-The first three were checked against real data on a Windows machine. The others are written from the tool's source code or, for closed-source tools, from the public schema or third-party parsers named below, with made-up fixtures; nothing was checked on a machine with the tool installed, so treat them as unverified.
+Claude Code, Codex CLI, Qwen Code and Antigravity were checked against real data on a Windows machine, Claude Code and Codex CLI on macOS too. The others are written from the tool's source code or, for closed-source tools, from the public schema or third-party parsers named below, with made-up fixtures; nothing was checked on a machine with the tool installed, so treat them as unverified.
 
 | Agent | Data it reads | Running sessions | Ended sessions and usage | Resume command | Basis |
 |---|---|---|---|---|---|
@@ -34,6 +34,7 @@ The first three were checked against real data on a Windows machine. The others 
 | Codex CLI | `~/.codex` (`$CODEX_HOME`), rollouts incl. `.jsonl.zst` | yes, working / idle estimated | yes, OpenAI list prices | `codex resume <id>` | **verified locally** (ended sessions and usage; a running session only with made-up data) |
 | Qwen Code | `~/.qwen` (`$QWEN_HOME`, `$QWEN_RUNTIME_DIR`) | yes, estimated | yes; "—" for models without a list price | `qwen --resume <id>` | **verified locally** (ended sessions and usage) |
 | Gemini CLI | `~/.gemini` (`$GEMINI_CLI_HOME`) | yes, estimated | yes, Gemini list prices | `gemini --resume <id>` | source |
+| Antigravity | `~/.gemini/antigravity`: conversation names and times, and the documents in `brain/` | estimated, without a folder or a process (made-up data only) | list, title and document summaries; conversations are encrypted, so no prompts, tokens, cost or project | — | **verified locally** (files on Windows) |
 | Cline CLI | `~/.cline/data/sessions` (`$CLINE_DIR`, …) | yes, pid and status recorded | yes | `cline --id <id>` | source |
 | opencode | `~/.local/share/opencode/opencode.db` (`$OPENCODE_DB`) | yes | yes | `opencode --session <id>` | source |
 | Goose | `sessions/sessions.db` in Goose's data folder (`$GOOSE_PATH_ROOT`) | yes, estimated | yes | `goose session --resume --session-id <id>` | source |
@@ -48,7 +49,13 @@ The first three were checked against real data on a Windows machine. The others 
 | Cursor CLI | `~/.cursor/projects/*/agent-transcripts` | no | list and timeline only, no tokens | — | third-party parser |
 | Aider | `.aider.chat.history.md` of a running `aider` | yes, estimated | no | — | source |
 
-Not supported: Antigravity.
+### Check it on your machine
+Reports from macOS and Linux, and for any tool marked unverified, are welcome. With [Rust](https://rustup.rs) installed:
+```bash
+git clone https://github.com/mintsoft-opensource/agent-dash && cd agent-dash
+cargo run -p agent-dash-core --example snapshot -- --verify
+```
+It prints one line per tool: whether it was found, how many session files it has, and what reading one of them gave (records, records of an unknown kind, failures, records with tokens). It prints no names, paths, titles, ids or text from a session, so you can paste the output into an issue as it is. `parse errors` and `nothing read` are the results worth reporting.
 
 ## How it works
 AGENT-DASH only reads files the agent CLIs already write. It never talks to a tool or to an API, and it never opens a tool's sign-in, credential, key or lock files (a lock is recognised by its file name only). SQLite databases are opened read-only, without creating any file next to them. The only network request is the update check, sent to GitHub when you press its button.

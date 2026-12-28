@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { agentLabel } from '@/lib/agents';
-import { resumeTitle, since } from '@/lib/format';
+import { NO_FOLDER, resumeTitle, since } from '@/lib/format';
 import type { AgentLink } from '@/lib/link';
 import type { RecentSession } from '@/lib/types';
 import { Panel, SkeletonRows, button, cx, linkButton, panelMeta, panelTitle } from './ui';
@@ -94,13 +94,13 @@ export function RecentList({ link, filter, runningKey, now, collapsed, viewing, 
                       {!row.transcript && row.prompt}
                     </span>
                     {expanded && row.transcript && row.title && <span className="mt-1 line-clamp-3 block pl-6 text-2xs break-words text-soft select-text">{row.prompt}</span>}
-                    {expanded && <MiddleEllipsis text={row.project} className="mt-1 pl-6 font-mono text-2xs text-muted" />}
+                    {expanded && row.project && <MiddleEllipsis text={row.project} className="mt-1 pl-6 font-mono text-2xs text-muted" />}
                   </button>
                   {expanded && (
                     <div className="mt-2 mb-0.5 flex flex-wrap gap-1.5 pl-6">
                       <button className={SMALL_BUTTON} disabled={!row.transcript} onClick={() => onDetail(row.key)} title={row.transcript ? 'Show tokens, cost, subagents and tools of this session' : 'The transcript file is gone'}><Icon name="info" size={11} />Details</button>
                       <button className={SMALL_BUTTON} disabled={!resume} onClick={() => resume && onCopy(resume, 'Resume command')} title={row.transcript ? resumeTitle(agentLabel(row.agent), row.resumeCommand) : 'The transcript file is gone'}><Icon name="copy" size={11} />Copy resume</button>
-                      <button className={SMALL_BUTTON} onClick={() => void link.openRecent(row.key).catch((reason) => onError(String(reason)))} title="Show the project folder"><Icon name="folder" size={11} />Folder</button>
+                      <button className={SMALL_BUTTON} disabled={!row.project} onClick={() => void link.openRecent(row.key).catch((reason) => onError(String(reason)))} title={row.project ? 'Show the project folder' : NO_FOLDER}><Icon name="folder" size={11} />Folder</button>
                     </div>
                   )}
                 </li>

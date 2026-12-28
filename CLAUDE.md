@@ -1,6 +1,6 @@
 # AGENT-DASH (agent-dash)
 
-로컬 에이전트 CLI(Claude Code, Codex CLI, Qwen Code, Gemini CLI 등 17종) 세션 전체와 스킬·에이전트, 사용량, 시스템 부하를 보는 크로스플랫폼(macOS·Windows·Linux) 데스크톱 GUI. 스택·디자인·규칙은 형제 프로젝트 `pm2-gui`, `btop-gui`와 같다.
+로컬 에이전트 CLI(Claude Code, Codex CLI, Qwen Code, Gemini CLI 등 18종) 세션 전체와 스킬·에이전트, 사용량, 시스템 부하를 보는 크로스플랫폼(macOS·Windows·Linux) 데스크톱 GUI. 스택·디자인·규칙은 형제 프로젝트 `pm2-gui`, `btop-gui`와 같다.
 사용자용 설명은 `README.md`, 요구사항은 `docs/PRD.md`, 이 파일은 구조와 개발 규칙·함정만 둔다.
 사용자에게 보이는 이름은 **AGENT-DASH**(`src-tauri/src/shell.rs`의 `APP_NAME`, 창 제목, 트레이, 알림)다. 머신 이름은 `agent-dash`다: crate `agent-dash-core`·`agent-dash`(lib `agent_dash_lib`), productName `agent-dash`, 식별자 `com.mintsoft.agentdash`, npm 패키지 `agent-dash`·`agent-dash-ui`, localStorage 키 `agent-dash.*`, 휴지통 `agent-dash-trash`. 옛 이름 `agent-gui`는 호환 코드 두 곳에만 남는다: 옛 localStorage 키를 한 번 옮기는 `ui/lib/storage.ts`, 옛 휴지통 `agent-gui-trash`를 읽고 복원하는 `extensions.rs`의 `LEGACY_TRASH`(새 삭제는 넣지 않는다).
 
@@ -10,7 +10,7 @@
 | `crates/core/src/config.rs` | Claude Code 설정 디렉터리 (`$CLAUDE_CONFIG_DIR` → `~/.claude`), 사용자가 고른 폴더 검증(`validate_config_dir`) |
 | `crates/core/src/providers/mod.rs` | 에이전트 CLI마다 provider 하나. `Provider`(id, data_dir, found, `discover` → 실행 중 `Live`, `open` → `Reader`, `archive` → 끝난 것 포함 `Archived`, `extensions`, `resume_command`), `Reader`(`refresh`로 `Stats` 갱신), `Source`(Jsonl·JsonDoc·Sqlite·None), `all()`·`others()`(앱이 보여 주는 순서), `session_key`(`<agent>:<session id>`) |
 | `crates/core/src/providers/claude/` | Claude Code: `registry.rs`(`sessions/<pid>.json`, PID 재사용 판정: 프로세스 시작 시각 ≤ `startedAt`+5초), `transcript.rs`(레코드 파서), `subagents.rs`(`subagents/*.jsonl`: 타입·설명·모델·토큰·실행 여부) |
-| `crates/core/src/providers/<tool>.rs` | `codex`·`qwen`·`gemini`·`cline`·`copilot`·`droid`·`pi`·`roo`·`continue_cli`·`amp`·`kiro`·`cursor`·`aider`, 그리고 `sqlite` feature가 켜졌을 때만 `opencode`·`goose`·`crush`. 형식의 근거(upstream 소스 파일, 공개 schema, 서드파티 파서)는 각 파일의 모듈 doc에 적는다 |
+| `crates/core/src/providers/<tool>.rs` | `codex`·`qwen`·`gemini`·`antigravity`·`cline`·`copilot`·`droid`·`pi`·`roo`·`continue_cli`·`amp`·`kiro`·`cursor`·`aider`, 그리고 `sqlite` feature가 켜졌을 때만 `opencode`·`goose`·`crush`. 형식의 근거(upstream 소스 파일, 공개 schema, 서드파티 파서)는 각 파일의 모듈 doc에 적는다 |
 | `crates/core/src/providers/common.rs` | 공용 reader: `JsonlReader`(offset 증분), `DocReader`(통째로 다시 쓰는 JSON), `StreamReader`(`.zst`를 줄 단위로), 시각·경로 helper, 테스트용 `testing::temp` |
 | `crates/core/src/providers/process.rs` | `ProcessTable`: 도구의 프로세스 찾기(`of_tool`: 실행 파일 이름이 도구 이름이거나, `node`·`python` 같은 runtime이 실행하는 **스크립트**가 그 도구일 때만. 스크립트 파일 이름이 도구 이름이거나 경로가 `@google/gemini-cli` 같은 패키지 폴더 안. 다른 인자나 경로 중간 폴더 이름은 보지 않는다), cwd와 수정 시각으로 실행 중 세션 짝짓기(`match_running`) |
 | `crates/core/src/providers/sqlite.rs` | SQLite 읽기 전용 열기(헤더 18–19바이트로 journal mode 판정: rollback journal은 `mode=ro`, WAL은 `-wal`·`-shm`이 둘 다 있을 때만 `mode=ro`, 아니면 `immutable=1`. `mode=ro`는 빠진 `-shm`·`-wal`을 만들기 때문), `file:` URI(UNC 포함), 짧은 query, `SqliteReader`, 세션 행 캐시 `Rows` |
@@ -21,11 +21,12 @@
 | `crates/core/src/usage.rs` | 사용량 인덱스. 켜진 provider의 모든 세션을 증분으로 읽어 (15분 UTC 슬롯, 세션, cwd, 모델, source) bucket으로 저장. 세션은 `(source, session)`으로 묶고 `agent`·`resume_command`를 붙인다. 개요·기간 리포트(`Query`의 agent·project·model 필터는 리포트에 보이는 이름과 같은 값, 비면 `(unknown)`)·heatmap·CSV/JSON export(열은 뒤에만 붙인다)·스킬/에이전트 호출 횟수 |
 | `crates/core/src/recent.rs` | 끝난 세션 목록: Claude Code는 `history.jsonl`(제목은 transcript 끝 256KB에서만 찾는다), 다른 도구는 provider의 `archive()`. `detail`은 목록에 있는 key만 처음부터 끝까지 한 번 읽어 `EndedDetail`(status `ended`)을 만들고 5분·4개까지 캐시한다 |
 | `crates/core/src/notify.rs` | 알림 판정(`Watcher`: 첫 snapshot은 기록만, 상태·실패 연속·세션 비용·예산 단계가 오를 때 `Notice`), 예산(`budget_lines`: 전체·도구별 일·월), 조용한 시간, 설정 검증(`NotifyPrefs::checked`) |
+| `crates/core/src/verify.rs` | 실기 검증 키트: provider마다 세션 파일 하나를 읽어 개수와 판정(`Verdict`)만 담은 `Report`. 이름·경로·제목·id·본문은 담지 않는다. `Provider::record_kinds`에 없는 종류는 `unknown`으로 센다 |
 | `crates/core/src/system.rs` | `sysinfo` 샘플러: CPU·메모리·swap·디스크·네트워크 + 세션 프로세스 트리별 CPU·메모리(세션 `key`로 구분, pid가 없는 세션은 없음) |
 | `crates/core/src/store.rs` | 앱 자체 JSON 파일(환경설정, 창 위치) 읽기·쓰기. 앱 데이터 폴더 전용 |
 | `crates/core/src/extensions.rs` | 스킬·에이전트 목록(사용자·실행 중 세션의 프로젝트·플러그인, 도구별 폴더). 같은 폴더를 가리키는 항목(`~/.agents/skills`와 그 링크)은 하나로 합치고 `used_by`에 도구를 적는다. 휴지통 이동·복원은 Claude Code 항목만 |
 | `crates/core/src/open.rs` | 터미널/폴더 열기, 허용된 링크 열기 (OS별 후보를 `Command::args`로 순서대로 시도) |
-| `crates/core/examples/snapshot.rs` | 실데이터 확인용: `cargo run -p agent-dash-core --example snapshot`은 집계만 출력한다(provider별 found·세션 수·끝난 세션 수·스킬 수). `-- --usage`는 사용량 합계, `-- --json`은 스냅샷 전체(내용 포함) |
+| `crates/core/examples/snapshot.rs` | 실데이터 확인용: `cargo run -p agent-dash-core --example snapshot`은 집계만 출력한다(provider별 found·세션 수·끝난 세션 수·스킬 수). `-- --verify`는 실기 검증(그대로 붙여 넣어도 되는 출력), `-- --usage`는 사용량 합계, `-- --json`은 스냅샷 전체(내용 포함) |
 | `src-tauri/src/lib.rs` | Tauri 2 셸. 스레드 둘: 스냅샷 루프(`snapshot` emit, 트레이 갱신)와 시스템 샘플러(`system` emit). 세션·확장·recent 커맨드 |
 | `src-tauri/src/notify.rs` | 스냅샷 루프에서 알림을 보내고(창이 숨어도), 30초마다 예산을 잰다. 알림 id → 세션 key를 기억해 알림을 누르면 창을 열고 `select-session`. 소리(chime)만 page가 `notified`를 받아 낸다 |
 | `src-tauri/src/usage.rs` | 인덱서 스레드(Condvar로 깨움)와 `usage_*` 커맨드. `Monitor` 락을 잡지 않는다 |
@@ -45,10 +46,12 @@ Tauri 이벤트: `snapshot`, `system`(샘플링을 끄면 `null` 한 번), `noti
 커맨드: `set_interval`, `set_system_sampling`, `session_detail`, `open_in`, `list_extensions`, `remove_extension`, `list_trash`, `restore_extension`, `recent_sessions`, `open_recent`, `recent_detail`, `set_notify_prefs`, `budget_status`, `usage_progress`, `usage_overview`, `usage_report`, `usage_export`, `usage_export_save`, `usage_refresh`, `usage_rebuild`, `usage_tool_uses`, `usage_unpriced_models`, `app_info`, `set_prefs`, `set_agent_enabled`, `set_autostart`, `choose_config_dir`, `reset_config_dir`, `open_trash`, `prices`, `set_price`, `reset_prices`, `open_app_link`, `set_zoom`, `pause_notifications`. 세션을 가리키는 커맨드(`session_detail`, `open_in`, `open_recent`, `recent_detail`)는 세션 `key`를 받는다.
 알림·예산 설정은 page의 localStorage가 편집 원본이고, 바뀔 때마다 `set_notify_prefs`로 Rust에 넘겨 `prefs.json`의 `notify`에 검증된 사본을 둔다(page가 뜨기 전에도 그 사본으로 판정). 도구 이름은 `ui/lib/agents.ts`와 `providers::label`이 같아야 한다.
 
-## 데이터 사실 (2026-12 Windows 실측, macOS·Linux 미검증)
-- 실데이터로 확인한 도구는 Claude Code, Codex CLI(끝난 세션·사용량), Qwen Code(끝난 세션·사용량)뿐이다. 나머지는 upstream 소스나 서드파티 파서를 근거로 합성 fixture로만 검증했다(근거는 각 provider 파일 doc, 사용자용 표는 README).
+## 데이터 사실 (2026-12 Windows 실측, macOS는 Claude Code·Codex만 확인, Linux 미검증)
+- 실데이터로 확인한 도구는 Claude Code, Codex CLI(끝난 세션·사용량), Qwen Code(끝난 세션·사용량), Antigravity(파일 구조)뿐이다. 나머지는 upstream 소스나 서드파티 파서를 근거로 합성 fixture로만 검증했다(근거는 각 provider 파일 doc, 사용자용 표는 README).
 - Codex: `sessions/YYYY/MM/DD/rollout-*-<thread id>.jsonl`, 일주일 지나면 `.jsonl.zst`(수백 MB로 풀리므로 반드시 스트리밍). 실행 중 판정은 `thread-writer-locks/<id>.lock`의 **파일 이름**(열면 writer가 깨진다)이나 그 폴더의 `codex` 프로세스. 승인 대기는 rollout에 없어 `busy`/`idle`만 추정한다. 제목은 `session_index.jsonl`에 있을 때만. 사용자 턴에는 `<environment_context>`, `<image …>`, `</image>`, "Codex could not read the local image at …" 같은 표식이 섞여 있어 프롬프트에서 뺀다. `session_meta`의 `creator_user_id`·`creator_account_id`는 읽지 않는다.
 - Codex 토큰 누적(rollout 644개·`token_count` 4,434개 실측): thread id 하나에 파일 하나, 누적(`total_token_usage`)이 줄어든 기록 0건. fork된 서브에이전트(`forked_from_id`, 11개)의 rollout은 부모 기록 9–26줄(`ordinal` < `subagent_history_start_ordinal`: `session_meta`·메시지·tool call)을 다시 적지만 `token_count`는 다시 적지 않고 누적도 0에서 시작한다 → 사용량 중복 없음, 인덱스에 dedupe를 두지 않는다. 사용자 수준 `codex fork`·resume 세션은 이 데이터에 없어 미검증. 누적이 줄면(`Stats::set_cumulative`) 다시 세기 시작한 것으로 보고 새 누적 전체를 더한다.
+- macOS 실측(2026-12-28): Claude Code와 Codex CLI 0.154–0.166이 `--verify`에서 `ok`. Codex 새 버전은 응답마다 `token_usage_record`도 적는데 누적값이 `token_count`와 같다(표본 117개 모두 일치) → 읽지 않는다. 둘 다 세면 두 배가 된다.
+- Antigravity: `conversations/<id>.pb`는 암호화돼 있어 열지 않는다(이름·수정 시각만). 제목과 타임라인은 `brain/<id>/*.md`와 `*.md.metadata.json`에서만 온다. cwd·pid·토큰이 없어 `match_running`을 쓰지 않고 "가장 먼저 뜬 `antigravity` 프로세스 뒤에 쓰였다"로 판정한다. macOS의 프로세스 이름은 미확인. 읽을 수 없는 도구는 `Provider::opaque`가 true이고 프롬프트가 없어도 끝난 세션 목록에 나온다.
 - 상태를 기록하지 않는 도구(Codex, Qwen, Gemini 등 대부분)는 "그 도구의 프로세스가 세션 폴더에 있고 파일이 프로세스 시작 뒤에 쓰였다"로 실행 중을 판정하고 상태는 마지막 레코드로 추정한다(`status_inferred`, UI는 속이 빈 램프).
 - 첫 사용량 인덱싱은 다른 도구 694파일·1.4GB에 약 39초(백그라운드 1회), 끝난 세션 목록 첫 호출은 2–4초, 이후는 캐시로 100ms 안쪽이다.
 - `sessions/<pid>.json`의 `status`: `busy`, `idle`, `waiting`(입력·승인 대기). 모르는 값은 그대로 표시.

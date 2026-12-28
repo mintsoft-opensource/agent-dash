@@ -57,6 +57,7 @@ export const UI_ICONS = {
 export const AGENT_ICONS = {
   'aider': <><path d="M2 2H22V22H2Z" strokeDasharray="4 4" strokeDashoffset="2" /><path d="M6 17L9.5 7 13 17 M7.4 13H11.6 M17 11V17" /><circle cx="17" cy="7" r="0.9" fill="currentColor" stroke="none" /></>,
   'amp': <><circle cx="12" cy="12" r="10" strokeDasharray="3.85 4" /><path d="M7 17L12 7 17 17 M9 13H15" /></>,
+  'antigravity': <><path d="M12 1L22 9V22H2V9Z" /><path d="M7 18L12 8 17 18 M9 14.5H15" /></>,
   'claude': <><path d="M7 2H17Q22 2 22 7V17Q22 22 17 22H7Q2 22 2 17V7Q2 2 7 2Z" /><path d="M16 7H11Q8 7 8 10V14Q8 17 11 17H16" /></>,
   'cline': <><path d="M2 2H15V5H22V22H2Z" /><path d="M10 8H8Q6 8 6 10V14Q6 16 8 16H10 M15 7V16H18" /></>,
   'codex': <><path d="M6 2H18L22 12 18 22H6L2 12Z" /><path d="M10 8H8Q6 8 6 10V14Q6 16 8 16H10 M14 10L18 16 M18 10L14 16" /></>,

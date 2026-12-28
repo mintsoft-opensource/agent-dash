@@ -2,7 +2,7 @@
 
 > 앱 이름은 AGENT-DASH, crate·패키지·식별자 이름은 `agent-dash`다(v0.0.1까지는 `agent-gui`).
 
-> 로컬에서 실행 중인 에이전트 CLI(Claude Code, Codex CLI, Qwen Code, Gemini CLI 등 17종) 세션 전체와 설치된 스킬·에이전트, 사용량, 시스템 부하를 한 창에서 보고 관리하는 크로스플랫폼(macOS·Windows·Linux) 데스크톱 GUI.
+> 로컬에서 실행 중인 에이전트 CLI(Claude Code, Codex CLI, Qwen Code, Gemini CLI 등 18종) 세션 전체와 설치된 스킬·에이전트, 사용량, 시스템 부하를 한 창에서 보고 관리하는 크로스플랫폼(macOS·Windows·Linux) 데스크톱 GUI.
 > 형제 프로젝트: `pm2-gui`, `btop-gui` (같은 스택·디자인). Anthropic·OpenAI·Google 등 어느 도구 제작사와도 무관한 독립 프로젝트.
 
 ## 1. 문제
@@ -29,7 +29,7 @@
 **비목표 (v0.1)**
 - 세션 제어(메시지 전송, 승인/거절, 중단). 내부 named pipe·소켓 프로토콜은 쓰지 않는다.
 - 원격 서버 세션 (v0.5 이후 btop-gui WebSocket 에이전트 방식으로 검토).
-- Antigravity 지원. 그리고 Claude Code 외 도구의 실기 검증: 실데이터로 확인한 것은 Claude Code·Codex CLI·Qwen Code뿐이고 나머지는 소스·서드파티 파서 근거의 "미검증" 지원이다(README 표).
+- Antigravity 대화 내용(암호화돼 있어 읽지 않는다. v0.5부터 목록과 작업 문서만). 그리고 Claude Code 외 도구의 실기 검증: 실데이터로 확인한 것은 Claude Code·Codex CLI·Qwen Code뿐이고 나머지는 소스·서드파티 파서 근거의 "미검증" 지원이다(README 표).
 - 영구 삭제, 원격 전송. 네트워크 요청은 사용자가 누른 업데이트 확인뿐이다.
 
 ## 4. 데이터 소스
@@ -51,6 +51,7 @@
 | 줄 단위 JSONL | Codex CLI(`.zst` 포함), Qwen Code, Gemini CLI, Copilot CLI, pi, Factory Droid, Kiro CLI, Cursor CLI | offset 증분 또는 스트리밍 |
 | 통째로 다시 쓰는 JSON | Cline CLI, Continue CLI, Roo Code CLI, Amp | 바뀌면 전체를 다시 읽음 |
 | SQLite | opencode, Goose, Crush | 읽기 전용(rollback journal DB는 `mode=ro`, WAL DB는 `-wal`·`-shm`이 둘 다 있을 때만 `mode=ro`, 아니면 `immutable=1`), query마다 짧은 트랜잭션. cargo feature `sqlite`(기본 on, bundled) |
+| 파일 이름·시각 + 작업 문서 | Antigravity | 대화는 암호화돼 있어 열지 않고 `brain/`의 문서와 metadata만 읽음 |
 | markdown | Aider | 실행 중인 `aider`의 `.aider.chat.history.md` 끝부분만 |
 
 - 실행 중 판정: 도구가 pid·상태를 기록하면(Claude Code, Cline) 그것을 쓰고, 아니면 "그 도구의 프로세스가 세션 폴더에 있고 파일이 프로세스 시작 뒤에 쓰였다"로 판정한다. 이때 상태는 마지막 레코드로 추정한 값이고 UI에 추정임을 표시한다(속이 빈 램프). Amp·Cursor CLI는 폴더를 알 수 없어 끝난 세션으로만 나온다.
@@ -118,7 +119,7 @@
 - **v0.2** 단가표 수정(구현됨), 슬래시 명령으로 실행한 스킬 집계(구현됨), (선택) Notikit 푸시
 - **v0.3** Usage 필터(행을 눌러 agent·project·model로 좁히기, export에도 적용, export에 agent 열), Top sessions 전체 수·인덱싱 파일 수 바로잡기, Usage 범위·묶음·지표 저장(구현됨)
 - **v0.4** 알림 판정을 core로 옮기기(창을 숨겨도 알림, 알림을 누르면 세션 선택), 도구별 예산, 끝난 세션 상세, Usage 이전 기간 대비 증감, Dialog 포커스 트랩 등 접근성 정리(구현됨)
-- **v0.5** 미검증 provider의 실기 검증(macOS·Linux 포함), Antigravity 검토
+- **v0.5** Antigravity 최소 지원(구현됨), 실기 검증 키트 `--verify`(구현됨), macOS에서 Claude Code·Codex CLI 확인(완료), Gemini CLI 실데이터 검증(로그인 필요, 남음). Linux와 나머지 도구는 키트 출력을 받아 반영
 - **이후** 원격 호스트 에이전트(WebSocket): "네트워크는 업데이트 확인뿐" 규칙과 CSP를 먼저 바꾸고 인증·암호화를 설계해야 한다
 
 ## 10. 완료 기준 (v0.1)

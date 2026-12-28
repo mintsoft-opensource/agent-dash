@@ -293,6 +293,10 @@ impl Provider for Droid {
         let Source::Jsonl(path) = &archived.source else { return None };
         Some(DroidReader::of(path))
     }
+
+    fn record_kinds(&self) -> Option<(&'static str, &'static [&'static str])> {
+        Some(("type", &["session_start", "message"]))
+    }
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ pub mod recent;
 pub mod store;
 pub mod system;
 pub mod usage;
+pub mod verify;
 
 pub mod skills {
     pub use crate::extensions::{list, remove, restore, trash, trash_dirs};
