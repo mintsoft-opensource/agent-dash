@@ -1,6 +1,6 @@
 //! Pieces the providers share: readers for the two file shapes, time parsing and small file helpers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -8,13 +8,12 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use super::process::START_SLACK_MS;
 use super::{Candidate, Live, Proc, Reader, Source, match_running};
 use crate::transcript::{Stats, Tail, parse_timestamp};
 
 /// How long a listing of a tool's session files is reused.
 const LIST_EVERY: Duration = Duration::from_secs(10);
-/// A session file may be written a little before its process reports its start time.
-const START_SLACK_MS: u64 = 5_000;
 
 /// Largest JSON document read as a whole. Session documents are a few MB; anything far beyond is not one.
 pub(crate) const MAX_DOC: u64 = 256 << 20;
@@ -50,6 +49,10 @@ impl<P: LineParser> Reader for JsonlReader<P> {
             self.tail.read_new(budget, |line| parser.line(line, sink))?;
         }
         Ok(())
+    }
+
+    fn caught_up(&self) -> bool {
+        !self.tail.behind()
     }
 }
 
@@ -175,7 +178,7 @@ impl Sessions {
         if self.listed.is_none_or(|at| at.elapsed() >= LIST_EVERY) {
             self.listed = Some(Instant::now());
             self.files = list();
-            let files = &self.files;
+            let files: HashSet<&PathBuf> = self.files.iter().collect();
             self.heads.retain(|path, _| files.contains(path));
         }
         let mut open: Vec<(Head, PathBuf, u64)> = Vec::new();
@@ -256,10 +259,9 @@ pub(crate) fn read_head(path: &Path, max: u64) -> Option<Vec<u8>> {
 
 /// The first complete line of a file, if it ends within `max` bytes.
 pub(crate) fn first_line(path: &Path, max: u64) -> Option<Vec<u8>> {
-    let mut head = read_head(path, max)?;
-    let end = head.iter().position(|byte| *byte == b'\n')?;
-    head.truncate(end);
-    Some(head)
+    let mut line = Vec::new();
+    io::BufRead::read_until(&mut io::BufReader::new(File::open(path).ok()?.take(max)), b'\n', &mut line).ok()?;
+    (line.pop() == Some(b'\n')).then_some(line)
 }
 
 /// Files directly in `dir` whose name ends with `suffix`, as `(path, file name)`. Names starting with a dot are skipped.

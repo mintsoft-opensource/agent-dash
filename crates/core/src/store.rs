@@ -1,7 +1,7 @@
 //! The app's own small JSON files (preferences, window place). They live in the app data folder, never in Claude Code's.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
@@ -25,7 +25,11 @@ pub fn write<T: Serialize>(path: &Path, value: &T, keep_out: Option<&Path>) -> i
     };
     fs::create_dir_all(parent)?;
     let temp = path.with_extension("tmp");
-    fs::write(&temp, serde_json::to_vec_pretty(value).map_err(io::Error::other)?)?;
+    let mut file = fs::File::create(&temp)?;
+    file.write_all(&serde_json::to_vec_pretty(value).map_err(io::Error::other)?)?;
+    // On disk before the rename, or a power cut could leave the new name with nothing in it.
+    file.sync_all()?;
+    drop(file);
     fs::rename(&temp, path)
 }
 

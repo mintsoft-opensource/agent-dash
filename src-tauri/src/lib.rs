@@ -12,7 +12,7 @@ use agent_dash_core::recent::{Lookup, Recent, RecentSession};
 use agent_dash_core::system::{Sampler, SystemSample};
 use agent_dash_core::{EndedDetail, Event, Extension, Monitor, SessionStats, Subagent, Target, TrashItem, open, providers, skills};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
 use shell::{Shell, ShellState};
 
@@ -41,7 +41,7 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// One tick of the refresh loop: the session snapshot.
-fn publish(app: &AppHandle, state: &AppState, roots: &Roots) -> bool {
+fn publish(app: &AppHandle, state: &AppState, roots: &Roots) {
     let snapshot = lock(state).snapshot();
     shell::update_tray(app, &snapshot);
     *lock(roots) = snapshot
@@ -49,23 +49,31 @@ fn publish(app: &AppHandle, state: &AppState, roots: &Roots) -> bool {
         .iter()
         .filter_map(|session| Some((session.key.clone(), session.pid?)))
         .collect();
-    let sent = app.emit("snapshot", &snapshot).is_ok();
+    let _ = app.emit("snapshot", &snapshot);
     // After the page has the snapshot: notifications never hold one back.
     notify::on_snapshot(app, &snapshot);
-    sent
+}
+
+/// Runs `tick` at the refresh interval for as long as the app lives. A tick that panics (a file in a shape no reader
+/// expects) is skipped, so one bad moment does not leave the window with numbers that never change again.
+fn every_interval(mut tick: impl FnMut() + Send + 'static) {
+    std::thread::spawn(move || {
+        loop {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut tick));
+            std::thread::sleep(Duration::from_millis(INTERVAL_MS.load(Ordering::Relaxed)));
+        }
+    });
 }
 
 /// One tick of the system sampler. It has its own thread, so a slow sample (listing every process on a busy
 /// machine) never holds a snapshot back.
-fn publish_system(app: &AppHandle, roots: &Roots, sampler: &mut Sampler, sampled: &mut bool) -> bool {
+fn publish_system(app: &AppHandle, roots: &Roots, sampler: &mut Sampler, sampled: &mut bool) {
     if SAMPLING.load(Ordering::Relaxed) {
         let sessions = lock(roots).clone();
         *sampled = true;
-        app.emit("system", sampler.sample(&sessions)).is_ok()
+        let _ = app.emit("system", sampler.sample(&sessions));
     } else if std::mem::take(sampled) {
-        app.emit("system", None::<SystemSample>).is_ok()
-    } else {
-        true
+        let _ = app.emit("system", None::<SystemSample>);
     }
 }
 
@@ -232,6 +240,9 @@ async fn open_recent(state: State<'_, AppState>, recent: State<'_, RecentState>,
 
 pub fn run() {
     tauri::Builder::default()
+        // First, as the plugin asks: a second start shows the window of the app that already runs, so that two apps never
+        // write the same preferences and usage index.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| shell::show_window(app)))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .manage(AppState::default())
@@ -303,19 +314,19 @@ pub fn run() {
             shell::restore_window(&handle, &shell);
             let roots = Roots::default();
             let (snapshots, snapshot_roots) = (handle.clone(), roots.clone());
-            std::thread::spawn(move || {
-                while publish(&snapshots, &state, &snapshot_roots) {
-                    std::thread::sleep(Duration::from_millis(INTERVAL_MS.load(Ordering::Relaxed)));
-                }
-            });
-            std::thread::spawn(move || {
-                let (mut sampler, mut sampled) = (Sampler::new(), false);
-                while publish_system(&handle, &roots, &mut sampler, &mut sampled) {
-                    std::thread::sleep(Duration::from_millis(INTERVAL_MS.load(Ordering::Relaxed)));
-                }
-            });
+            every_interval(move || publish(&snapshots, &state, &snapshot_roots));
+            let (mut sampler, mut sampled) = (Sampler::new(), false);
+            every_interval(move || publish_system(&handle, &roots, &mut sampler, &mut sampled));
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running the app");
+        .build(tauri::generate_context!())
+        .expect("error while running the app")
+        .run(|app, event| match event {
+            // Quitting from the macOS menu or logging out closes no window, so the place is kept here.
+            RunEvent::Exit => shell::on_exit(app),
+            // A click on the Dock icon while the window is hidden.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => shell::show_window(app),
+            _ => {}
+        });
 }

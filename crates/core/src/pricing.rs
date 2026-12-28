@@ -116,7 +116,7 @@ impl Price {
 pub const OPENAI_LONG: u64 = 272_000;
 pub const GEMINI_LONG: u64 = 200_000;
 
-/// US dollars per million tokens, from the vendors' price pages (2026-12-05).
+/// US dollars per million tokens, from the vendors' price pages (2026-12-05; the Claude models checked again on 2026-12-28).
 const PRICES: &[(&str, Price)] = &[
     ("claude-fable-5-2", Price::anthropic(8.0, 40.0, 0.20)),
     ("claude-mythos-5-2", Price::anthropic(8.0, 40.0, 0.20)),
@@ -124,14 +124,17 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-mythos-5-1", Price::anthropic(10.0, 50.0, 0.25)),
     ("claude-fable-5", Price::anthropic(10.0, 50.0, 1.0)),
     ("claude-mythos-5", Price::anthropic(10.0, 50.0, 1.0)),
+    ("claude-opus-5-6", Price::anthropic(4.0, 20.0, 0.20)),
     ("claude-opus-5-5", Price::anthropic(4.0, 20.0, 0.20)),
     ("claude-opus-5", Price::anthropic(5.0, 25.0, 0.50)),
     ("claude-opus-4-8", Price::anthropic(5.0, 25.0, 0.50)),
     ("claude-opus-4-7", Price::anthropic(5.0, 25.0, 0.50)),
     ("claude-opus-4-6", Price::anthropic(5.0, 25.0, 0.50)),
+    ("claude-sonnet-5-6", Price::anthropic(2.0, 10.0, 0.10)),
     ("claude-sonnet-5-5", Price::anthropic(2.0, 10.0, 0.10)),
     ("claude-sonnet-5", Price::anthropic(2.0, 10.0, 0.20)),
     ("claude-sonnet-4-6", Price::anthropic(3.0, 15.0, 0.30)),
+    // Prompts of up to 100K tokens. Longer ones cost five times as much, which is not applied: the estimate is then low.
     ("claude-haiku-5-5", Price::anthropic(0.10, 0.50, 0.01)),
     ("claude-haiku-4-5", Price::anthropic(1.0, 5.0, 0.10)),
     ("gpt-6-astra", Price::openai(10.0, 1.0, 50.0)),
@@ -431,6 +434,22 @@ pub fn cost_usd(model: &str, usage: &Usage) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_the_current_claude_models() {
+        for (model, input, output, cache_read) in [
+            ("claude-fable-5-2", 8.0, 40.0, 0.20),
+            ("claude-opus-5-6", 4.0, 20.0, 0.20),
+            ("claude-sonnet-5-6", 2.0, 10.0, 0.10),
+            ("claude-haiku-5-5", 0.10, 0.50, 0.01),
+        ] {
+            let row = row_in(&Prices::new(), model).unwrap_or_else(|| panic!("{model}"));
+            assert_eq!(
+                (row.model.as_str(), row.input, row.output, row.cache_read),
+                (model, input, output, cache_read)
+            );
+        }
+    }
 
     #[test]
     fn finds_the_price_line_of_a_model() {

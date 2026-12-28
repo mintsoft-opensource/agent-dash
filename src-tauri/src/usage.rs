@@ -190,7 +190,13 @@ fn pass(shared: &UsageShared) {
     let mut saved = Instant::now();
     for item in &pending {
         loop {
-            let Some(result) = lock(&shared.index).as_mut().map(|index| index.ingest(item, CHUNK)) else {
+            // A file of another tool is read whole: without the lock, so reports and budgets do not wait for it.
+            let reader = lock(&shared.index).as_ref().and_then(|index| index.reader(item));
+            let foreign = reader.map(|reader| reader.read());
+            let Some(result) = lock(&shared.index).as_mut().map(|index| match foreign {
+                Some(stats) => Ok(index.ingest_foreign(item, stats)),
+                None => index.ingest(item, CHUNK),
+            }) else {
                 return;
             };
             match result {

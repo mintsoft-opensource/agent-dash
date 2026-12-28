@@ -177,6 +177,8 @@ struct Watch {
     busy_since: Option<u64>,
     error_streak: u32,
     cost: f64,
+    /// The numbers come from a transcript that was read to its end. What rises before that is only being read.
+    settled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -309,6 +311,12 @@ impl Watcher {
         for session in sessions {
             let tone = tone(&session.status);
             let before = self.sessions.as_ref().and_then(|seen| seen.get(&session.key)).copied();
+            let settled = before.filter(|watch| watch.settled);
+            if session.catching_up && session.status_inferred {
+                // A status read off half a transcript is as provisional as its totals: look again when it is read.
+                next.extend(settled.map(|watch| (session.key.clone(), watch)));
+                continue;
+            }
             let cost = session.cost.unwrap_or(0.0);
             let mut busy_since = before.and_then(|watch| watch.busy_since);
             match tone {
@@ -350,8 +358,10 @@ impl Watcher {
                         format!("{} · worked {}", describe(session), duration((at - since) / 1000)),
                     );
                 }
-                let streak_before = before.map_or(0, |watch| watch.error_streak);
-                if session.error_streak >= prefs.error_streak && streak_before < prefs.error_streak {
+                if let Some(seen) = settled.filter(|_| !session.catching_up)
+                    && session.error_streak >= prefs.error_streak
+                    && seen.error_streak < prefs.error_streak
+                {
                     push(
                         NoticeKind::Errors,
                         format!("{}: {} tool calls failed in a row", session.name, session.error_streak),
@@ -359,8 +369,8 @@ impl Watcher {
                     );
                 }
                 if cost_threshold > 0.0
-                    && let Some(before) = before
-                    && before.cost < cost_threshold
+                    && let Some(seen) = settled.filter(|_| !session.catching_up)
+                    && seen.cost < cost_threshold
                     && cost >= cost_threshold
                 {
                     let partial = if session.cost_partial { "≥" } else { "" };
@@ -371,13 +381,19 @@ impl Watcher {
                     );
                 }
             }
+            // While it is read (again), the last complete numbers stay the ones to compare with.
+            let (error_streak, cost) = match settled {
+                Some(seen) if session.catching_up => (seen.error_streak, seen.cost),
+                _ => (session.error_streak, cost),
+            };
             next.insert(
                 session.key.clone(),
                 Watch {
                     tone,
                     busy_since,
-                    error_streak: session.error_streak,
+                    error_streak,
                     cost,
+                    settled: settled.is_some() || !session.catching_up,
                 },
             );
         }
@@ -385,8 +401,9 @@ impl Watcher {
         notices
     }
 
-    /// Notices for budgets whose level rose since the last look. A new day or month starts again from `Ok`.
-    pub fn budgets(&mut self, lines: &[BudgetLine]) -> Vec<Notice> {
+    /// Notices for budgets whose level rose since the last look. A new day or month starts again from `Ok`. While
+    /// notifications are `muted` a rise is held back, not forgotten: the first look after that reports it.
+    pub fn budgets(&mut self, lines: &[BudgetLine], muted: bool) -> Vec<Notice> {
         let mut next = HashMap::new();
         let mut notices = Vec::new();
         for line in lines {
@@ -400,6 +417,10 @@ impl Watcher {
             if let Some(previous) = previous
                 && line.level > previous
             {
+                if muted {
+                    next.insert(id, (line.key.clone(), previous));
+                    continue;
+                }
                 let owner = line
                     .agent
                     .as_deref()
@@ -601,6 +622,76 @@ mod tests {
     }
 
     #[test]
+    fn a_transcript_that_is_still_being_read_reports_no_failures_or_cost() {
+        let prefs = NotifyPrefs {
+            notify_cost: true,
+            cost_threshold: 5.0,
+            ..NotifyPrefs::default()
+        };
+        let with = |streak: u32, cost: f64, catching_up: bool| Session {
+            error_streak: streak,
+            cost: Some(cost),
+            catching_up,
+            ..session("k", "busy")
+        };
+        let mut watcher = Watcher::new();
+        watcher.sessions(&[with(0, 1.0, true)], 0, &prefs);
+        assert!(watcher.sessions(&[with(3, 6.0, true)], 1, &prefs).is_empty(), "read further");
+        assert!(watcher.sessions(&[with(3, 9.0, false)], 2, &prefs).is_empty(), "read to the end");
+        assert!(watcher.sessions(&[with(0, 9.5, false)], 3, &prefs).is_empty());
+        assert_eq!(
+            kinds(&watcher.sessions(&[with(3, 10.0, false)], 4, &prefs)),
+            [NoticeKind::Errors],
+            "a streak that happens now"
+        );
+        // The file is lost and read again from the start.
+        assert!(watcher.sessions(&[with(0, 0.0, true)], 5, &prefs).is_empty());
+        assert!(watcher.sessions(&[with(3, 10.0, false)], 6, &prefs).is_empty(), "nothing new");
+        // Its recorded status is known all the same.
+        let mut waiting = with(0, 0.0, true);
+        waiting.status = "waiting".into();
+        assert_eq!(kinds(&watcher.sessions(&[waiting], 7, &prefs)), [NoticeKind::Waiting]);
+
+        // A tool without a recorded status: the status of half a file says nothing.
+        let inferred = |status: &str, catching_up| Session {
+            status_inferred: true,
+            catching_up,
+            ..session("k", status)
+        };
+        let mut watcher = Watcher::new();
+        watcher.sessions(&[inferred("busy", true)], 0, &prefs);
+        assert!(watcher.sessions(&[inferred("idle", false)], 90_000, &prefs).is_empty());
+    }
+
+    #[test]
+    fn a_session_that_appears_with_old_failures_is_only_recorded() {
+        let prefs = NotifyPrefs::default();
+        let mut watcher = Watcher::new();
+        watcher.sessions(&[], 0, &prefs);
+        let failed = Session {
+            error_streak: 5,
+            ..session("k", "idle")
+        };
+        assert!(watcher.sessions(&[failed], 1, &prefs).is_empty());
+    }
+
+    #[test]
+    fn a_budget_passed_in_quiet_hours_is_reported_when_they_end() {
+        let prefs = NotifyPrefs {
+            budget_monthly: 10.0,
+            ..NotifyPrefs::default()
+        };
+        let lines = |spent: f64, day: &str| budget_lines(&overview(spent, spent, &[]), &prefs, day);
+        let mut watcher = Watcher::new();
+        assert!(watcher.budgets(&lines(1.0, "2026-12-24"), true).is_empty());
+        assert!(watcher.budgets(&lines(11.0, "2026-12-24"), true).is_empty(), "held back");
+        let notices = watcher.budgets(&lines(11.0, "2026-12-25"), false);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].title, "This month's budget is used up");
+        assert!(watcher.budgets(&lines(12.0, "2026-12-25"), false).is_empty(), "once");
+    }
+
+    #[test]
     fn keeps_only_the_kinds_that_are_switched_on() {
         let notice = |kind| Notice {
             kind,
@@ -675,7 +766,8 @@ mod tests {
             ..NotifyPrefs::default()
         };
         let mut watcher = Watcher::new();
-        let look = |watcher: &mut Watcher, spent: f64, day: &str| watcher.budgets(&budget_lines(&overview(spent, spent, &[]), &prefs, day));
+        let look =
+            |watcher: &mut Watcher, spent: f64, day: &str| watcher.budgets(&budget_lines(&overview(spent, spent, &[]), &prefs, day), false);
         assert!(
             look(&mut watcher, 9.0, "2026-12-24").is_empty(),
             "already at the warning level at start"
@@ -691,7 +783,7 @@ mod tests {
         added.agent_budgets.insert("codex".into(), AgentBudget { daily: 1.0, monthly: 0.0 });
         let over = budget_lines(&overview(8.0, 8.0, &[("codex", 5.0, 5.0)]), &added, "2026-12-25");
         assert!(
-            watcher.budgets(&over).is_empty(),
+            watcher.budgets(&over, false).is_empty(),
             "a budget set when it is already passed is not reported"
         );
     }

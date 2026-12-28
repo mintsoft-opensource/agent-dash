@@ -3,12 +3,13 @@
 //!
 //! Codex keeps no registry of running sessions. A thread counts as running while its writer holds
 //! `thread-writer-locks/<thread id>.lock` (only the file names are read; opening a lock would break the writer), or
-//! while a `codex` process sits in the thread's folder and the rollout was written since that process started.
+//! while a `codex` process sits in the thread's folder and the rollout was written since that process started. The
+//! background daemon (`codex app-server`, seen with 0.173 on macOS) is no such process: it stays for weeks.
 //! Newer versions also write a `token_usage_record` per response. Its running total is that of the `token_count` next to
 //! it (0.154 to 0.166, compared on macOS), so it is not read: counting both would count twice.
 //! Whether Codex waits for an approval is not in the rollout, so the status is `busy` or `idle`, and inferred.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::common::{JsonlReader, LineParser, dirs_in, file_stamp, files_in, first_line, iso_ms, modified_ms};
-use super::{Archived, Candidate, Live, ProcessTable, Provider, Reader, Source, match_running, tool_dir};
+use super::process::{START_SLACK_MS, match_sessions};
+use super::{Archived, Candidate, Live, Proc, ProcessTable, Provider, Reader, Source, match_running, tool_dir};
 use crate::extensions::{self, Extension, Kind, Scope};
 use crate::pricing::{Usage, tiered_model};
 use crate::transcript::{Stats, lenient, summarize_input};
@@ -287,7 +289,7 @@ fn call_summary(arguments: &serde_json::Map<String, Value>) -> Option<String> {
 }
 
 /// What the first record of a rollout says about the thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Head {
     id: String,
     cwd: String,
@@ -331,6 +333,56 @@ fn rollouts(home: &Path) -> Vec<(String, PathBuf, bool)> {
         }
     }
     found
+}
+
+/// `codex app-server` (the daemon Codex keeps running in the background, and what an editor starts) and
+/// `codex mcp-server` sit in some folder for weeks without a session of their own there. The command line is
+/// lowercase, one argument per line.
+fn is_server(cmd: &str) -> bool {
+    cmd.lines().skip(1).any(|arg| matches!(arg, "app-server" | "mcp-server"))
+}
+
+/// The threads that run now, as `(path, pid)`: those with a writer lock, then those a process without one must be
+/// writing. Each process is used once, so an older thread of the folder does not come up next to the one it writes.
+/// `threads` are the rollouts written since a process started; a subagent's rollout belongs to its parent's process.
+fn running(processes: &[Proc], threads: &[Thread]) -> Vec<(usize, Option<u32>)> {
+    let pick = |locked: bool| -> (Vec<usize>, Vec<Candidate>) {
+        threads
+            .iter()
+            .enumerate()
+            .filter(|(_, thread)| thread.locked == locked && (locked || thread.head.nickname.is_none()))
+            .map(|(index, thread)| {
+                let candidate = Candidate {
+                    cwd: thread.head.cwd.clone(),
+                    modified: thread.modified,
+                };
+                (index, candidate)
+            })
+            .unzip()
+    };
+    let (locked, candidates) = pick(true);
+    // A subagent has a lock as well: its parent is the one the process is named for.
+    let own: Vec<usize> = (0..locked.len())
+        .filter(|at| threads[locked[*at]].head.nickname.is_none())
+        .collect();
+    let own_candidates: Vec<Candidate> = own.iter().map(|at| candidates[*at].clone()).collect();
+    let claimed: HashMap<usize, u32> = match_sessions(processes, &own_candidates)
+        .into_iter()
+        .map(|(at, pid)| (locked[own[at]], pid))
+        .collect();
+    let mut found: Vec<(usize, Option<u32>)> = locked.iter().map(|index| (*index, claimed.get(index).copied())).collect();
+    let taken: HashSet<u32> = claimed.into_values().collect();
+    let free: Vec<Proc> = processes.iter().filter(|process| !taken.contains(&process.pid)).cloned().collect();
+    let (open, candidates) = pick(false);
+    found.extend(match_running(&free, &candidates).into_iter().map(|(at, pid)| (open[at], Some(pid))));
+    found
+}
+
+struct Thread {
+    head: Head,
+    path: PathBuf,
+    modified: u64,
+    locked: bool,
 }
 
 /// Thread ids that have a writer: the `<id>.lock` names in `thread-writer-locks/`. The files are never opened.
@@ -402,8 +454,8 @@ impl Codex {
             self.listing.index_stamp = stamp;
             self.listing.titles = titles(home);
         }
-        let plain = &self.listing.plain;
-        self.heads.retain(|path, _| plain.values().any(|kept| kept == path));
+        let plain: HashSet<&PathBuf> = self.listing.plain.values().collect();
+        self.heads.retain(|path, _| plain.contains(path));
     }
 
     fn head(&mut self, path: &Path) -> Option<Head> {
@@ -468,45 +520,44 @@ impl Provider for Codex {
 
     fn discover(&mut self, procs: &mut ProcessTable) -> Vec<Live> {
         let Some(home) = self.home.clone() else { return Vec::new() };
-        let processes = procs.of_tool("codex", &["@openai/codex"]);
-        if processes.is_empty() {
-            // A lock left behind by a crash has no process to go with it.
+        let all = procs.of_tool("codex", &["@openai/codex"]);
+        // A lock left behind by a crash has no process to go with it. A server may hold a real one, so it counts here.
+        let Some(earliest) = all.iter().map(|process| process.started * 1000).min() else {
             return Vec::new();
-        }
+        };
+        let processes = procs.of_tool_with("codex", &["@openai/codex"], |cmd| !is_server(cmd));
+        let since = processes.iter().map(|process| process.started * 1000).min();
         self.list(&home);
-        let mut lives: Vec<Live> = Vec::new();
-        for id in locked(&home) {
-            let Some(path) = self.listing.plain.get(&id).cloned() else {
+        let locks: HashSet<String> = locked(&home).into_iter().collect();
+        let mut threads: Vec<Thread> = Vec::new();
+        for (id, path) in self.listing.plain.clone() {
+            let locked = locks.contains(&id);
+            // A lock is enough next to a session's process: a thread just resumed has written nothing yet. With only a
+            // server left it may be stale, so the rollout must be newer than the server.
+            let after = match (locked, since) {
+                (true, Some(_)) => 0,
+                (true, None) => earliest,
+                (false, Some(since)) => since,
+                (false, None) => continue,
+            };
+            // There may be thousands of rollouts: only the ones that can be running are opened.
+            let Some((_, modified)) = file_stamp(&path).filter(|(_, modified)| modified + START_SLACK_MS >= after) else {
                 continue;
             };
             if let Some(head) = self.head(&path) {
-                lives.push(self.live(head, &path, None));
+                threads.push(Thread {
+                    head,
+                    path,
+                    modified,
+                    locked,
+                });
             }
         }
-        // Threads without a lock (older versions, `codex exec`): a process in the thread's folder that has written
-        // to the rollout since it started.
-        let paths: Vec<PathBuf> = self.listing.plain.values().cloned().collect();
-        let mut open: Vec<(Head, PathBuf, u64)> = Vec::new();
-        for path in paths {
-            let (Some(head), Some((_, modified))) = (self.head(&path), file_stamp(&path)) else {
-                continue;
-            };
-            if !lives.iter().any(|live| live.session_id == head.id) {
-                open.push((head, path, modified));
-            }
-        }
-        let candidates: Vec<Candidate> = open
-            .iter()
-            .map(|(head, _, modified)| Candidate {
-                cwd: head.cwd.clone(),
-                modified: *modified,
-            })
-            .collect();
-        for (index, pid) in match_running(&processes, &candidates) {
-            let (head, path, _) = &open[index];
-            lives.push(self.live(head.clone(), path, Some(pid)));
-        }
-        lives
+        threads.sort_by(|a, b| a.path.cmp(&b.path));
+        running(&processes, &threads)
+            .into_iter()
+            .map(|(index, pid)| self.live(threads[index].head.clone(), &threads[index].path, pid))
+            .collect()
     }
 
     fn open(&self, live: &Live) -> Option<Box<dyn Reader>> {
@@ -790,6 +841,54 @@ mod tests {
         let seen = format!("{:?} {:?} {:?} {:?}", stats.events, stats.cwd, stats.title, stats.last_prompt);
         assert!(!seen.contains("SECRET"));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn thread(id: &str, cwd: &str, modified: u64, locked: bool, nickname: Option<&str>) -> Thread {
+        Thread {
+            head: Head {
+                id: id.into(),
+                cwd: cwd.into(),
+                nickname: nickname.map(str::to_string),
+                ..Head::default()
+            },
+            path: PathBuf::from(id),
+            modified,
+            locked,
+        }
+    }
+
+    #[test]
+    fn a_process_runs_one_thread_and_it_is_the_parent() {
+        let process = Proc {
+            pid: 7,
+            started: 1,
+            cwd: Some(PathBuf::from("/work/app")),
+        };
+        let processes = [process];
+        // The thread the process wrote before (`/new`) has no lock any more.
+        let threads = [
+            thread("before", "/work/app", 9_000, false, None),
+            thread("now", "/work/app", 8_000, true, None),
+        ];
+        assert_eq!(running(&processes, &threads), [(1, Some(7))]);
+
+        // The subagent writes while its parent waits for it.
+        let threads = [
+            thread("parent", "/work/app", 8_000, false, None),
+            thread("child", "/work/app", 9_000, false, Some("scout")),
+        ];
+        assert_eq!(running(&processes, &threads), [(0, Some(7))]);
+
+        // A thread that a server writes has a lock and no process of its own.
+        assert_eq!(running(&[], &[thread("remote", "/work/app", 9_000, true, None)]), [(0, None)]);
+    }
+
+    #[test]
+    fn a_background_server_is_not_a_session() {
+        assert!(is_server("/opt/codex/bin/codex\napp-server\ndaemon\npid-update-loop"));
+        assert!(is_server("codex\n-c\nmodel=x\nmcp-server"));
+        assert!(!is_server("codex\nresume\n01a0"));
+        assert!(!is_server("/opt/app-server/codex"));
     }
 
     #[test]

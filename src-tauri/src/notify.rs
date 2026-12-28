@@ -77,17 +77,18 @@ pub fn on_snapshot(app: &AppHandle, snapshot: &Snapshot) {
     };
     let prefs = lock(&notifier.prefs).clone();
     let mut notices = lock(&notifier.watcher).sessions(&snapshot.sessions, snapshot.at, &prefs);
+    let now = now_ms();
+    let (_, minutes) = notify::local_clock(now);
+    let muted = notify::muted(&prefs, now, minutes, shell.paused_until());
     // While the index is still filling, spend only goes up as files are read: no budget is reported until it is done.
     let indexing = app.try_state::<UsageState>().is_none_or(|usage| usage.indexing());
     if let Some(status) = check_budgets(app, &notifier, &prefs, false)
         && !indexing
     {
-        notices.extend(lock(&notifier.watcher).budgets(&status.lines));
+        notices.extend(lock(&notifier.watcher).budgets(&status.lines, muted));
     }
     let notices = notify::wanted(notices, &prefs);
-    let now = now_ms();
-    let (_, minutes) = notify::local_clock(now);
-    if notices.is_empty() || notify::muted(&prefs, now, minutes, shell.paused_until()) {
+    if notices.is_empty() || muted {
         return;
     }
     for notice in &notices {

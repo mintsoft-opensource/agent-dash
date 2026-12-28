@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pricing::{Usage, base_model, cost_usd, price_row};
 use crate::providers::claude::RawUsage;
-use crate::providers::{Archived, Provider};
+use crate::providers::{Archived, Provider, Reader};
 use crate::transcript::{Stats, lenient, parse_timestamp};
 
 /// Bump when the cache layout or the meaning of its contents changes: an older cache is then dropped and rebuilt.
@@ -80,11 +80,20 @@ pub fn day_start(ms: u64, offset_secs: i32) -> u64 {
 
 /// When the local day of `ms` began, in the system's time zone.
 pub fn local_day_start(ms: u64) -> u64 {
-    let offset = chrono::Local
-        .timestamp_millis_opt(ms as i64)
-        .earliest()
-        .map_or(0, |at| at.offset().fix().local_minus_utc());
-    day_start(ms, offset)
+    day_start_in(&chrono::Local, ms)
+}
+
+/// Midnight has the offset that held at midnight, which is not the one of `ms` on the day the clocks change.
+fn day_start_in<Tz: TimeZone>(zone: &Tz, ms: u64) -> u64 {
+    let Some(at) = zone.timestamp_millis_opt(ms as i64).earliest() else {
+        return day_start(ms, 0);
+    };
+    let midnight = at.date_naive().and_time(chrono::NaiveTime::MIN);
+    match zone.from_local_datetime(&midnight).earliest() {
+        Some(start) => start.timestamp_millis().max(0) as u64,
+        // The clocks jump over midnight itself.
+        None => day_start(ms, at.offset().fix().local_minus_utc()),
+    }
 }
 
 /// Turns a UTC millisecond timestamp into local time. The app passes [`local_time`]; tests pass a fixed offset.
@@ -297,6 +306,18 @@ pub struct Pending {
     session: String,
     /// Set for a session of another tool: the provider's place in the index and the session's file.
     foreign: Option<(usize, Archived)>,
+}
+
+/// A session file of another tool, open and ready to be read without holding the index. See [`UsageIndex::reader`].
+pub struct ForeignRead(Option<Box<dyn Reader>>);
+
+impl ForeignRead {
+    /// Reads the file from start to end; `None` when it cannot be read.
+    pub fn read(self) -> Option<Stats> {
+        let mut stats = Stats::default();
+        self.0?.refresh(u64::MAX, &mut stats).ok()?;
+        Some(stats)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1040,20 +1061,26 @@ impl UsageIndex {
         pending
     }
 
-    /// Reads a session file of another tool from start to end and replaces what the session added before. A file
-    /// that cannot be read keeps its place, so it is not tried again until it changes.
-    fn ingest_foreign(&mut self, pending: &Pending, place: usize, item: &Archived) -> Ingested {
-        let mut stats = Stats::default();
-        let source = self.providers.get(place).map(|provider| provider.id()).unwrap_or(SOURCE);
-        let read = self
-            .providers
-            .get(place)
-            .and_then(|provider| provider.open_archived(item))
-            .is_some_and(|mut reader| reader.refresh(u64::MAX, &mut stats).is_ok());
-        let cells = if read {
-            self.foreign_cells(source, &item.session_id, &stats, item.modified)
-        } else {
-            self.foreign.remove(&pending.key).map(|file| file.cells).unwrap_or_default()
+    /// Opens a session file of another tool, or `None` for a transcript of Claude Code, which [`Self::ingest`] reads in
+    /// parts. Such a file is read as a whole and may take seconds, so whoever shares the index lets go of it meanwhile
+    /// and hands the result to [`Self::ingest_foreign`].
+    pub fn reader(&self, pending: &Pending) -> Option<ForeignRead> {
+        let (place, item) = pending.foreign.as_ref()?;
+        Some(ForeignRead(
+            self.providers.get(*place).and_then(|provider| provider.open_archived(item)),
+        ))
+    }
+
+    /// Replaces what a session of another tool added before with what was read now. A file that could not be read keeps
+    /// its place, so it is not tried again until it changes.
+    pub fn ingest_foreign(&mut self, pending: &Pending, read: Option<Stats>) -> Ingested {
+        let Some((place, item)) = &pending.foreign else {
+            return Ingested { bytes: 0, done: true };
+        };
+        let source = self.providers.get(*place).map(|provider| provider.id()).unwrap_or(SOURCE);
+        let cells = match read {
+            Some(stats) => self.foreign_cells(source, &item.session_id, &stats, item.modified),
+            None => self.foreign.remove(&pending.key).map(|file| file.cells).unwrap_or_default(),
         };
         let file = Foreign {
             size: item.size,
@@ -1120,8 +1147,8 @@ impl UsageIndex {
 
     /// Reads about `max_bytes` of the file's new bytes (at least one line). Only complete lines are consumed.
     pub fn ingest(&mut self, pending: &Pending, max_bytes: u64) -> io::Result<Ingested> {
-        if let Some((place, item)) = &pending.foreign {
-            return Ok(self.ingest_foreign(pending, *place, item));
+        if let Some(reader) = self.reader(pending) {
+            return Ok(self.ingest_foreign(pending, reader.read()));
         }
         let mut state = self.files.remove(&pending.key).unwrap_or_default();
         match self.read(pending, &mut state, max_bytes) {
@@ -1700,6 +1727,37 @@ mod tests {
     use serde_json::{Value, json};
 
     const OPUS: &str = "claude-opus-5-5";
+
+    /// A zone one hour ahead of UTC that moves to two hours at 01:00 UTC on 2026-03-29, like central Europe.
+    #[derive(Clone)]
+    struct SpringForward;
+
+    impl TimeZone for SpringForward {
+        type Offset = chrono::FixedOffset;
+        fn from_offset(_: &chrono::FixedOffset) -> Self {
+            SpringForward
+        }
+        fn offset_from_local_date(&self, date: &NaiveDate) -> chrono::LocalResult<chrono::FixedOffset> {
+            self.offset_from_local_datetime(&date.and_time(chrono::NaiveTime::MIN))
+        }
+        fn offset_from_local_datetime(&self, local: &chrono::NaiveDateTime) -> chrono::LocalResult<chrono::FixedOffset> {
+            chrono::LocalResult::Single(self.offset_from_utc_datetime(&(*local - chrono::TimeDelta::hours(1))))
+        }
+        fn offset_from_utc_date(&self, date: &NaiveDate) -> chrono::FixedOffset {
+            self.offset_from_utc_datetime(&date.and_time(chrono::NaiveTime::MIN))
+        }
+        fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> chrono::FixedOffset {
+            let change = NaiveDate::from_ymd_opt(2026, 3, 29).unwrap().and_hms_opt(1, 0, 0).unwrap();
+            chrono::FixedOffset::east_opt(if *utc < change { 3600 } else { 7200 }).unwrap()
+        }
+    }
+
+    #[test]
+    fn the_day_the_clocks_change_starts_at_its_own_midnight() {
+        let at = |text| parse_timestamp(text).unwrap();
+        assert_eq!(day_start_in(&SpringForward, at("2026-03-29T12:00:00Z")), at("2026-03-28T23:00:00Z"));
+        assert_eq!(day_start_in(&SpringForward, at("2026-03-30T12:00:00Z")), at("2026-03-29T22:00:00Z"));
+    }
 
     #[test]
     fn finds_the_start_of_a_local_day() {

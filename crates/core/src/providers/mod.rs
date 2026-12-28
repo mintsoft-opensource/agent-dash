@@ -107,6 +107,12 @@ pub trait Reader: Send {
         0
     }
 
+    /// `false` while a long file is still being read in parts, or was dropped after an error: the totals are then too
+    /// low, and their rise is not something that happened.
+    fn caught_up(&self) -> bool {
+        true
+    }
+
     /// `false` while the session's records have not been found yet.
     fn has_transcript(&self) -> bool {
         true
