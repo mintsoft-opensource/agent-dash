@@ -3,6 +3,8 @@
 //! `cargo run -p agent-dash-core --example snapshot` prints numbers only: which agent CLIs were found, how many
 //! sessions run, their token totals, and how many ended sessions and skills each tool has. Nothing a session said.
 //! `-- --usage` also indexes the usage of the tools other than Claude Code (into a temp file that is deleted again).
+//! `-- --verify` checks every reader against one session file of its tool and prints one line each: counts and fixed
+//! words, nothing that names a person, a project or a session, so the output can be posted in an issue.
 //! `-- --json` prints the whole snapshot instead, prompts and titles included.
 
 use std::collections::{BTreeMap, HashSet};
@@ -10,10 +12,14 @@ use std::time::Instant;
 
 use agent_dash_core::recent::Recent;
 use agent_dash_core::usage::{Grouping, Query, UsageIndex, local_time};
-use agent_dash_core::{Monitor, config_dir, providers};
+use agent_dash_core::{Monitor, config_dir, providers, verify};
 
 fn main() {
     let flag = |name: &str| std::env::args().any(|arg| arg == name);
+    if flag("--verify") {
+        verify_providers();
+        return;
+    }
     let mut monitor = Monitor::default();
     let mut snapshot = monitor.snapshot();
     for round in 0..2 {
@@ -133,5 +139,20 @@ fn main() {
             println!("  months={} sessions_listed={}", report.series.len(), report.sessions.len());
         }
         let _ = std::fs::remove_file(&cache);
+    }
+}
+
+fn verify_providers() {
+    println!(
+        "agent-dash {} on {} {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let mut monitor = Monitor::default();
+    monitor.snapshot();
+    let running = monitor.session_keys();
+    for provider in providers::all(config_dir()) {
+        println!("{}", verify::check(provider.as_ref(), &running).line());
     }
 }

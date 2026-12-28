@@ -1,32 +1,76 @@
 # AGENT-DASH
 
-> A **cross-platform desktop dashboard for the coding-agent CLIs running on your machine** — [Claude Code](https://code.claude.com), Codex CLI, Qwen Code, Gemini CLI and thirteen more. Who is working, who needs you, what it costs, and the skills and agents they load.
-> macOS · Windows · Linux. Sibling of [pm2-gui](https://github.com/mintsoft-opensource/pm2-gui) and [btop-gui](https://github.com/mintsoft-opensource/btop-gui).
+**A desktop dashboard for the coding-agent CLIs running on your machine**: Claude Code, Codex CLI, Qwen Code, Gemini CLI and fourteen more. See who is working, who needs you, what it costs, and which skills and agents they load.
 
-Apache-2.0 · Maintained by MintSoft · An independent project, not affiliated with or endorsed by Anthropic, OpenAI, Google, Alibaba, GitHub or any other vendor whose tool it reads.
+[![CI](https://github.com/mintsoft-opensource/agent-dash/actions/workflows/ci.yml/badge.svg)](https://github.com/mintsoft-opensource/agent-dash/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/mintsoft-opensource/agent-dash)](https://github.com/mintsoft-opensource/agent-dash/releases/latest)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](#license)
 
-## What it shows
-- **Sessions** (`1`): a resizable list on the left — the agent's mark and name, a status lamp (**working**, **needs input**, **idle**; drawn hollow when the status is estimated from the session file), context gauge, a 60-minute "turn tape" and estimated cost per session — and the selected session on the right. Filter chips (`All · Claude 4 · Codex 1 …`) appear for the agents found on this machine. Below the list, **recent** sessions that already ended, with **Details** (the same tabs as a running session, read once from its file), **Copy resume** and **Folder**.
-- **Session detail**: a compact header (agent, name, title, status, context gauge, estimated cost, **Copy resume** / **Terminal** / **Folder**) over six tabs:
-  **Activity** (current turn, running tools, last tool, live turn-grouped timeline with You/AI/Tool/Err filters) ·
-  **Tokens** (input, output, cache read, cache write 5m/1h, cache hit ratio, per model, tokens per 5 minutes, context size with compactions) ·
-  **Cost** (by category and model, over time, $/h, share of today, the prices used) ·
-  **Agents** (subagents with type, model, tokens, cost, state) ·
-  **Tools & files** (tool ranking with failures, files touched, failed calls) ·
-  **System** (the session's process tree: CPU, memory, child processes).
-  **Copy resume** copies the tool's own command (`claude --resume <id>`, `codex resume <id>`, …) where the tool has one.
-- **Summary strip**: sessions needing input or working, today's estimated cost, fresh vs cache tokens, burn rate of the current 5-hour block, and compact CPU / memory / network sparklines.
-- **Skills & agents** (`2`): everything Claude Code, Codex CLI, Qwen Code, Gemini CLI and Copilot CLI load — yours, the projects of running sessions, and plugins, grouped per plugin — with a filter per tool, how often each one was used in the last 30 days (called by the model, or typed by you as a slash command) and an "unused 30d" filter. A skill several tools share (`~/.agents/skills`, or links to it) is listed once with a "used by" badge per tool. **Delete** your own and project items of Claude Code, **restore** them from the trash; items of other tools are read-only.
-- **Usage** (`3`): estimated cost and tokens for today / 7 days / 30 days / a custom range, by day, week or month; by project, model and agent CLI; top sessions; an hour × weekday heatmap; CSV / JSON export (with the agent of each row). Click a project, model or agent to show only that one; filters combine, and the export follows them. Cost and tokens are compared with the same number of days before the range. The range, grouping and metric are kept across restarts.
-- **System** (`4`): CPU (total and per core), memory, swap, disks, network and the load of each session's process tree over the last 10 minutes.
-- **Notifications and tray**: a session needs input, finished a long turn, hit a streak of tool errors, passed a cost threshold, or a daily / monthly budget is reached — overall or for one agent CLI. Notifications are decided by the app itself, so they keep coming while the window is hidden in the tray; clicking one opens its session. Quiet hours, a one-hour pause, and a tray menu that lists the sessions waiting for you.
-- **Settings** (`,`): refresh interval, launch at login, tray behaviour, always on top, light / dark mode, theme (phosphor, amber, matrix), accent, scanlines (off by default), density, text size, reduced motion, notifications, budgets (overall and per agent CLI), the Claude Code folder, the usage index, the price list (change a price, or add a model the list does not have), a read-only update check, and **Agents**: every supported tool with found / not found, its data folder and a switch. A tool that is off is not read at all.
-- **Command palette** (`Ctrl`/`⌘` + `K`) and a shortcut list (`?`).
+![AGENT-DASH: running sessions, session details, skills, usage, system load and light mode](docs/media/demo.gif)
 
+<sub>The real interface with made-up projects, prompts and numbers. [Full-quality video (mp4)](https://github.com/mintsoft-opensource/agent-dash/releases/download/v0.5.0/agent-dash-demo.mp4)</sub>
+
+- **One list for every agent.** Working, needs input or idle, with context size and estimated cost per session.
+- **Know when you are needed.** Notifications for input requests, finished turns, error streaks and budgets, even with the window closed to the tray.
+- **See where the money goes.** Estimated cost and tokens by day, project, model and agent, with CSV and JSON export.
+- **Stays on your machine.** It reads files the tools already write. No account, no telemetry; the only network request is the update check you start yourself.
+
+[Install](#install) · [Features](#features) · [Supported agents](#supported-agents) · [How it works](#how-it-works) · [Development](#development) · [Shortcuts](#keyboard-shortcuts)
+
+## Install
+Download the file for your system from the [latest release](https://github.com/mintsoft-opensource/agent-dash/releases/latest):
+
+| System | File |
+|---|---|
+| macOS, Apple silicon | `agent-dash_<version>_aarch64.dmg` |
+| macOS, Intel | `agent-dash_<version>_x64.dmg` |
+| Windows | `agent-dash_<version>_x64-setup.exe` or `agent-dash_<version>_x64_en-US.msi` |
+| Debian, Ubuntu | `agent-dash_<version>_amd64.deb` |
+| Fedora, openSUSE | `agent-dash-<version>-1.x86_64.rpm` |
+| Other Linux | `agent-dash_<version>_amd64.AppImage` (make it executable first) |
+
+**The macOS app is not signed or notarized by Apple**, so macOS blocks it the first time. If you trust the download, move the app to Applications and run this once:
+```bash
+xattr -dr com.apple.quarantine /Applications/agent-dash.app
+```
+The Windows installers are not signed either, so SmartScreen may ask you to confirm. You can also [build it yourself](#development).
+
+Then start the app. There is nothing to configure: it finds the tools installed on your machine and lists their sessions. The first usage index is built in the background and can take a minute if you have a long history.
+
+## Features
+| | |
+|---|---|
+| ![Cost tab of a session](docs/media/session-cost.jpg) | ![Usage for 30 days, one project selected](docs/media/usage.jpg) |
+| ![System load](docs/media/system.jpg) | ![Light mode](docs/media/light.jpg) |
+
+**Sessions** (`1`)
+- Every running session with its status, context gauge, a tape of the last 60 minutes and estimated cost. A hollow lamp means the status is estimated from the session file.
+- Six detail tabs: **Activity** (current turn and live timeline), **Tokens**, **Cost**, **Agents** (subagents), **Tools & files** (with failed calls) and **System** (the session's process tree).
+- Sessions that already ended, with the same details.
+- **Copy resume** copies the tool's own command, such as `claude --resume <id>` or `codex resume <id>`. **Terminal** and **Folder** open the session's folder.
+
+**Skills & agents** (`2`)
+- What Claude Code, Codex CLI, Qwen Code, Gemini CLI and Copilot CLI load: yours, your projects' and from plugins.
+- How often each was used in the last 30 days, and a filter for the unused ones. A skill shared by several tools is listed once.
+- Delete and restore Claude Code's own items. Items of other tools are read-only.
+
+**Usage** (`3`)
+- Today, 7 days, 30 days or a custom range, by day, week or month, compared with the same number of days before.
+- By project, model and agent, plus top sessions and an hour × weekday heatmap. Click a row to filter; the export follows the filters.
+
+**System** (`4`)
+- CPU, memory, swap, disks and network over the last 10 minutes, and the load of each session's process tree.
+
+**Notifications, tray and settings**
+- Alerts when a session needs input, finishes a long turn, hits a streak of errors, passes a cost threshold or reaches a daily or monthly budget, overall or for one agent. Click one to open its session. Quiet hours and a one-hour pause are included.
+- Settings (`,`): light and dark mode, themes, density, text size, launch at login, budgets, the price list, and a switch per agent. A tool that is off is not read at all.
+- Command palette with `Ctrl`/`⌘` + `K`.
+
+### About the costs
 Costs are **estimates at API prices**, by default each vendor's list prices (input, output, cache writes, cache reads; the long-context tier of the OpenAI and Gemini models that have one). Subscription plans are billed differently. A tool billed in credits, or a model with no known list price, shows "—" instead of a cost. You can change any price, or add one for such a model, in Settings → Data; it applies to past usage too.
 
 ## Supported agents
-The first three were checked against real data on a Windows machine. The others are written from the tool's source code or, for closed-source tools, from the public schema or third-party parsers named below, with made-up fixtures; nothing was checked on a machine with the tool installed, so treat them as unverified.
+Claude Code, Codex CLI, Qwen Code and Antigravity were checked against real data on a Windows machine, Claude Code and Codex CLI on macOS too. The others are written from the tool's source code or, for closed-source tools, from the public schema or third-party parsers named below, with made-up fixtures; nothing was checked on a machine with the tool installed, so treat them as unverified.
 
 | Agent | Data it reads | Running sessions | Ended sessions and usage | Resume command | Basis |
 |---|---|---|---|---|---|
@@ -34,6 +78,7 @@ The first three were checked against real data on a Windows machine. The others 
 | Codex CLI | `~/.codex` (`$CODEX_HOME`), rollouts incl. `.jsonl.zst` | yes, working / idle estimated | yes, OpenAI list prices | `codex resume <id>` | **verified locally** (ended sessions and usage; a running session only with made-up data) |
 | Qwen Code | `~/.qwen` (`$QWEN_HOME`, `$QWEN_RUNTIME_DIR`) | yes, estimated | yes; "—" for models without a list price | `qwen --resume <id>` | **verified locally** (ended sessions and usage) |
 | Gemini CLI | `~/.gemini` (`$GEMINI_CLI_HOME`) | yes, estimated | yes, Gemini list prices | `gemini --resume <id>` | source |
+| Antigravity | `~/.gemini/antigravity`: conversation names and times, and the documents in `brain/` | estimated, without a folder or a process (made-up data only) | list, title and document summaries; conversations are encrypted, so no prompts, tokens, cost or project | — | **verified locally** (files on Windows) |
 | Cline CLI | `~/.cline/data/sessions` (`$CLINE_DIR`, …) | yes, pid and status recorded | yes | `cline --id <id>` | source |
 | opencode | `~/.local/share/opencode/opencode.db` (`$OPENCODE_DB`) | yes | yes | `opencode --session <id>` | source |
 | Goose | `sessions/sessions.db` in Goose's data folder (`$GOOSE_PATH_ROOT`) | yes, estimated | yes | `goose session --resume --session-id <id>` | source |
@@ -48,7 +93,13 @@ The first three were checked against real data on a Windows machine. The others 
 | Cursor CLI | `~/.cursor/projects/*/agent-transcripts` | no | list and timeline only, no tokens | — | third-party parser |
 | Aider | `.aider.chat.history.md` of a running `aider` | yes, estimated | no | — | source |
 
-Not supported: Antigravity.
+### Check it on your machine
+Reports from macOS and Linux, and for any tool marked unverified, are welcome. With [Rust](https://rustup.rs) installed:
+```bash
+git clone https://github.com/mintsoft-opensource/agent-dash && cd agent-dash
+cargo run -p agent-dash-core --example snapshot -- --verify
+```
+It prints one line per tool: whether it was found, how many session files it has, and what reading one of them gave (records, records of an unknown kind, failures, records with tokens). It prints no names, paths, titles, ids or text from a session, so you can paste the output into an issue as it is. `parse errors` and `nothing read` are the results worth reporting.
 
 ## How it works
 AGENT-DASH only reads files the agent CLIs already write. It never talks to a tool or to an API, and it never opens a tool's sign-in, credential, key or lock files (a lock is recognised by its file name only). SQLite databases are opened read-only, without creating any file next to them. The only network request is the update check, sent to GitHub when you press its button.
@@ -77,10 +128,10 @@ The **usage index** (a cache of per-day totals built in the background from ever
 npm ci && npm --prefix ui ci
 npm run dev                        # Desktop app (Next dev server on :3462 + Tauri)
 cargo test --workspace && npm --prefix ui test
-cargo run -p agent-dash-core --example snapshot   # Print what the app sees, as JSON
+cargo run -p agent-dash-core --example snapshot   # Counts of what the app sees, no content
 npm run build                      # Installer for the current OS
 ```
-The UI toolchain needs Node `^20.19` or `>=22.12`.
+You need [Rust](https://rustup.rs) and the [Tauri system packages](https://v2.tauri.app/start/prerequisites/) for your OS. The UI toolchain needs Node `^20.19` or `>=22.12`.
 
 ## Keyboard shortcuts
 | Key | Action |
@@ -102,6 +153,8 @@ The UI toolchain needs Node `^20.19` or `>=22.12`.
 A dark "phosphor" look with a light mode: three surface tones with hairline borders instead of boxes, blue for selection and live marks only, amber for needs-input, green for working, red for failures and limits. Labels are set in Inter, and numbers, ids, paths, code and the timeline in IBM Plex Mono with tabular figures. Both fonts are bundled, nothing is loaded from a CDN. Text and status colours keep at least 4.5:1 against every surface in every theme, accent and mode (checked by a test), and transitions stop when the system or the app asks for reduced motion.
 
 ## License
-Apache-2.0
+Apache-2.0 · Maintained by MintSoft · Sibling of [pm2-gui](https://github.com/mintsoft-opensource/pm2-gui) and [btop-gui](https://github.com/mintsoft-opensource/btop-gui).
+
+An independent project, not affiliated with or endorsed by Anthropic, OpenAI, Google, Alibaba, GitHub or any other vendor whose tool it reads.
 
 Bundled fonts: [Inter](https://rsms.me/inter/) and [IBM Plex Mono](https://github.com/IBM/plex), both under the SIL Open Font License 1.1 (`ui/public/fonts/Inter-LICENSE.txt`, `@fontsource/ibm-plex-mono`).

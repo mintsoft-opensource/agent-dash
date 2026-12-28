@@ -236,6 +236,10 @@ impl Provider for Qwen {
     fn resume_command(&self, session_id: &str) -> Option<String> {
         Some(format!("qwen --resume {session_id}"))
     }
+
+    fn record_kinds(&self) -> Option<(&'static str, &'static [&'static str])> {
+        Some(("type", &["user", "assistant", "tool_result", "system"]))
+    }
 }
 
 #[cfg(test)]

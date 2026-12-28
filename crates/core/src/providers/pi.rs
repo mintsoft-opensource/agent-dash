@@ -284,6 +284,21 @@ impl Provider for Pi {
     fn resume_command(&self, session_id: &str) -> Option<String> {
         Some(format!("pi --session {session_id}"))
     }
+
+    fn record_kinds(&self) -> Option<(&'static str, &'static [&'static str])> {
+        Some((
+            "type",
+            &[
+                "session",
+                "message",
+                "model_change",
+                "thinking_level_change",
+                "usage",
+                "compaction",
+                "session_info",
+            ],
+        ))
+    }
 }
 
 #[cfg(test)]

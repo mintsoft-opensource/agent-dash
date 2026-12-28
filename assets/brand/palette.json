@@ -129,6 +129,16 @@
       "minimumContrast": 4.5,
       "role": "text / chip label"
     },
+    "antigravity": {
+      "hex": "#b7d0a8",
+      "contrastVsBackground": {
+        "base": 12.02,
+        "surface": 11.6,
+        "raised": 11.23
+      },
+      "minimumContrast": 4.5,
+      "role": "text / chip label"
+    },
     "qwen": {
       "hex": "#bed58c",
       "contrastVsBackground": {

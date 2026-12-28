@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { NO_COST, resumeTitle, sentence, since, tokens, totalTokens, usd } from '@/lib/format';
+import { NO_COST, NO_FOLDER, resumeTitle, sentence, since, tokens, totalTokens, usd } from '@/lib/format';
 import { DETAIL_TABS, DETAIL_TAB_LABEL, stepDetailTab, type DetailTab } from '@/lib/layout';
 import { agentLabel } from '@/lib/agents';
 import type { AgentLink } from '@/lib/link';
@@ -102,8 +102,8 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
         </h2>
         <div className="flex min-w-0 flex-wrap gap-1.5">
           <button className={button('primary')} disabled={!session.resumeCommand} onClick={onCopyResume} title={`${resumeTitle(agentLabel(session.agent), session.resumeCommand)}${session.resumeCommand ? ' (c)' : ''}`}><Icon name="copy" size={13} />Copy resume</button>
-          {!ended && <button className={button()} onClick={() => onOpen('terminal')} title="Open a terminal in this folder (t)"><Icon name="terminal" size={13} />Terminal</button>}
-          <button className={button()} onClick={() => onOpen('folder')} title={ended ? 'Show the project folder' : 'Show this folder (o)'}><Icon name="folder" size={13} />Folder</button>
+          {!ended && <button className={button()} disabled={!session.cwd} onClick={() => onOpen('terminal')} title={session.cwd ? 'Open a terminal in this folder (t)' : NO_FOLDER}><Icon name="terminal" size={13} />Terminal</button>}
+          <button className={button()} disabled={!session.cwd} onClick={() => onOpen('folder')} title={!session.cwd ? NO_FOLDER : ended ? 'Show the project folder' : 'Show this folder (o)'}><Icon name="folder" size={13} />Folder</button>
           {onClose && <button className={button()} onClick={onClose} title="Back to the running sessions"><Icon name="close" size={13} />Close</button>}
         </div>
       </header>

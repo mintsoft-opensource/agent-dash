@@ -300,7 +300,7 @@ fn session_view(
 ) -> Session {
     let (cost, cost_partial) = stats.cost();
     let subagents = stats.subagents_share();
-    let name = live.name.clone().unwrap_or_else(|| folder_name(&live.cwd));
+    let name = live.name.clone().unwrap_or_else(|| providers::session_name(agent, &live.cwd));
     let status_inferred = live.status.is_none();
     let status_since = if status_inferred { stats.status_since } else { live.status_since };
     Session {
@@ -387,14 +387,10 @@ pub(crate) fn read_ended(
 /// The status of a session read by [`read_ended`].
 pub const ENDED: &str = "ended";
 
-fn folder_name(cwd: &str) -> String {
-    crate::providers::folder_name(cwd)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::SubagentState;
+    use crate::providers::{SubagentState, folder_name};
     use std::fs;
 
     fn assistant_line(id: &str, model: &str, usage: &str, block: &str) -> String {

@@ -12,6 +12,7 @@ export const AGENTS: AgentName[] = [
   { id: 'codex', label: 'Codex CLI', short: 'Codex' },
   { id: 'qwen', label: 'Qwen Code', short: 'Qwen' },
   { id: 'gemini', label: 'Gemini CLI', short: 'Gemini' },
+  { id: 'antigravity', label: 'Antigravity', short: 'Antigravity' },
   { id: 'cline', label: 'Cline CLI', short: 'Cline' },
   { id: 'opencode', label: 'opencode', short: 'opencode' },
   { id: 'goose', label: 'Goose', short: 'Goose' },

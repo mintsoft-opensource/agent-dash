@@ -7,7 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{Live, ProcessTable, Provider, Reader, Source};
+use super::common::{dirs_in, file_stamp, files_in};
+use super::{Archived, Live, ProcessTable, Provider, Reader, Source};
 use crate::extensions::{self, Extension};
 use crate::transcript::{MAIN, Stats, Tail};
 
@@ -83,6 +84,48 @@ impl Provider for Claude {
 
     fn resume_command(&self, session_id: &str) -> Option<String> {
         Some(format!("claude --resume {session_id}"))
+    }
+
+    fn archive(&self) -> Vec<Archived> {
+        let Some(dir) = &self.dir else { return Vec::new() };
+        dirs_in(&dir.join("projects"))
+            .iter()
+            .flat_map(|(project, _)| files_in(project, ".jsonl"))
+            .filter_map(|(path, name)| {
+                let (size, modified) = file_stamp(&path)?;
+                Some(Archived {
+                    session_id: name.strip_suffix(".jsonl")?.to_string(),
+                    source: Source::Jsonl(path),
+                    modified,
+                    size,
+                })
+            })
+            .collect()
+    }
+
+    fn open_archived(&self, archived: &Archived) -> Option<Box<dyn Reader>> {
+        let projects = self.dir.as_ref()?.join("projects");
+        Some(Box::new(ClaudeReader::new(projects, archived.session_id.clone())))
+    }
+
+    fn record_kinds(&self) -> Option<(&'static str, &'static [&'static str])> {
+        Some((
+            "type",
+            &[
+                "assistant",
+                "user",
+                "system",
+                "ai-title",
+                "last-prompt",
+                "permission-mode",
+                "attachment",
+                "queue-operation",
+                "mode",
+                "summary",
+                "file-history-snapshot",
+                "file-history-delta",
+            ],
+        ))
     }
 }
 
@@ -232,4 +275,25 @@ pub(crate) fn find_transcript(projects: &Path, session_id: &str) -> Option<PathB
         .flatten()
         .map(|dir| dir.path().join(&file))
         .find(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::common::testing::{read, temp};
+    use super::*;
+
+    #[test]
+    fn lists_transcripts_without_the_subagents_files() {
+        let dir = temp("claude-archive");
+        let project = dir.join("projects").join("-tmp-demo");
+        fs::create_dir_all(project.join("s-1").join("subagents")).unwrap();
+        let line = r#"{"type":"user","timestamp":"2026-12-05T09:00:00Z","message":{"content":"hello"}}"#;
+        fs::write(project.join("s-1.jsonl"), format!("{line}\n")).unwrap();
+        fs::write(project.join("s-1").join("subagents").join("a-1.jsonl"), "{}\n").unwrap();
+        let claude = Claude::new(Some(dir.clone()));
+        let archive = claude.archive();
+        assert_eq!(archive.iter().map(|item| item.session_id.as_str()).collect::<Vec<_>>(), ["s-1"]);
+        assert_eq!(read(claude.open_archived(&archive[0]).unwrap().as_mut()).prompts, 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
