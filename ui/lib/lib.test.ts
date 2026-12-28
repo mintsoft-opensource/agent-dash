@@ -18,7 +18,7 @@ const session = (id: string, patch: Partial<Session> = {}): Session => ({
   agent: 'claude', key: `claude:${id}`, pid: 100, sessionId: id, name: id, title: null, cwd: `/home/u/${id}`, branch: null, status: 'idle', statusInferred: false, statusSince: null,
   startedAt: 0, version: '2.1.0', kind: 'interactive', entrypoint: 'cli', model: 'claude-opus-5-5', usage: usage(), cost: null,
   costPartial: false, contextTokens: null, contextWindow: 200_000, lastActivity: null, prompts: 0, tools: 0, toolErrors: 0, errorStreak: 0, subagents: 0, subagentUsage: usage(), subagentCost: null, subagentCostPartial: false,
-  permissionMode: null, effort: null, awaySummary: null, lastPrompt: null, transcript: true, resumeCommand: `claude --resume ${id}`, ...patch,
+  permissionMode: null, effort: null, awaySummary: null, lastPrompt: null, transcript: true, resumeCommand: `claude --resume ${id}`, attention: null, quietSince: null, runningTool: null, ...patch,
 });
 
 const ext = (name: string, patch: Partial<Extension> = {}): Extension => ({
@@ -83,7 +83,7 @@ describe('sessions', () => {
       session('b', { usage: usage(5), cost: 0.5, costPartial: true }),
       session('c', { usage: usage(1), cost: null }),
     ]);
-    expect(summary).toEqual({ total: 3, waiting: 0, busy: 1, idle: 2, tokens: 16, cost: 1.5, costPartial: true });
+    expect(summary).toEqual({ total: 3, waiting: 0, quiet: 0, busy: 1, idle: 2, tokens: 16, cost: 1.5, costPartial: true });
     expect(summarize([]).cost).toBeNull();
   });
 

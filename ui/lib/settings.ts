@@ -27,6 +27,12 @@ export interface Settings {
   notifyCost: boolean;
   /** Notify when today's or this month's estimated cost passes the budget's warning level or the budget. */
   notifyBudget: boolean;
+  /** Notify when a working session wrote nothing for `quietMinutes`. */
+  notifyQuiet: boolean;
+  /** Notify when a plan limit a CLI reports reaches the budget's warning level or is used up. */
+  notifyLimit: boolean;
+  /** Minutes without activity after which a working session counts as quiet. */
+  quietMinutes: number;
   /** Seconds a turn must have worked before "finished" is worth a notification. */
   minBusySec: number;
   errorStreak: number;
@@ -59,6 +65,7 @@ export const LANGUAGES: Language[] = ['en'];
 export const INTERVALS = [1000, 2000, 5000, 10000];
 export const FONT_SCALES = [0.9, 1, 1.1, 1.25];
 export const MIN_BUSY_SECONDS = [10, 30, 60, 120, 300];
+export const QUIET_MINUTES = [2, 5, 10, 20];
 export const ERROR_STREAKS = [3, 5, 10];
 export const BUDGET_WARN_PERCENTS = [50, 75, 90];
 export const MAX_MONEY = 1_000_000;
@@ -85,6 +92,9 @@ export const DEFAULT_SETTINGS: Settings = {
   notifyErrors: false,
   notifyCost: false,
   notifyBudget: true,
+  notifyQuiet: true,
+  notifyLimit: true,
+  quietMinutes: 5,
   minBusySec: 30,
   errorStreak: 3,
   costThreshold: 20,
@@ -143,6 +153,9 @@ export function sanitize(input: unknown): Settings {
     notifyErrors: flag(raw.notifyErrors, base.notifyErrors),
     notifyCost: flag(raw.notifyCost, base.notifyCost),
     notifyBudget: flag(raw.notifyBudget, base.notifyBudget),
+    notifyQuiet: flag(raw.notifyQuiet, base.notifyQuiet),
+    notifyLimit: flag(raw.notifyLimit, base.notifyLimit),
+    quietMinutes: pick(raw.quietMinutes, QUIET_MINUTES, base.quietMinutes),
     minBusySec: pick(raw.minBusySec, MIN_BUSY_SECONDS, base.minBusySec),
     errorStreak: pick(raw.errorStreak, ERROR_STREAKS, base.errorStreak),
     costThreshold: money(raw.costThreshold, base.costThreshold) || base.costThreshold,

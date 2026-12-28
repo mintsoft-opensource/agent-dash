@@ -5,7 +5,7 @@ import { agentLabel } from '@/lib/agents';
 import { sentence, usd } from '@/lib/format';
 import { playChime, type AgentLink } from '@/lib/link';
 import type { BudgetStatus } from '@/lib/notify';
-import { ACCENTS, APPEARANCES, BUDGET_WARN_PERCENTS, DENSITIES, ERROR_STREAKS, FONT_SCALES, INTERVALS, MIN_BUSY_SECONDS, THEMES, money, resetSettings, type Settings } from '@/lib/settings';
+import { ACCENTS, APPEARANCES, BUDGET_WARN_PERCENTS, DENSITIES, ERROR_STREAKS, FONT_SCALES, INTERVALS, MIN_BUSY_SECONDS, QUIET_MINUTES, THEMES, money, resetSettings, type Settings } from '@/lib/settings';
 import type { AppInfo, AppLinkId, PriceRow, ProviderInfo } from '@/lib/types';
 import { checkForUpdate, type UpdateCheck } from '@/lib/update';
 import { bytesLabel, hourMinute, progressLabel, type UsageOverview, type UsageProgress } from '@/lib/usage';
@@ -301,6 +301,12 @@ export function SettingsDialog({ link, providers, settings, overview, budget, pa
               <Row label="Needs input" hint="A session starts waiting for your input or approval.">
                 <Toggle on={settings.notifyWaiting} label="Notify when a session needs input" onChange={(notifyWaiting) => onChange({ notifyWaiting })} />
               </Row>
+              <Row label="Quiet while working" hint="A working session wrote nothing for this long. It may be waiting for you, or a command may be stuck. A CLI that records when it waits, such as Claude Code, gets at least 10 minutes. The list uses the same time.">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <Toggle on={settings.notifyQuiet} label="Notify when a working session goes quiet" onChange={(notifyQuiet) => onChange({ notifyQuiet })} />
+                  <Choice value={settings.quietMinutes} options={QUIET_MINUTES} label={(minutes) => `${minutes}m`} onPick={(quietMinutes) => onChange({ quietMinutes })} />
+                </div>
+              </Row>
               <Row label="Finished" hint="A session goes idle after working at least this long.">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <Toggle on={settings.notifyFinished} label="Notify when a session finished" onChange={(notifyFinished) => onChange({ notifyFinished })} />
@@ -321,6 +327,9 @@ export function SettingsDialog({ link, providers, settings, overview, budget, pa
               </Row>
               <Row label="Budget" hint="Today's or this month's estimated cost reaches the warning level or the budget. Set the amounts under Budget.">
                 <Toggle on={settings.notifyBudget} label="Notify on budget levels" onChange={(notifyBudget) => onChange({ notifyBudget })} />
+              </Row>
+              <Row label="Plan limit" hint="A limit a CLI reports reaches the warning level set under Budget or is used up. Only Codex CLI reports one.">
+                <Toggle on={settings.notifyLimit} label="Notify on plan limits" onChange={(notifyLimit) => onChange({ notifyLimit })} />
               </Row>
               <Row label="Quiet hours" hint="No notifications between these local times, also past midnight. The dashboard still shows everything.">
                 <div className="flex flex-wrap items-center gap-2.5">

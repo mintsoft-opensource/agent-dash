@@ -24,6 +24,7 @@ export function diffSessions(previous: Session[] | null, next: Session[], at: nu
     }
     const was = statusTone(old.status);
     const now = statusTone(session.status);
+    if (old.attention !== 'quiet' && session.attention === 'quiet') events.push({ at, id: session.key, level: 'warn', message: `${session.name} went quiet while working` });
     if (was !== 'waiting' && now === 'waiting') events.push({ at, id: session.key, level: 'warn', message: `${session.name} needs your input` });
     else if (was === 'busy' && now === 'idle') events.push({ at, id: session.key, level: 'ok', message: `${session.name} finished a turn` });
     else if (was === 'idle' && now === 'busy') events.push({ at, id: session.key, level: 'info', message: `${session.name} is working` });

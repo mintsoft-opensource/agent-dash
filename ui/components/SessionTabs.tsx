@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { cacheHitRatio, countNames, cumulative, modeLabel, percentOf, recap, shareOfToday, subagentName, subagentTotals, tokenKinds, tokenRows, turnView } from '@/lib/detail';
 import { agentLabel } from '@/lib/agents';
 import { NO_CACHE_WRITE, NO_COST, clockTime, duration, priceCell, priceModel, relativeTo, sentence, shortModel, shortPath, since, tokens, totalTokens, usd } from '@/lib/format';
-import { ENDED, contextGauge, statusLabel, statusTone } from '@/lib/sessions';
+import { ENDED, contextGauge, quietText, sessionLabel, sessionLamp } from '@/lib/sessions';
 import { LOAD_TEXT, bytes, loadLevel, peak, sessionSeries, shareOfLoad, type SystemSample } from '@/lib/system';
 import type { Span } from '@/lib/tape';
 import type { ActivityBucket, Session, SessionDetailData, SessionStats, SubagentState } from '@/lib/types';
@@ -125,7 +125,9 @@ function TurnCard({ session, stats, now }: { session: Session; stats: SessionSta
 }
 
 export function ActivityTab({ session, now, spans, data, pending, loading }: TabProps & { session: Session; now: number; spans: Span[] }) {
-  const tone = statusTone(session.status);
+  const { tone } = sessionLamp(session);
+  const label = sessionLabel(session);
+  const quiet = quietText(session, now);
   const over = session.status === ENDED;
   const summary = recap(session);
   const mode = modeLabel(session.permissionMode);
@@ -133,15 +135,16 @@ export function ActivityTab({ session, now, spans, data, pending, loading }: Tab
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       <div className="grid shrink-0 grid-cols-2 gap-3 @max-[640px]:grid-cols-1">
-        <Section title={over ? 'Ended' : 'Now'} meta={`${over ? 'last activity' : 'since'} ${clockTime(session.statusSince)}`}>
+        <Section title={over ? 'Ended' : 'Now'} meta={`${over ? 'last activity' : 'since'} ${clockTime(label.since)}`}>
           <p className="flex min-w-0 items-baseline gap-2">
-            <b className={cx('truncate text-xl font-semibold', STATUS_TEXT[tone])}>{sentence(statusLabel(session.status))}</b>
+            <b className={cx('truncate text-xl font-semibold', STATUS_TEXT[tone])}>{sentence(label.text)}</b>
             {over ? (
               <span className="shrink-0 text-xs text-muted"><span className="num">{since(session.statusSince, now)}</span> ago</span>
             ) : (
-              <span className="shrink-0 text-xs text-muted">for <span className="num">{since(session.statusSince, now)}</span></span>
+              <span className="shrink-0 text-xs text-muted">for <span className="num">{since(label.since, now)}</span></span>
             )}
           </p>
+          {quiet && <p className="mt-1 text-xs text-soft">{quiet}</p>}
           {!over && (
             <>
               <TurnTape spans={spans} now={now} height={5} className="mt-2" />

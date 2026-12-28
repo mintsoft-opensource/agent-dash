@@ -1,5 +1,5 @@
 import { agentLabel } from './agents';
-import { tokens, totalTokens } from './format';
+import { since, tokens, totalTokens } from './format';
 import type { ProviderInfo, Session } from './types';
 
 export type Tone = 'waiting' | 'busy' | 'idle' | 'other';
@@ -8,6 +8,8 @@ export type SortKey = 'name' | 'status' | 'started' | 'activity' | 'context' | '
 export interface Summary {
   total: number;
   waiting: number;
+  /** Working, but without a sign of life for a while; not counted in `busy`. */
+  quiet: number;
   busy: number;
   idle: number;
   tokens: number;
@@ -46,11 +48,12 @@ export function errorWarning(session: Pick<Session, 'errorStreak'>): string | nu
 }
 
 /**
- * The session to show when none is selected: the first one that needs input, else the one that was active last.
+ * The session to show when none is selected: the first one that needs input, else one that went quiet, else the one
+ * that was active last.
  * `sessions` is in display order.
  */
-export function pickSession(sessions: Pick<Session, 'key' | 'status' | 'lastActivity' | 'statusSince' | 'startedAt'>[]): string | null {
-  const waiting = sessions.find((session) => session.status === 'waiting');
+export function pickSession(sessions: Pick<Session, 'key' | 'status' | 'attention' | 'lastActivity' | 'statusSince' | 'startedAt'>[]): string | null {
+  const waiting = sessions.find((session) => session.status === 'waiting') ?? sessions.find(needsYou);
   if (waiting) return waiting.key;
   let best: (typeof sessions)[number] | null = null;
   const seen = (session: (typeof sessions)[number]) => session.lastActivity ?? session.statusSince ?? session.startedAt ?? 0;
@@ -75,6 +78,51 @@ export function statusLabel(status: string): string {
   return status;
 }
 
+/** The session waits for input, or went quiet while working. */
+export function needsYou(session: Pick<Session, 'status' | 'attention'>): boolean {
+  return session.status === 'waiting' || session.attention !== null;
+}
+
+function isQuiet(session: Pick<Session, 'attention'>): boolean {
+  return session.attention === 'quiet';
+}
+
+/** How a session's lamp is drawn: amber when it needs the user, hollow when that (or its status) is an estimate. */
+export function sessionLamp(session: Pick<Session, 'status' | 'statusInferred' | 'attention'>): { tone: Tone; hollow: boolean } {
+  return isQuiet(session) ? { tone: 'waiting', hollow: true } : { tone: statusTone(session.status), hollow: session.statusInferred };
+}
+
+/** The word for what a session is doing, and since when. */
+export function sessionLabel(session: Pick<Session, 'status' | 'statusSince' | 'attention' | 'quietSince'>): { text: string; since: number | null } {
+  return isQuiet(session) ? { text: 'quiet', since: session.quietSince } : { text: statusLabel(session.status), since: session.statusSince };
+}
+
+/** What a quiet session may be waiting for; null for any other. A CLI that records when it waits is not waiting. */
+export function quietText(session: Pick<Session, 'statusInferred' | 'attention' | 'quietSince' | 'runningTool'>, now: number): string | null {
+  if (!isQuiet(session)) return null;
+  const silence = `No activity for ${since(session.quietSince, now)}`;
+  if (!session.statusInferred) return session.runningTool ? `${silence} while ${session.runningTool} is running.` : `${silence}.`;
+  return session.runningTool ? `${silence}. ${session.runningTool} has no result yet: it may be waiting for your approval in the terminal.` : `${silence}. It may be waiting for you in the terminal.`;
+}
+
+/** The next session that needs the user after the selected one, in display order and around the end. */
+export function nextNeedingYou(sessions: Pick<Session, 'key' | 'status' | 'attention'>[], selected: string | null): string | null {
+  const at = sessions.findIndex((session) => session.key === selected);
+  return [...sessions.slice(at + 1), ...sessions.slice(0, at + 1)].find(needsYou)?.key ?? null;
+}
+
+/** "2 need input · 1 quiet · 3 working", and the tone of the worst of it. */
+export function headline(summary: Summary): { text: string; tone: 'waiting' | 'busy' | 'idle' | 'none' } {
+  if (summary.total === 0) return { text: 'No sessions', tone: 'none' };
+  const working = summary.busy ? [`${summary.busy} working`] : [];
+  if (summary.waiting || summary.quiet) {
+    const asks = [summary.waiting ? `${summary.waiting} need${summary.waiting === 1 ? 's' : ''} input` : '', summary.quiet ? `${summary.quiet} quiet` : ''].filter(Boolean);
+    return { text: [...asks, ...working].join(' · '), tone: 'waiting' };
+  }
+  if (summary.busy) return { text: [...working, ...(summary.idle ? [`${summary.idle} idle`] : [])].join(' · '), tone: 'busy' };
+  return { text: `${summary.idle || summary.total} idle`, tone: 'idle' };
+}
+
 export function summarize(sessions: Session[]): Summary {
   let cost: number | null = null;
   let costPartial = false;
@@ -85,7 +133,8 @@ export function summarize(sessions: Session[]): Summary {
   return {
     total: sessions.length,
     waiting: sessions.filter((session) => statusTone(session.status) === 'waiting').length,
-    busy: sessions.filter((session) => statusTone(session.status) === 'busy').length,
+    quiet: sessions.filter(isQuiet).length,
+    busy: sessions.filter((session) => statusTone(session.status) === 'busy' && !isQuiet(session)).length,
     idle: sessions.filter((session) => statusTone(session.status) === 'idle').length,
     tokens: sessions.reduce((sum, session) => sum + totalTokens(session.usage), 0),
     cost,
@@ -100,14 +149,18 @@ export function matches(session: Session, filter: string): boolean {
     .some((value) => value?.toLowerCase().includes(needle));
 }
 
-const STATUS_ORDER: Record<Tone, number> = { waiting: 0, busy: 1, idle: 2, other: 3 };
+const STATUS_ORDER: Record<Tone, number> = { waiting: 0, busy: 2, idle: 3, other: 4 };
+
+function statusRank(session: Session): number {
+  return isQuiet(session) ? 1 : STATUS_ORDER[statusTone(session.status)];
+}
 
 function compare(a: Session, b: Session, key: SortKey): number {
   switch (key) {
     case 'name':
       return a.name.localeCompare(b.name);
     case 'status':
-      return STATUS_ORDER[statusTone(a.status)] - STATUS_ORDER[statusTone(b.status)] || (a.startedAt ?? 0) - (b.startedAt ?? 0);
+      return statusRank(a) - statusRank(b) || (a.startedAt ?? 0) - (b.startedAt ?? 0);
     case 'started':
       return (a.startedAt ?? 0) - (b.startedAt ?? 0);
     case 'activity':
@@ -121,8 +174,9 @@ function compare(a: Session, b: Session, key: SortKey): number {
   }
 }
 
-export function arrange(sessions: Session[], filter: string, key: SortKey, reverse: boolean): Session[] {
-  const sorted = sessions.filter((session) => matches(session, filter)).sort((a, b) => compare(a, b, key) || a.key.localeCompare(b.key));
+/** The sessions in display order; `needing` keeps only those that need the user. */
+export function arrange(sessions: Session[], filter: string, key: SortKey, reverse: boolean, needing = false): Session[] {
+  const sorted = sessions.filter((session) => matches(session, filter) && (!needing || needsYou(session))).sort((a, b) => compare(a, b, key) || a.key.localeCompare(b.key));
   return reverse ? sorted.reverse() : sorted;
 }
 

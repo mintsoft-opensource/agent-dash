@@ -7,10 +7,20 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::Session;
+use crate::limits::{AgentLimit, LimitWindow};
 use crate::usage::Overview;
 
 pub const MIN_BUSY_SECONDS: [u32; 5] = [10, 30, 60, 120, 300];
 pub const ERROR_STREAKS: [u32; 3] = [3, 5, 10];
+/// Minutes a working session may write nothing before it counts as quiet.
+pub const QUIET_MINUTES: [u32; 4] = [2, 5, 10, 20];
+pub const DEFAULT_QUIET_MINUTES: u32 = 5;
+/// The least for a CLI that records when it waits for input: when that one is quiet, a command is running long.
+const QUIET_RECORDED_MINUTES: u32 = 10;
+/// Two snapshots further apart than this had the computer asleep in between.
+const SLEPT_MS: u64 = 60_000;
+/// How long a limit is still listed after its window ended without a newer report.
+pub const LIMIT_KEPT_MS: u64 = 7 * 86_400_000;
 pub const WARN_PERCENTS: [u32; 3] = [50, 75, 90];
 /// The largest amount of money a setting takes, in US dollars.
 pub const MAX_MONEY: f64 = 1_000_000.0;
@@ -36,6 +46,11 @@ pub struct NotifyPrefs {
     pub notify_cost: bool,
     /// A budget reached its warning level or ran out.
     pub notify_budget: bool,
+    /// A working session wrote nothing for `quiet_minutes`.
+    pub notify_quiet: bool,
+    /// A plan limit a CLI reports reached the budget warning level or is used up.
+    pub notify_limit: bool,
+    pub quiet_minutes: u32,
     /// Seconds a turn must have worked before its end is worth a notice.
     pub min_busy_sec: u32,
     pub error_streak: u32,
@@ -62,6 +77,9 @@ impl Default for NotifyPrefs {
             notify_errors: false,
             notify_cost: false,
             notify_budget: true,
+            notify_quiet: true,
+            notify_limit: true,
+            quiet_minutes: DEFAULT_QUIET_MINUTES,
             min_busy_sec: 30,
             error_streak: 3,
             cost_threshold: 20.0,
@@ -93,6 +111,9 @@ impl NotifyPrefs {
         }
         if !ERROR_STREAKS.contains(&self.error_streak) {
             return Err(format!("{} failures in a row is not one of the choices", self.error_streak));
+        }
+        if !QUIET_MINUTES.contains(&self.quiet_minutes) {
+            return Err(format!("{} minutes is not one of the choices", self.quiet_minutes));
         }
         if !WARN_PERCENTS.contains(&self.budget_warn_percent) {
             return Err(format!("{}% is not one of the choices", self.budget_warn_percent));
@@ -141,6 +162,34 @@ pub enum NoticeKind {
     Errors,
     Cost,
     Budget,
+    Quiet,
+    Limit,
+}
+
+/// Why a session may need the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Attention {
+    /// It waits for input or an approval.
+    Input,
+    /// It works but has written nothing for a while: it may wait for an approval its CLI does not record, or a command
+    /// may be stuck.
+    Quiet,
+}
+
+/// The silence in ms after which a working session is quiet. `inferred`: its CLI does not record when it waits.
+pub fn quiet_limit(minutes: u32, inferred: bool) -> u64 {
+    let minutes = if inferred { minutes } else { minutes.max(QUIET_RECORDED_MINUTES) };
+    u64::from(minutes) * 60_000
+}
+
+/// Whether a session with this status needs the user at `at`. `last` is its latest activity, when that is known.
+pub fn attention(status: &str, last: Option<u64>, at: u64, quiet_limit: u64) -> Option<Attention> {
+    match status {
+        "waiting" => Some(Attention::Input),
+        "busy" if last.is_some_and(|last| at.saturating_sub(last) >= quiet_limit) => Some(Attention::Quiet),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -179,6 +228,7 @@ struct Watch {
     cost: f64,
     /// The numbers come from a transcript that was read to its end. What rises before that is only being read.
     settled: bool,
+    quiet: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -282,6 +332,126 @@ pub fn worst_level(lines: &[BudgetLine]) -> Level {
     lines.iter().map(|line| line.level).max().unwrap_or(Level::Ok)
 }
 
+/// Which of the two windows of a limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LimitSlot {
+    Primary,
+    Secondary,
+}
+
+/// One window of a plan limit as a CLI last reported it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitLine {
+    pub agent: String,
+    /// The tool's id for the limit.
+    pub id: String,
+    pub slot: LimitSlot,
+    /// "weekly", "5-hour".
+    pub window: String,
+    pub window_minutes: Option<u32>,
+    /// `None` once the window started over and nothing newer was reported.
+    pub used_percent: Option<f64>,
+    pub resets_at: Option<u64>,
+    pub reported_at: u64,
+    pub level: Level,
+    /// "Codex CLI weekly limit", with the limit's name when it is not the tool's main one.
+    pub label: String,
+    /// "Codex CLI weekly limit: 43% used".
+    pub text: String,
+}
+
+/// "weekly", "5-hour", "3-day"; "usage" when the length is not known.
+pub fn window_name(minutes: Option<u32>) -> String {
+    match minutes {
+        None | Some(0) => "usage".into(),
+        Some(1440) => "daily".into(),
+        Some(10_080) => "weekly".into(),
+        Some(minutes) if minutes % 1440 == 0 => format!("{}-day", minutes / 1440),
+        Some(minutes) if minutes % 60 == 0 => format!("{}-hour", minutes / 60),
+        Some(minutes) => format!("{minutes}-minute"),
+    }
+}
+
+fn window_ms(minutes: Option<u32>) -> Option<u64> {
+    minutes.map(|minutes| u64::from(minutes) * 60_000)
+}
+
+/// One line per window of the limits the CLIs reported. A window that ended says so instead of its old percentage, and
+/// is left out [`LIMIT_KEPT_MS`] later.
+pub fn limit_lines(limits: &[AgentLimit], prefs: &NotifyPrefs, now: u64) -> Vec<LimitLine> {
+    let line = |limit: &AgentLimit, slot: LimitSlot, window: &LimitWindow| {
+        let report = &limit.report;
+        let ends = window
+            .resets_at
+            .or_else(|| window_ms(window.window_minutes).map(|length| report.at + length));
+        if ends.is_some_and(|ends| now > ends + LIMIT_KEPT_MS) {
+            return None;
+        }
+        let used = ends.is_none_or(|ends| now < ends).then_some(window.used_percent);
+        let level = match used {
+            None => Level::Ok,
+            // Which window ran out is not said: it is the one that is full, or both when none is.
+            Some(used) if report.reached && (used >= 99.0 || !any_full(limit)) => Level::Crit,
+            Some(used) => budget_level(used, 100.0, prefs.budget_warn_percent),
+        };
+        let name = window_name(window.window_minutes);
+        let which = if report.id == limit.agent {
+            String::new()
+        } else {
+            format!(" ({})", report.name.as_ref().unwrap_or(&report.id))
+        };
+        let label = format!("{}{which} {name} limit", crate::providers::label(&limit.agent));
+        Some(LimitLine {
+            agent: limit.agent.clone(),
+            id: report.id.clone(),
+            slot,
+            text: match used {
+                Some(used) => format!("{label}: {}% used", used.round()),
+                None => format!("{label}: reset since the last report"),
+            },
+            label,
+            window: name,
+            window_minutes: window.window_minutes,
+            used_percent: used,
+            resets_at: window.resets_at,
+            reported_at: report.at,
+            level,
+        })
+    };
+    limits
+        .iter()
+        .flat_map(|limit| {
+            [
+                (LimitSlot::Primary, &limit.report.primary),
+                (LimitSlot::Secondary, &limit.report.secondary),
+            ]
+            .into_iter()
+            .filter_map(move |(slot, window)| line(limit, slot, window.as_ref()?))
+        })
+        .collect()
+}
+
+fn any_full(limit: &AgentLimit) -> bool {
+    [limit.report.primary, limit.report.secondary]
+        .iter()
+        .flatten()
+        .any(|window| window.used_percent >= 99.0)
+}
+
+/// Whether two reset times belong to different windows. Codex works the time out anew for each report, so it wobbles by
+/// seconds within one window.
+fn new_window(before: Option<u64>, after: Option<u64>, minutes: Option<u32>) -> bool {
+    match (before, after) {
+        (Some(before), Some(after)) => after > before + window_ms(minutes).unwrap_or(7_200_000) / 2,
+        _ => false,
+    }
+}
+
+/// A limit's window: the agent, the limit's id and the slot.
+type LimitId = (String, String, LimitSlot);
+
 /// A budget: the agent it is for (`None` for everything) and its period.
 type BudgetId = (Option<String>, Period);
 
@@ -291,6 +461,9 @@ type BudgetId = (Option<String>, Period);
 pub struct Watcher {
     sessions: Option<HashMap<String, Watch>>,
     budgets: Option<HashMap<BudgetId, (String, Level)>>,
+    limits: Option<HashMap<LimitId, (Option<u64>, Level)>>,
+    /// When the last snapshot was taken.
+    seen_at: u64,
 }
 
 fn describe(session: &Session) -> String {
@@ -306,6 +479,7 @@ impl Watcher {
     pub fn sessions(&mut self, sessions: &[Session], at: u64, prefs: &NotifyPrefs) -> Vec<Notice> {
         let min_busy = u64::from(prefs.min_busy_sec) * 1000;
         let cost_threshold = if prefs.notify_cost { prefs.cost_threshold } else { 0.0 };
+        let slept = at.saturating_sub(std::mem::replace(&mut self.seen_at, at)) > SLEPT_MS;
         let mut next = HashMap::with_capacity(sessions.len());
         let mut notices = Vec::new();
         for session in sessions {
@@ -358,6 +532,25 @@ impl Watcher {
                         format!("{} · worked {}", describe(session), duration((at - since) / 1000)),
                     );
                 }
+                if let (Some(Attention::Quiet), Some(since)) = (session.attention, session.quiet_since)
+                    && settled.is_some_and(|seen| !seen.quiet)
+                    && !slept
+                {
+                    let minutes = at.saturating_sub(since) / 60_000;
+                    if session.status_inferred {
+                        push(
+                            NoticeKind::Quiet,
+                            format!("{} may be waiting for you", session.name),
+                            format!("{} · no activity for {minutes} min", describe(session)),
+                        );
+                    } else {
+                        push(
+                            NoticeKind::Quiet,
+                            format!("{} has been quiet for {minutes} min", session.name),
+                            describe(session),
+                        );
+                    }
+                }
                 if let Some(seen) = settled.filter(|_| !session.catching_up)
                     && session.error_streak >= prefs.error_streak
                     && seen.error_streak < prefs.error_streak
@@ -394,6 +587,7 @@ impl Watcher {
                     error_streak,
                     cost,
                     settled: settled.is_some() || !session.catching_up,
+                    quiet: session.attention == Some(Attention::Quiet),
                 },
             );
         }
@@ -442,6 +636,46 @@ impl Watcher {
         self.budgets = Some(next);
         notices
     }
+
+    /// Notices for plan limits whose level rose since the last look, by the same rules as [`Watcher::budgets`]. A new
+    /// window starts again from `Ok`.
+    pub fn limits(&mut self, lines: &[LimitLine], muted: bool) -> Vec<Notice> {
+        let mut next = HashMap::new();
+        let mut notices = Vec::new();
+        for line in lines {
+            let id = (line.agent.clone(), line.id.clone(), line.slot);
+            let seen = self.limits.as_ref().and_then(|seen| seen.get(&id)).copied();
+            let fresh = seen.is_some_and(|(resets_at, _)| new_window(resets_at, line.resets_at, line.window_minutes));
+            let previous = seen.map(|(_, level)| if fresh { Level::Ok } else { level });
+            // Within one window the first reset time stays the one to compare with, so small steps do not add up.
+            let resets_at = seen.and_then(|(resets_at, _)| resets_at).filter(|_| !fresh).or(line.resets_at);
+            if let (Some(previous), Some(used)) = (previous, line.used_percent)
+                && line.level > previous
+            {
+                if muted {
+                    next.insert(id, (resets_at, previous));
+                    continue;
+                }
+                let label = &line.label;
+                let resets = line
+                    .resets_at
+                    .map_or(String::new(), |at| format!("Resets {} · ", local_day_time(at)));
+                notices.push(Notice {
+                    kind: NoticeKind::Limit,
+                    key: String::new(),
+                    title: if line.level == Level::Crit {
+                        format!("{label} is used up")
+                    } else {
+                        format!("{label} is at {}%", used.round())
+                    },
+                    body: format!("{resets}as {} last reported", crate::providers::label(&line.agent)),
+                });
+            }
+            next.insert(id, (resets_at, line.level));
+        }
+        self.limits = Some(next);
+        notices
+    }
 }
 
 /// The notices whose kind is switched on.
@@ -454,6 +688,8 @@ pub fn wanted(notices: Vec<Notice>, prefs: &NotifyPrefs) -> Vec<Notice> {
             NoticeKind::Errors => prefs.notify_errors,
             NoticeKind::Cost => prefs.notify_cost,
             NoticeKind::Budget => prefs.notify_budget,
+            NoticeKind::Quiet => prefs.notify_quiet,
+            NoticeKind::Limit => prefs.notify_limit,
         })
         .collect()
 }
@@ -489,6 +725,15 @@ pub fn local_clock(ms: u64) -> (String, u32) {
         Some(at) => (at.format("%Y-%m-%d").to_string(), at.hour() * 60 + at.minute()),
         None => ("1970-01-01".into(), 0),
     }
+}
+
+/// "Tue 09:12" in the system's time zone.
+fn local_day_time(ms: u64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ms as i64)
+        .single()
+        .map_or("later".into(), |at| at.format("%a %H:%M").to_string())
 }
 
 /// Whether notifications are held back right now: paused until `paused_until` (Unix ms), or in the quiet hours.
@@ -538,6 +783,7 @@ fn short_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits::{AgentLimit, LimitReport, LimitWindow};
     use crate::usage::{AgentSpend, Totals};
 
     fn session(key: &str, status: &str) -> Session {
@@ -842,5 +1088,207 @@ mod tests {
         assert_eq!(short_path("D:\\work"), "D:\\work");
         assert_eq!(duration(3 * 3600 + 120), "3h 2m");
         assert_eq!(usd(0.5), "$0.500");
+    }
+
+    #[test]
+    fn a_working_session_without_activity_is_quiet() {
+        let limit = quiet_limit(5, true);
+        assert_eq!(attention("busy", Some(1000), 1000 + limit, limit), Some(Attention::Quiet));
+        assert_eq!(attention("busy", Some(1001), 1000 + limit, limit), None);
+        assert_eq!(attention("busy", None, u64::MAX, limit), None, "nothing to measure from");
+        assert_eq!(attention("idle", Some(0), u64::MAX, limit), None);
+        assert_eq!(attention("ended", Some(0), u64::MAX, limit), None);
+        assert_eq!(attention("waiting", None, 0, limit), Some(Attention::Input));
+        assert_eq!(quiet_limit(2, true), 2 * 60_000);
+        assert_eq!(quiet_limit(2, false), 10 * 60_000, "a CLI that says when it waits gets more time");
+        assert_eq!(quiet_limit(20, false), 20 * 60_000);
+    }
+
+    #[test]
+    fn reports_a_session_that_went_quiet_once_until_it_moves_again() {
+        let prefs = NotifyPrefs::default();
+        let with = |since: Option<u64>| Session {
+            attention: since.map(|_| Attention::Quiet),
+            quiet_since: since,
+            status_inferred: true,
+            ..session("k", "busy")
+        };
+        let minute = 60_000;
+        let mut watcher = Watcher::new();
+        assert!(
+            watcher.sessions(&[with(Some(0))], 5 * minute, &prefs).is_empty(),
+            "already quiet at start"
+        );
+        watcher.sessions(&[with(None)], 5 * minute + 1000, &prefs);
+        let notices = watcher.sessions(&[with(Some(minute))], 6 * minute, &prefs);
+        assert_eq!(kinds(&notices), [NoticeKind::Quiet]);
+        assert_eq!(notices[0].title, "alpha may be waiting for you");
+        assert_eq!(notices[0].body, "~\\work\\alpha · no activity for 5 min");
+        assert!(
+            watcher.sessions(&[with(Some(minute))], 6 * minute + 1000, &prefs).is_empty(),
+            "once"
+        );
+        watcher.sessions(&[with(None)], 6 * minute + 2000, &prefs);
+        assert!(
+            watcher.sessions(&[with(Some(minute))], 20 * minute, &prefs).is_empty(),
+            "the computer slept between the two looks"
+        );
+        watcher.sessions(&[with(None)], 20 * minute + 1000, &prefs);
+        let recorded = Session {
+            status_inferred: false,
+            ..with(Some(10 * minute))
+        };
+        let notices = watcher.sessions(&[recorded], 20 * minute + 2000, &prefs);
+        assert_eq!(notices[0].title, "alpha has been quiet for 10 min");
+        let off = NotifyPrefs {
+            notify_quiet: false,
+            ..NotifyPrefs::default()
+        };
+        assert!(wanted(notices, &off).is_empty());
+    }
+
+    #[test]
+    fn a_quiet_session_found_while_it_is_read_is_only_recorded() {
+        let prefs = NotifyPrefs::default();
+        let mut watcher = Watcher::new();
+        let reading = Session {
+            catching_up: true,
+            ..session("k", "busy")
+        };
+        watcher.sessions(&[reading], 1000, &prefs);
+        let quiet = Session {
+            attention: Some(Attention::Quiet),
+            quiet_since: Some(0),
+            ..session("k", "busy")
+        };
+        assert!(watcher.sessions(&[quiet], 2000, &prefs).is_empty());
+    }
+
+    const HOUR: u64 = 3_600_000;
+    const WEEK_MINUTES: u32 = 10_080;
+
+    fn report(used: f64, resets_at: u64) -> AgentLimit {
+        AgentLimit {
+            agent: "codex".into(),
+            report: LimitReport {
+                id: "codex".into(),
+                name: None,
+                at: HOUR,
+                primary: Some(LimitWindow {
+                    used_percent: used,
+                    window_minutes: Some(WEEK_MINUTES),
+                    resets_at: Some(resets_at),
+                }),
+                secondary: None,
+                reached: false,
+            },
+        }
+    }
+
+    #[test]
+    fn lists_the_limits_a_cli_reported() {
+        let prefs = NotifyPrefs::default();
+        let line = &limit_lines(&[report(43.4, 50 * HOUR)], &prefs, 2 * HOUR)[0];
+        assert_eq!(
+            (line.window.as_str(), line.used_percent, line.level),
+            ("weekly", Some(43.4), Level::Ok)
+        );
+        assert_eq!(line.text, "Codex CLI weekly limit: 43% used");
+        assert_eq!((line.reported_at, line.resets_at), (HOUR, Some(50 * HOUR)));
+
+        assert_eq!(limit_lines(&[report(75.0, 50 * HOUR)], &prefs, 2 * HOUR)[0].level, Level::Warn);
+        assert_eq!(limit_lines(&[report(120.0, 50 * HOUR)], &prefs, 2 * HOUR)[0].level, Level::Crit);
+        let mut reached = report(99.0, 50 * HOUR);
+        reached.report.reached = true;
+        assert_eq!(limit_lines(&[reached.clone()], &prefs, 2 * HOUR)[0].level, Level::Crit);
+
+        let over = &limit_lines(&[reached], &prefs, 50 * HOUR)[0];
+        assert_eq!(
+            (over.used_percent, over.level),
+            (None, Level::Ok),
+            "reset, and nothing newer is known"
+        );
+        assert_eq!(over.text, "Codex CLI weekly limit: reset since the last report");
+        assert!(
+            limit_lines(&[report(99.0, 50 * HOUR)], &prefs, 50 * HOUR + LIMIT_KEPT_MS + 1).is_empty(),
+            "a tool that is not used any more"
+        );
+
+        let mut other = report(1.0, 50 * HOUR);
+        other.report.id = "extra".into();
+        assert_eq!(
+            limit_lines(&[other.clone()], &prefs, 2 * HOUR)[0].text,
+            "Codex CLI (extra) weekly limit: 1% used"
+        );
+        other.report.name = Some("Extra pool".into());
+        assert_eq!(
+            limit_lines(&[other], &prefs, 2 * HOUR)[0].text,
+            "Codex CLI (Extra pool) weekly limit: 1% used"
+        );
+    }
+
+    #[test]
+    fn a_window_without_a_reset_time_runs_out_by_its_length() {
+        let mut limit = report(60.0, 0);
+        limit.report.primary = Some(LimitWindow {
+            used_percent: 60.0,
+            window_minutes: Some(300),
+            resets_at: None,
+        });
+        let prefs = NotifyPrefs::default();
+        assert_eq!(limit_lines(&[limit.clone()], &prefs, 5 * HOUR)[0].used_percent, Some(60.0));
+        assert_eq!(limit_lines(&[limit], &prefs, 6 * HOUR)[0].used_percent, None);
+    }
+
+    #[test]
+    fn names_limit_windows() {
+        assert_eq!(window_name(Some(300)), "5-hour");
+        assert_eq!(window_name(Some(WEEK_MINUTES)), "weekly");
+        assert_eq!(window_name(Some(1440)), "daily");
+        assert_eq!(window_name(Some(4320)), "3-day");
+        assert_eq!(window_name(Some(90)), "90-minute");
+        assert_eq!(window_name(None), "usage");
+    }
+
+    #[test]
+    fn reports_a_limit_when_its_level_rises_and_again_in_a_new_window() {
+        let prefs = NotifyPrefs::default();
+        let mut watcher = Watcher::new();
+        let look = |watcher: &mut Watcher, used: f64, resets_at: u64, muted: bool| {
+            watcher.limits(&limit_lines(&[report(used, resets_at)], &prefs, 2 * HOUR), muted)
+        };
+        assert!(look(&mut watcher, 80.0, 50 * HOUR, false).is_empty(), "already passed at start");
+        assert!(
+            look(&mut watcher, 81.0, 50 * HOUR + 9000, false).is_empty(),
+            "the reset time wobbles by seconds between reports"
+        );
+        assert!(look(&mut watcher, 100.0, 50 * HOUR, true).is_empty(), "held back");
+        let notices = look(&mut watcher, 100.0, 50 * HOUR, false);
+        assert_eq!(kinds(&notices), [NoticeKind::Limit]);
+        assert_eq!(notices[0].title, "Codex CLI weekly limit is used up");
+        assert!(notices[0].body.starts_with("Resets "), "{}", notices[0].body);
+        assert!(notices[0].body.ends_with(" · as Codex CLI last reported"), "{}", notices[0].body);
+        assert!(look(&mut watcher, 100.0, 50 * HOUR, false).is_empty(), "once");
+        assert!(look(&mut watcher, 2.0, 218 * HOUR, false).is_empty(), "a new window");
+        assert_eq!(
+            look(&mut watcher, 76.0, 218 * HOUR, false)[0].title,
+            "Codex CLI weekly limit is at 76%"
+        );
+        assert_eq!(
+            look(&mut watcher, 90.0, 386 * HOUR, false)[0].title,
+            "Codex CLI weekly limit is at 90%",
+            "the next window is as high when it is first seen"
+        );
+    }
+
+    #[test]
+    fn settings_from_before_quiet_sessions_get_the_defaults() {
+        let prefs: NotifyPrefs = serde_json::from_str(r#"{"notifyWaiting":false}"#).unwrap();
+        assert!(prefs.notify_quiet && prefs.notify_limit && prefs.quiet_minutes == 5);
+        let odd = NotifyPrefs {
+            quiet_minutes: 7,
+            ..NotifyPrefs::default()
+        };
+        assert!(odd.checked(&[]).is_err());
     }
 }

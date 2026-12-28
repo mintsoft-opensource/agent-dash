@@ -49,6 +49,12 @@ export interface Session {
   transcript: boolean;
   /** The command that continues the session; null for tools that have none. */
   resumeCommand: string | null;
+  /** Why the session may need the user: it asked for input, or it is working but wrote nothing for a while. */
+  attention: 'input' | 'quiet' | null;
+  /** On a quiet session: when it last did something. */
+  quietSince: number | null;
+  /** The tool call the turn has waited for the longest. */
+  runningTool: string | null;
 }
 
 export type SubagentState = 'running' | 'finished' | 'unknown';

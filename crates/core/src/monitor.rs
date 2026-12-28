@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::config::config_dir;
 use crate::extensions::{self, Extension};
+use crate::notify::{Attention, DEFAULT_QUIET_MINUTES, attention, quiet_limit};
 use crate::pricing::Usage;
 use crate::providers::{self, Live, ProcessTable, Provider, ProviderInfo, Reader, Subagent, session_key};
 use crate::stats::{SessionStats, session_stats};
@@ -63,6 +64,12 @@ pub struct Session {
     pub resume_command: Option<String>,
     /// A long transcript is still being read in parts, so the totals above are not what the session has used yet.
     pub catching_up: bool,
+    /// Why the session may need the user now.
+    pub attention: Option<Attention>,
+    /// On a quiet session: when it last did something.
+    pub quiet_since: Option<u64>,
+    /// The tool call the turn has waited for the longest.
+    pub running_tool: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,6 +114,8 @@ pub struct Monitor {
     providers: Vec<Box<dyn Provider>>,
     /// Ids of the providers switched off in the settings.
     disabled: HashSet<String>,
+    /// See [`Monitor::set_quiet_minutes`].
+    quiet_minutes: u32,
     procs: ProcessTable,
     /// By session key.
     trackers: HashMap<String, Tracker>,
@@ -132,6 +141,7 @@ impl Monitor {
             dir,
             providers,
             disabled: HashSet::new(),
+            quiet_minutes: DEFAULT_QUIET_MINUTES,
             procs: ProcessTable::default(),
             trackers: HashMap::new(),
             cwd: HashMap::new(),
@@ -142,6 +152,11 @@ impl Monitor {
     /// Switches providers off by id. A provider that is off is neither listed as found nor read.
     pub fn set_disabled(&mut self, ids: impl IntoIterator<Item = String>) {
         self.disabled = ids.into_iter().collect();
+    }
+
+    /// How long a working session may write nothing before it counts as quiet.
+    pub fn set_quiet_minutes(&mut self, minutes: u32) {
+        self.quiet_minutes = minutes;
     }
 
     pub fn snapshot(&mut self) -> Snapshot {
@@ -175,7 +190,9 @@ impl Monitor {
                     cwd.insert(key.clone(), place);
                 }
                 let resume = provider.resume_command(&live.session_id);
-                sessions.push(session_view(id, key, live, &tracker.stats, tracker.reader.as_deref(), resume));
+                let mut session = session_view(id, key, live, &tracker.stats, tracker.reader.as_deref(), resume);
+                watch_activity(&mut session, &tracker.stats, provider.opaque(), at, self.quiet_minutes);
+                sessions.push(session);
             }
             infos.push(ProviderInfo {
                 id,
@@ -341,9 +358,24 @@ fn session_view(
         transcript: reader.is_some_and(|reader| reader.has_transcript()),
         catching_up: reader.is_none_or(|reader| !reader.caught_up()),
         resume_command,
+        attention: None,
+        quiet_since: None,
+        running_tool: stats.running_tools().into_iter().next(),
         session_id: live.session_id,
         cwd: live.cwd,
     }
+}
+
+/// Tells whether a running session needs the user: it asked for input, or it is working and went quiet. Without a
+/// transcript that was read to its end there is nothing to say how long ago it last did something.
+fn watch_activity(session: &mut Session, stats: &Stats, opaque: bool, at: u64, quiet_minutes: u32) {
+    let readable = session.transcript && !session.catching_up && !opaque;
+    let last = stats
+        .latest_activity()
+        .filter(|_| readable)
+        .map(|last| last.max(session.status_since.unwrap_or(0)));
+    session.attention = attention(&session.status, last, at, quiet_limit(quiet_minutes, session.status_inferred));
+    session.quiet_since = last.filter(|_| session.attention == Some(Attention::Quiet));
 }
 
 /// Everything the detail page shows about a session that ended: read once, from the start of its file to the end.
@@ -407,6 +439,35 @@ mod tests {
         assert_eq!(folder_name("D:\\workspace\\agent-dash"), "agent-dash");
         assert_eq!(folder_name("/Users/me/code/app/"), "app");
         assert_eq!(folder_name("/"), "/");
+    }
+
+    #[test]
+    fn a_session_whose_subagent_works_is_not_quiet() {
+        let minute = 60_000;
+        let at = 60 * minute;
+        let mut stats = Stats::default();
+        stats.touch(Some(at - 30 * minute));
+        let look = |stats: &Stats, change: &dyn Fn(&mut Session)| {
+            let mut session = Session {
+                status: "busy".into(),
+                status_since: Some(at - 40 * minute),
+                transcript: true,
+                ..Session::default()
+            };
+            change(&mut session);
+            watch_activity(&mut session, stats, false, at, 5);
+            (session.attention, session.quiet_since)
+        };
+        assert_eq!(look(&stats, &|_| ()), (Some(Attention::Quiet), Some(at - 30 * minute)));
+        assert_eq!(
+            look(&stats, &|session| session.status_since = Some(at - minute)),
+            (None, None),
+            "it only just started to work"
+        );
+        assert_eq!(look(&stats, &|session| session.catching_up = true), (None, None));
+        assert_eq!(look(&stats, &|session| session.transcript = false), (None, None));
+        stats.touch_owner(1, Some(at - minute));
+        assert_eq!(look(&stats, &|_| ()), (None, None));
     }
 
     #[test]

@@ -11,7 +11,7 @@
 <sub>The real interface with made-up projects, prompts and numbers. [Full-quality video (mp4)](https://github.com/mintsoft-opensource/agent-dash/releases/download/v0.6.0/agent-dash-demo.mp4)</sub>
 
 - **One list for every agent.** Working, needs input or idle, with context size and estimated cost per session.
-- **Know when you are needed.** Notifications for input requests, finished turns, error streaks and budgets, even with the window closed to the tray.
+- **Know when you are needed.** Notifications for input requests, sessions that went quiet while working, finished turns, error streaks and budgets, even with the window closed to the tray.
 - **See where the money goes.** Estimated cost and tokens by day, project, model and agent, with CSV and JSON export.
 - **Stays on your machine.** It reads files the tools already write. No account, no telemetry; the only network request is the update check you start yourself.
 
@@ -45,6 +45,8 @@ Then start the app. There is nothing to configure: it finds the tools installed 
 
 **Sessions** (`1`)
 - Every running session with its status, context gauge, a tape of the last 60 minutes and estimated cost. A hollow lamp means the status is estimated from the session file.
+- **Quiet sessions.** Many CLIs do not record that they wait for an approval. A session that is working but wrote nothing for 5 minutes (you choose 2 to 20) turns to a hollow amber lamp: it may be waiting for you, or a command may be stuck. A CLI that does record it, such as Claude Code, gets at least 10 minutes.
+- Click the summary at the top left to list only the sessions that need you, or press `n` to jump from one to the next.
 - Six detail tabs: **Activity** (current turn and live timeline), **Tokens**, **Cost**, **Subagents**, **Tools & files** (with failed calls) and **System** (the session's process tree).
 - Sessions that already ended, with the same details.
 - **Copy resume** copies the tool's own command, such as `claude --resume <id>` or `codex resume <id>`. **Terminal** and **Folder** open the session's folder.
@@ -56,13 +58,14 @@ Then start the app. There is nothing to configure: it finds the tools installed 
 
 **Usage** (`3`)
 - Today, 7 days, 30 days or a custom range, by day, week or month, compared with the same number of days before.
+- The plan limit Codex CLI reports (percent used and reset time, as of its last answer), and the estimated 5-hour block of each CLI on its own.
 - By project, model and CLI, plus top sessions and an hour × weekday heatmap. Click a row to filter; the export follows the filters.
 
 **System** (`4`)
 - CPU, memory, swap, disks and network over the last 10 minutes, and the load of each session's process tree.
 
 **Notifications, tray and settings**
-- Alerts when a session needs input, finishes a long turn, hits a streak of errors, passes a cost threshold or reaches a daily or monthly budget, overall or for one CLI. Click one to open its session. Quiet hours and a one-hour pause are included; a budget passed in that time is reported when it is over.
+- Alerts when a session needs input, goes quiet while working, finishes a long turn, hits a streak of errors, passes a cost threshold or reaches a daily or monthly budget, overall or for one CLI, and when a plan limit runs low. Click one to open its session. Quiet hours and a one-hour pause are included; a budget or limit passed in that time is reported when it is over.
 - Settings (`,`): light and dark mode, themes, density, text size, launch at login, budgets, the price list, and a switch per CLI. A tool that is off is not read at all.
 - Command palette with `Ctrl`/`⌘` + `K`.
 
@@ -139,6 +142,7 @@ You need [Rust](https://rustup.rs) and the [Tauri system packages](https://v2.ta
 | `Ctrl`/`⌘` + `K` | Command palette |
 | `1` `2` `3` `4` | Sessions / Skills & agents / Usage / System |
 | `↑` `↓` | Select session |
+| `n` | Next session that needs you |
 | `Ctrl`/`⌘` + `1`–`6` | Session detail tab |
 | `[` `]` | Previous / next detail tab |
 | `c` | Copy resume command |

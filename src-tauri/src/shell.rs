@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use agent_dash_core::notify::{NotifyPrefs, read_notify};
+use agent_dash_core::notify::{Attention, NotifyPrefs, read_notify};
 use agent_dash_core::recent::Recent;
 use agent_dash_core::{
     CustomPrice, Monitor, PriceRow, Prices, Snapshot, Target, config_dir, customize, open, open_link, price_table, providers, read_prices,
@@ -275,20 +275,35 @@ pub fn show_window(app: &AppHandle) {
     }
 }
 
-/// "2 need input · 1 working" for the tray, from the session statuses of one snapshot.
-pub fn tray_summary(statuses: &[&str]) -> String {
-    let count = |status: &str| statuses.iter().filter(|value| **value == status).count();
-    let (waiting, working) = (count("waiting"), count("busy"));
-    match (waiting, working) {
-        (0, 0) if statuses.is_empty() => "no sessions".into(),
-        (0, 0) => format!("{} idle", statuses.len()),
-        (0, working) => format!("{working} working"),
-        (waiting, 0) => format!("{waiting} need{} input", if waiting == 1 { "s" } else { "" }),
-        (waiting, working) => format!("{waiting} need{} input · {working} working", if waiting == 1 { "s" } else { "" }),
+/// What the tray says about a session: its status and why it may need the user.
+pub type TrayMark<'a> = (&'a str, Option<Attention>);
+
+/// "2 need input · 1 quiet · 3 working" for the tray, from the sessions of one snapshot. A quiet session is not
+/// counted as working too.
+pub fn tray_summary(sessions: &[TrayMark]) -> String {
+    let asks = |why: Attention| sessions.iter().filter(|(_, attention)| *attention == Some(why)).count();
+    let (waiting, quiet) = (asks(Attention::Input), asks(Attention::Quiet));
+    let working = sessions
+        .iter()
+        .filter(|(status, attention)| *status == "busy" && attention.is_none())
+        .count();
+    let parts: Vec<String> = [
+        (waiting, if waiting == 1 { "needs input" } else { "need input" }),
+        (quiet, "quiet"),
+        (working, "working"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, word)| format!("{count} {word}"))
+    .collect();
+    match parts.is_empty() {
+        false => parts.join(" · "),
+        true if sessions.is_empty() => "no sessions".into(),
+        true => format!("{} idle", sessions.len()),
     }
 }
 
-/// What the tray icon shows. A session that needs input outranks one that works, which outranks idle.
+/// What the tray icon shows. A session that may need the user outranks one that works, which outranks idle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayState {
     Idle,
@@ -296,10 +311,10 @@ pub enum TrayState {
     Waiting,
 }
 
-pub fn tray_state(statuses: &[&str]) -> TrayState {
-    if statuses.contains(&"waiting") {
+pub fn tray_state(sessions: &[TrayMark]) -> TrayState {
+    if sessions.iter().any(|(_, attention)| attention.is_some()) {
         TrayState::Waiting
-    } else if statuses.contains(&"busy") {
+    } else if sessions.iter().any(|(status, _)| *status == "busy") {
         TrayState::Working
     } else {
         TrayState::Idle
@@ -360,7 +375,7 @@ fn tray_menu(app: &AppHandle, summary: &str, waiting: &[(String, String)], pause
     let menu = Menu::new(app)?;
     menu.append(&MenuItem::with_id(app, "status", summary, false, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "show", format!("Show {APP_NAME}"), true, None::<&str>)?)?;
-    let sessions = Submenu::with_id(app, "waiting", format!("Needs input ({})", waiting.len()), !waiting.is_empty())?;
+    let sessions = Submenu::with_id(app, "waiting", format!("Needs you ({})", waiting.len()), !waiting.is_empty())?;
     for (id, label) in waiting {
         sessions.append(&MenuItem::with_id(app, format!("session:{id}"), label, true, None::<&str>)?)?;
     }
@@ -382,12 +397,15 @@ pub fn update_tray(app: &AppHandle, snapshot: &Snapshot) {
     if !shell.tray_ready.load(Ordering::Relaxed) {
         return;
     }
-    let statuses: Vec<&str> = snapshot.sessions.iter().map(|session| session.status.as_str()).collect();
-    let summary = tray_summary(&statuses);
-    let waiting: Vec<(String, String)> = snapshot
+    let marks: Vec<TrayMark> = snapshot
         .sessions
         .iter()
-        .filter(|session| session.status == "waiting")
+        .map(|session| (session.status.as_str(), session.attention))
+        .collect();
+    let summary = tray_summary(&marks);
+    let listed = |why: Attention| snapshot.sessions.iter().filter(move |session| session.attention == Some(why));
+    let waiting: Vec<(String, String)> = listed(Attention::Input)
+        .chain(listed(Attention::Quiet))
         .take(MENU_SESSIONS)
         .map(|session| (session.key.clone(), menu_label(&session.name, session.title.as_deref())))
         .collect();
@@ -402,7 +420,7 @@ pub fn update_tray(app: &AppHandle, snapshot: &Snapshot) {
         lock(&shell.tray_key).clear();
         return;
     };
-    let state = tray_state(&statuses);
+    let state = tray_state(&marks);
     let shown = *lock(&shell.tray_icon);
     if shown != Some(state)
         && let Some((image, template)) = tray_image(app, state)
@@ -638,14 +656,12 @@ pub async fn set_agent_enabled(app: AppHandle, shell: State<'_, ShellState>, id:
 
 /// Points every reader at another Claude Code folder: the monitor, the recent list and the usage index.
 fn apply_config(app: &AppHandle, dir: Option<PathBuf>) {
-    let disabled = app
-        .try_state::<ShellState>()
-        .map(|shell| shell.prefs().disabled_agents)
-        .unwrap_or_default();
+    let prefs = app.try_state::<ShellState>().map(|shell| shell.prefs()).unwrap_or_default();
     if let Some(state) = app.try_state::<AppState>() {
         let mut monitor = lock(&state);
         *monitor = Monitor::new(dir.clone());
-        monitor.set_disabled(disabled);
+        monitor.set_quiet_minutes(prefs.notify.quiet_minutes);
+        monitor.set_disabled(prefs.disabled_agents);
     }
     if let Some(recent) = app.try_state::<RecentState>() {
         *lock(&recent) = Recent::with_providers(providers::others());
@@ -775,6 +791,11 @@ mod tests {
     };
 
     // One test for the price edits: they share the process-wide price list.
+    const IDLE: TrayMark = ("idle", None);
+    const BUSY: TrayMark = ("busy", None);
+    const WAITING: TrayMark = ("waiting", Some(Attention::Input));
+    const QUIET: TrayMark = ("busy", Some(Attention::Quiet));
+
     #[test]
     fn keeps_prices_across_a_restart_and_takes_them_back_when_saving_fails() {
         let dir = std::env::temp_dir().join(format!("agent-dash-shell-{}-prices", std::process::id()));
@@ -810,18 +831,21 @@ mod tests {
     #[test]
     fn summarizes_sessions_for_the_tray() {
         assert_eq!(tray_summary(&[]), "no sessions");
-        assert_eq!(tray_summary(&["idle", "idle"]), "2 idle");
-        assert_eq!(tray_summary(&["busy", "idle"]), "1 working");
-        assert_eq!(tray_summary(&["waiting"]), "1 needs input");
-        assert_eq!(tray_summary(&["waiting", "waiting", "busy", "idle"]), "2 need input · 1 working");
+        assert_eq!(tray_summary(&[IDLE, IDLE]), "2 idle");
+        assert_eq!(tray_summary(&[BUSY, IDLE]), "1 working");
+        assert_eq!(tray_summary(&[WAITING]), "1 needs input");
+        assert_eq!(tray_summary(&[WAITING, WAITING, BUSY, IDLE]), "2 need input · 1 working");
+        assert_eq!(tray_summary(&[WAITING, QUIET, BUSY, BUSY]), "1 needs input · 1 quiet · 2 working");
+        assert_eq!(tray_summary(&[QUIET, IDLE]), "1 quiet");
     }
 
     #[test]
     fn picks_the_tray_icon_by_the_most_urgent_session() {
         assert_eq!(tray_state(&[]), TrayState::Idle);
-        assert_eq!(tray_state(&["idle", "unknown"]), TrayState::Idle);
-        assert_eq!(tray_state(&["idle", "busy"]), TrayState::Working);
-        assert_eq!(tray_state(&["busy", "waiting", "idle"]), TrayState::Waiting);
+        assert_eq!(tray_state(&[IDLE, ("unknown", None)]), TrayState::Idle);
+        assert_eq!(tray_state(&[IDLE, BUSY]), TrayState::Working);
+        assert_eq!(tray_state(&[BUSY, WAITING, IDLE]), TrayState::Waiting);
+        assert_eq!(tray_state(&[BUSY, QUIET]), TrayState::Waiting);
     }
 
     #[test]

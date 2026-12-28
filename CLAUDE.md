@@ -20,7 +20,8 @@
 | `crates/core/src/pricing.rs` | 모델별 API 단가: Claude(캐시 쓰기 5분 1.25배·1시간 2배, 캐시 읽기는 모델별), OpenAI·Gemini(캐시 쓰기 없음, long-context 구간은 모델 id에 `[long]`을 붙여 따로 센다: `tiered_model`), `price_table`·`price_row`. 사용자 단가(`Prices`, `customize`로 검증)는 프로세스 전역 `CUSTOM`에 있고 `prefs.json`의 `prices`에 저장된다. 테스트는 map을 받는 `row_in`·`table_in`을 쓴다 |
 | `crates/core/src/usage.rs` | 사용량 인덱스. 켜진 provider의 모든 세션을 증분으로 읽어 (15분 UTC 슬롯, 세션, cwd, 모델, source) bucket으로 저장. 세션은 `(source, session)`으로 묶고 `agent`·`resume_command`를 붙인다. 개요·기간 리포트(`Query`의 agent·project·model 필터는 리포트에 보이는 이름과 같은 값, 비면 `(unknown)`)·heatmap·CSV/JSON export(열은 뒤에만 붙인다)·스킬/에이전트 호출 횟수 |
 | `crates/core/src/recent.rs` | 끝난 세션 목록: Claude Code는 `history.jsonl`(제목은 transcript 끝 256KB에서만 찾는다), 다른 도구는 provider의 `archive()`. `detail`은 목록에 있는 key만 처음부터 끝까지 한 번 읽어 `EndedDetail`(status `ended`)을 만들고 5분·4개까지 캐시한다 |
-| `crates/core/src/notify.rs` | 알림 판정(`Watcher`: 첫 snapshot은 기록만, transcript를 덜 읽은 세션(`Session::catching_up`)의 실패·비용은 다 읽을 때까지 기록만, 조용한 시간에 오른 예산은 끝난 뒤에 알림, 상태·실패 연속·세션 비용·예산 단계가 오를 때 `Notice`), 예산(`budget_lines`: 전체·도구별 일·월), 조용한 시간, 설정 검증(`NotifyPrefs::checked`) |
+| `crates/core/src/notify.rs` | 알림 판정(`Watcher`: 첫 snapshot은 기록만, transcript를 덜 읽은 세션(`Session::catching_up`)의 실패·비용은 다 읽을 때까지 기록만, 조용한 시간에 오른 예산은 끝난 뒤에 알림, 상태·조용해짐·실패 연속·세션 비용·예산과 한도 단계가 오를 때 `Notice`), 나를 기다리는 이유(`attention`: `Input`·`Quiet`), 예산(`budget_lines`: 전체·도구별 일·월), 조용한 시간, 설정 검증(`NotifyPrefs::checked`) |
+| `crates/core/src/limits.rs` | CLI가 스스로 보고한 plan 한도(`LimitReport`: 창마다 사용률·길이·초기화 시각, 지금은 Codex만). `Stats.limits` → `UsageIndex.limits`(도구별 최신, 캐시에 저장) → `notify::limit_lines`가 표시 줄과 단계를 만든다 |
 | `crates/core/src/verify.rs` | 실기 검증 키트: provider마다 세션 파일 하나를 읽어 개수와 판정(`Verdict`)만 담은 `Report`. 이름·경로·제목·id·본문은 담지 않는다. `Provider::record_kinds`에 없는 종류는 `unknown`으로 센다 |
 | `crates/core/src/system.rs` | `sysinfo` 샘플러: CPU·메모리·swap·디스크·네트워크 + 세션 프로세스 트리별 CPU·메모리(세션 `key`로 구분, pid가 없는 세션은 없음) |
 | `crates/core/src/store.rs` | 앱 자체 JSON 파일(환경설정, 창 위치) 읽기·쓰기. 앱 데이터 폴더 전용 |
@@ -52,6 +53,8 @@ Tauri 이벤트: `snapshot`, `system`(샘플링을 끄면 `null` 한 번), `noti
 - Codex 토큰 누적(rollout 644개·`token_count` 4,434개 실측): thread id 하나에 파일 하나, 누적(`total_token_usage`)이 줄어든 기록 0건. fork된 서브에이전트(`forked_from_id`, 11개)의 rollout은 부모 기록 9–26줄(`ordinal` < `subagent_history_start_ordinal`: `session_meta`·메시지·tool call)을 다시 적지만 `token_count`는 다시 적지 않고 누적도 0에서 시작한다 → 사용량 중복 없음, 인덱스에 dedupe를 두지 않는다. 사용자 수준 `codex fork`·resume 세션은 이 데이터에 없어 미검증. 누적이 줄면(`Stats::set_cumulative`) 다시 세기 시작한 것으로 보고 새 누적 전체를 더한다.
 - macOS 실측(2026-12-28): Claude Code와 Codex CLI 0.154–0.166이 `--verify`에서 `ok`. Codex 새 버전은 응답마다 `token_usage_record`도 적는데 누적값이 `token_count`와 같다(표본 117개 모두 일치) → 읽지 않는다. 둘 다 세면 두 배가 된다.
 - Codex 0.173(macOS 실측 2026-12-28)은 `codex app-server` 데몬을 홈 폴더에 상시 띄운다. 이름이 `codex`라 세션 프로세스로 잡히므로 `is_server`(`app-server`·`mcp-server` 인자)로 뺀다. rollout은 천 개가 넘을 수 있어, 프로세스 시작 뒤에 쓰인 것만 head를 읽는다.
+- Codex 한도(macOS 실측 2026-12-28): `token_count`의 `rate_limits`에 `primary`(주간, `window_minutes` 10080)만 있고 `secondary`와 `rate_limit_reached_type`은 모두 null이었다(그 둘은 upstream 정의에만 근거). `resets_at`은 같은 창에서도 보고마다 몇 초씩 흔들린다 → 값이 달라졌다고 새 창으로 보지 말고 `new_window`(창 길이의 절반 넘게 이동)로 판정한다. `plan_type`·`credits`는 계정 정보라 읽지 않는다.
+- 조용함(`Attention::Quiet`)은 서브에이전트 파일까지 포함한 마지막 활동(`Stats::latest_activity`)으로 잰다. `last_activity`는 본 파일만 움직여서 서브에이전트를 돌리는 세션이 조용해 보인다. `Monitor`를 새로 만들 때는 `set_quiet_minutes`도 다시 넣는다.
 - Antigravity: `conversations/<id>.pb`는 암호화돼 있어 열지 않는다(이름·수정 시각만). 제목과 타임라인은 `brain/<id>/*.md`와 `*.md.metadata.json`에서만 온다. cwd·pid·토큰이 없어 `match_running`을 쓰지 않고 "가장 먼저 뜬 `antigravity` 프로세스 뒤에 쓰였다"로 판정한다. macOS의 프로세스 이름은 미확인. 읽을 수 없는 도구는 `Provider::opaque`가 true이고 프롬프트가 없어도 끝난 세션 목록에 나온다.
 - 상태를 기록하지 않는 도구(Codex, Qwen, Gemini 등 대부분)는 "그 도구의 프로세스가 세션 폴더에 있고 파일이 프로세스 시작 뒤에 쓰였다"로 실행 중을 판정하고 상태는 마지막 레코드로 추정한다(`status_inferred`, UI는 속이 빈 램프).
 - 첫 사용량 인덱싱은 다른 도구 694파일·1.4GB에 약 39초(백그라운드 1회), 끝난 세션 목록 첫 호출은 2–4초, 이후는 캐시로 100ms 안쪽이다.
@@ -95,7 +98,7 @@ npx tauri build
 - 비용은 항상 "추정(API 단가)"으로 표시한다. 단가는 `pricing.rs` 한 곳에서 관리한다(사용자가 고친 단가 포함). 크레딧 과금 도구나 단가를 모르는 모델은 "—".
 - 화면에 보이는 파생 값(합계, 비율, 시리즈, 상태 판정)은 `crates/core`에서 계산하고 테스트한다. UI는 표시용 변환만 한다.
 - Rust가 필요한 설정(갱신 주기, autostart, 트레이, 설정 폴더, zoom, 도구별 on/off)은 Tauri 커맨드를 거치고 값은 Rust에서 검증한다.
-- 색: 파랑은 선택·live, amber는 needs-input 전용, working은 `--work`, 빨강은 실패·한계. 좁은 패널은 가로 스크롤을 만들지 않는다(`min-w-0` + 고정 grid + 말줄임, 경로는 `MiddleEllipsis`).
+- 색: 파랑은 선택·live, amber는 needs-input 전용(속이 빈 amber는 조용해진 세션: 기다린다고 추정), working은 `--work`, 빨강은 실패·한계. 좁은 패널은 가로 스크롤을 만들지 않는다(`min-w-0` + 고정 grid + 말줄임, 경로는 `MiddleEllipsis`).
 - 글자: 라벨·탭·버튼·제목·문장은 sans(Inter) + sentence case. 독립 수치·id·경로·코드·타임라인만 mono(`num` 또는 `font-mono`), 문장 속 숫자는 sans + `tabular-nums`. 대문자는 `micro`(= `caption`)와 표 헤더 `dataHead`뿐이다. 글자 크기는 `text-2xs`(11)부터 `text-2xl`(32)까지의 scale만 쓰고 `text-[13px]` 같은 임의 값을 만들지 않는다.
 - 면: `bg` 위에 `.panel`, 그 안에 `.card`, 떠 있는 것은 `.pop`. 상자 테두리를 더하지 말고 여백과 면으로 묶는다. glow는 헤더 live lamp 하나뿐이다. 데이터 마크는 `text-data`/`bg-data`(파랑은 선택·live·primary 전용).
 - 색 토큰을 바꾸면 `ui/lib/agents.test.ts`의 대비 검사(모든 테마·accent·모드에서 4.5:1)와 `assets/brand/palette.json` 일치 검사가 지켜야 할 기준이다.

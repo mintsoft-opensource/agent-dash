@@ -26,6 +26,7 @@ export const SHORTCUTS: { group: string; items: [string[], string][] }[] = [
     group: 'Sessions',
     items: [
       [['↑', '↓'], 'Select the previous or next session'],
+      [['n'], 'Jump to the next session that needs you'],
       [['c'], "Copy the session's resume command, for tools that have one"],
       [['t'], 'Open a terminal in the session folder'],
       [['o'], 'Show the session folder'],
