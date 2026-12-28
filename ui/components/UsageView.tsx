@@ -178,10 +178,12 @@ export function UsageView({ api, onToast, onCopy }: Props) {
             {draftError && <span className="text-2xs text-red" role="alert">{draftError}</span>}
           </div>
         )}
-        <div className="flex items-center gap-2">
-          <span className={caption}>Group</span>
-          <Segmented label="Group by" items={groups.map((item) => ({ value: item, label: GROUP_LABEL[item] }))} value={appliedGroup} onChange={setGroup} />
-        </div>
+        {groups.length > 1 && (
+          <div className="flex items-center gap-2">
+            <span className={caption}>Group</span>
+            <Segmented label="Group by" items={groups.map((item) => ({ value: item, label: GROUP_LABEL[item] }))} value={appliedGroup} onChange={setGroup} />
+          </div>
+        )}
         <div className="relative ml-auto flex items-center gap-1.5" ref={exportRef} onKeyDown={(event) => event.key === 'Escape' && setExportOpen(false)}>
           <button className={button()} onClick={() => void refresh()} title="Ask the indexer to read new transcript data now">Refresh</button>
           <button className={button(exportOpen ? 'primary' : 'secondary')} aria-haspopup="menu" aria-expanded={exportOpen} onClick={() => setExportOpen((open) => !open)} disabled={!report}>
@@ -298,7 +300,7 @@ export function UsageView({ api, onToast, onCopy }: Props) {
               <div className="grid grid-cols-3 gap-3 max-[1300px]:grid-cols-1">
                 <GroupTable title="By project" groups={report.projects} metric={metric} now={now} name={shortPath} path active={filters.project} onPick={(name) => pick('project', name)} />
                 <GroupTable title="By model" groups={report.models} metric={metric} now={now} name={shortModel} active={filters.model} onPick={(name) => pick('model', name)} />
-                <GroupTable title="By agent" groups={report.sources} metric={metric} now={now} name={agentLabel} agent active={filters.agent} onPick={(name) => pick('agent', name)} />
+                <GroupTable title="By CLI" groups={report.sources} metric={metric} now={now} name={agentLabel} agent active={filters.agent} onPick={(name) => pick('agent', name)} />
               </div>
 
               <div className="grid grid-cols-[3fr_2fr] gap-3 max-[1300px]:grid-cols-1">
@@ -314,7 +316,7 @@ export function UsageView({ api, onToast, onCopy }: Props) {
                           <th className={cx(CELL, TH, 'w-[68px] text-right')}>Tokens</th>
                           <th className={cx(CELL, TH, 'w-[56px] text-right')}>Msgs</th>
                           <th className={cx(CELL, TH, 'w-[136px]')}>Time</th>
-                          <th className={cx(CELL, TH, 'w-[76px]')}><span className="sr-only">Actions</span></th>
+                          <th className={cx(CELL, TH, 'w-[104px]')}><span className="sr-only">Actions</span></th>
                         </tr>
                       </thead>
                       <tbody>
@@ -337,7 +339,7 @@ export function UsageView({ api, onToast, onCopy }: Props) {
                                 title={resumeTitle(agentLabel(session.agent), session.resumeCommand)}
                                 aria-label={`Copy resume command for session ${shortId(session.sessionId)}`}
                               >
-                                Resume
+                                Copy resume
                               </button>
                             </td>
                           </tr>
@@ -510,7 +512,7 @@ function GroupTable({ title, groups, metric, now, name, path, agent, active, onP
             <thead className={HEAD}>
               <tr>
                 <th className={cx(CELL, TH)}>Name</th>
-                <th className={cx(CELL, TH, 'w-[14%]')} title={`Share of ${METRICS.find((item) => item.id === metric)?.label.toLowerCase()}`}>Share</th>
+                <th className={cx(CELL, TH, 'w-[92px]')} title={`Share of ${METRICS.find((item) => item.id === metric)?.label.toLowerCase()}`}>{metric === 'cost' ? 'Cost' : 'Token'} share</th>
                 <th className={cx(CELL, TH, 'w-[64px] text-right')} title="Input + output tokens">Fresh</th>
                 <th className={cx(CELL, TH, NARROW, 'w-[68px] text-right')} title="Cache read + write tokens">Cache</th>
                 <th className={cx(CELL, TH, 'w-[84px] text-right')} title={ESTIMATE_NOTE}>Est. cost</th>

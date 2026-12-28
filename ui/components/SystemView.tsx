@@ -45,11 +45,9 @@ export function SystemView({ history, sessions, intervalMs }: Props) {
   return (
     <div className="@container flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto [scrollbar-width:thin]">
       <div className="mb-3 flex flex-wrap gap-2">
-        <Fact label="Uptime">{uptime(last.uptimeSecs)}</Fact>
+        <Fact label="Uptime" title={`Sampled at ${clockTime(last.at)}; the sample took ${last.sampleMs.toFixed(1)} ms`}>{uptime(last.uptimeSecs)}</Fact>
         {last.loadAverage && <Fact label="Load" title="1, 5 and 15 minute load average">{last.loadAverage.map((value) => value.toFixed(2)).join(' ')}</Fact>}
         <Fact label="Cores">{last.cores.length}</Fact>
-        <Fact label="Sample" title="Time the last sample took to collect">{last.sampleMs.toFixed(1)} ms</Fact>
-        <Fact label="Sampled at">{clockTime(last.at)}</Fact>
       </div>
       <div className="grid gap-3 @min-[900px]:grid-cols-2 @min-[1400px]:grid-cols-3">
         <CpuPanel history={history} capacity={capacity} />
@@ -87,7 +85,7 @@ export function SystemView({ history, sessions, intervalMs }: Props) {
                 ['Used', bytes(last.memoryUsed), LOAD_TEXT[loadLevel(memory)]],
                 ['Total', bytes(last.memoryTotal)],
                 ['Free', bytes(Math.max(0, last.memoryTotal - last.memoryUsed))],
-                ['Swap', last.swapTotal > 0 ? bytesPair(last.swapUsed, last.swapTotal) : 'none', last.swapTotal > 0 ? LOAD_TEXT[loadLevel(swap)] : 'text-muted'],
+                ['Swap', last.swapTotal > 0 ? bytesPair(last.swapUsed, last.swapTotal) : 'none', last.swapTotal > 0 ? LOAD_TEXT[loadLevel(swap)] : 'text-muted', last.swapTotal > 0 ? 'text-pink' : undefined],
               ]}
             />
           </div>
@@ -202,7 +200,7 @@ function DisksPanel({ sample }: { sample: SystemSample }) {
                 <th className={HEAD}>Mount</th>
                 <th className={cx(HEAD, 'w-[18%] @max-[420px]:hidden')}>Name</th>
                 <th className={cx(HEAD, 'w-[96px] text-right')}>Used</th>
-                <th className={cx(HEAD, 'w-[18%]')}>Use</th>
+                <th className={cx(HEAD, 'w-[18%]')}>% used</th>
                 <th className={cx(HEAD, 'w-[82px] text-right @max-[520px]:hidden')}>Read</th>
                 <th className={cx(HEAD, 'w-[82px] text-right @max-[520px]:hidden')}>Write</th>
               </tr>
@@ -257,7 +255,7 @@ function AgentsPanel({ history, sessions, capacity }: { history: SystemSample[];
               <thead className={STICKY}>
                 <tr>
                   <th className={HEAD}>Session</th>
-                  <th className={cx(HEAD, 'w-[82px] @max-[480px]:hidden')}>Agent</th>
+                  <th className={cx(HEAD, 'w-[82px] @max-[480px]:hidden')}>CLI</th>
                   <th className={cx(HEAD, 'w-[60px] text-right @max-[400px]:hidden')}>PID</th>
                   <th className={cx(HEAD, 'w-[60px] text-right')}>CPU</th>
                   <th className={cx(HEAD, 'w-[74px] text-right')}>Memory</th>

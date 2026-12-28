@@ -4,12 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { ExtensionUse } from '@/lib/extensions';
 import { agentLabel } from '@/lib/agents';
 import { shortPath } from '@/lib/format';
-import { shortcutKey } from '@/lib/keys';
+import { modKey, shortcutKey } from '@/lib/keys';
 import { DETAIL_TABS, DETAIL_TAB_LABEL, LIST_DEFAULT, LIST_MAX, LIST_MIN, TABS, TAB_LABEL, clampListWidth, getLayout, getServerLayout, stepDetailTab, subscribeLayout, toggleCollapsed, updateLayout, type DetailTab, type Tab } from '@/lib/layout';
 import { AgentLink, copyText, isTauri, type LinkState } from '@/lib/link';
 import { budgetTitle, notifyPrefs } from '@/lib/notify';
 import type { Command } from '@/lib/palette';
-import { activeAgent, agentChips, arrange, byAgent, pickSession, statusLabel, summarize, type SortKey } from '@/lib/sessions';
+import { activeAgent, agentChips, arrange, byAgent, pickSession, statusLabel, statusTone, summarize, type SortKey } from '@/lib/sessions';
 import { getServerSettings, getSettings, subscribeSettings, updateSettings } from '@/lib/settings';
 import type { EndedDetail, OpenTarget, Session } from '@/lib/types';
 import type { UsageOverview } from '@/lib/usage';
@@ -30,18 +30,19 @@ import { UsageView } from './UsageView';
 import { TooltipLayer } from './Tooltip';
 import { Kbd, Panel, button, cx, iconButton, segment, segmentTrack } from './ui';
 
-const STATUS_LABEL = { connecting: 'Starting', online: 'Live', offline: 'Offline' } as const;
+const STATUS_LABEL = { connecting: 'Starting', online: 'Live', stale: 'Stalled', offline: 'Offline' } as const;
 /** The one place in the header that glows: the lamp that says the data is live. */
 const LAMP = {
   connecting: 'bg-amber animate-blink',
   online: 'bg-phosphor shadow-[0_0_8px_var(--glow)] animate-blink',
+  stale: 'bg-red',
   offline: 'bg-red animate-blink-fast',
 } as const;
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 /** Below this the session list folds to a strip of status lamps. At 900px it still shows at its own width. */
 const NARROW_QUERY = '(max-width: 880px)';
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
-const COMPACT_LIST = 66;
+const COMPACT_LIST = 84;
 const EMPTY = 'relative z-2 grid flex-1 place-content-center justify-items-center gap-3 text-center text-sm';
 const MAIN = 'relative z-2 flex min-h-0 flex-1 flex-col gap-3 px-4 py-3 max-[900px]:px-3';
 const SHORT_TAB: Record<Tab, string> = { sessions: 'Sessions', extensions: 'Skills', usage: 'Usage', system: 'System' };
@@ -123,6 +124,9 @@ export function Dashboard() {
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [overview, setOverview] = useState<UsageOverview | null>(null);
   const [uses, setUses] = useState<ExtensionUse[] | null>(null);
+  /** Why the usage index did not answer; null while it does. */
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [usesError, setUsesError] = useState<string | null>(null);
   /** An ended session opened from Recent; it takes the detail pane until a running session is picked. */
   const [ended, setEnded] = useState<{ key: string; detail: EndedDetail | null; error: string | null } | null>(null);
   const { toasts, push, dismiss } = useToasts();
@@ -205,7 +209,14 @@ export function Dashboard() {
   useEffect(() => {
     if (!link) return;
     let alive = true;
-    const load = () => link.usage.overview().then((next) => alive && setOverview(next), () => {});
+    const load = () => link.usage.overview().then(
+        (next) => {
+          if (!alive) return;
+          setOverview(next);
+          setOverviewError(null);
+        },
+        (reason) => alive && setOverviewError(String(reason)),
+      );
     void load();
     const timer = setInterval(load, 15_000);
     return () => {
@@ -217,7 +228,14 @@ export function Dashboard() {
   useEffect(() => {
     if (!link || tab !== 'extensions') return;
     let alive = true;
-    const load = () => link.toolUses().then((next) => alive && setUses(next), () => {});
+    const load = () => link.toolUses().then(
+        (next) => {
+          if (!alive) return;
+          setUses(next);
+          setUsesError(null);
+        },
+        (reason) => alive && setUsesError(String(reason)),
+      );
     void load();
     const timer = setInterval(load, 30_000);
     return () => {
@@ -294,11 +312,13 @@ export function Dashboard() {
   const pausedUntil = state?.pausedUntil ?? 0;
   const paused = pausedUntil > (now || Date.now());
   const commands = useMemo<Command[]>(() => {
-    const list: Command[] = all.map((session) => ({
+    const waiting = (session: Session) => statusTone(session.status) === 'waiting';
+    const list: Command[] = [...all.filter(waiting), ...all.filter((session) => !waiting(session))].map((session) => ({
       id: `session-${session.key}`,
       group: 'Session',
       label: `${session.name}${session.title ? ` — ${session.title}` : ''}`,
       hint: statusLabel(session.status),
+      urgent: waiting(session),
       keywords: `${session.cwd} ${session.branch ?? ''} ${session.model ?? ''} ${session.agent} ${agentLabel(session.agent)}`,
       run: () => {
         setEnded(null);
@@ -308,7 +328,7 @@ export function Dashboard() {
     TABS.forEach((item, index) => list.push({ id: `tab-${item}`, group: 'Go to', label: TAB_LABEL[item], hint: String(index + 1), run: () => setTab(item) }));
     if (shown) {
       DETAIL_TABS.forEach((item, index) =>
-        list.push({ id: `detail-${item}`, group: 'Go to', label: `Session detail: ${DETAIL_TAB_LABEL[item].toLowerCase()}`, hint: `Ctrl ${index + 1}`, keywords: 'tab', run: () => updateLayout({ tab: 'sessions', detailTab: item }) }),
+        list.push({ id: `detail-${item}`, group: 'Go to', label: `Session detail: ${DETAIL_TAB_LABEL[item].toLowerCase()}`, hint: `${modKey()} ${index + 1}`, keywords: 'tab', run: () => updateLayout({ tab: 'sessions', detailTab: item }) }),
       );
       if (shown.resumeCommand) {
         const command = shown.resumeCommand;
@@ -334,8 +354,12 @@ export function Dashboard() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // A control that used the key itself (a tab row, the list's splitter) has the last word.
+      if (event.defaultPrevented) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && shortcutKey(event) === 'k') {
         event.preventDefault();
+        // Not on top of a dialog of a view, such as a confirmation.
+        if (!dialog && document.querySelector('[role="dialog"]')) return;
         setDialog((open) => (open === 'palette' ? null : open === null ? 'palette' : open));
         return;
       }
@@ -420,7 +444,7 @@ export function Dashboard() {
           <span className="flex shrink-0 gap-1"><Kbd>{mac ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd></span>
         </button>
         <div className="flex shrink-0 items-center gap-3 max-[900px]:gap-2" data-tauri-drag-region>
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-soft">
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-soft" role="status" title={status === 'stale' ? 'No refresh has arrived for a while: the numbers are old' : undefined}>
             <i className={cx('size-2 rounded-full', LAMP[status])} />
             {STATUS_LABEL[status]}
           </span>
@@ -458,7 +482,7 @@ export function Dashboard() {
         <main className={EMPTY}>
           <p className="text-lg font-semibold text-fg">No agent data found</p>
           <p className="max-w-[520px] text-soft">
-            None of the agent CLIs that are switched on has a data folder on this computer. Run one of them once, or check which ones are on in Settings → Agents. Claude Code&apos;s folder is chosen in Settings → Data.
+            None of the agent CLIs that are switched on has a data folder on this computer. Run one of them once, or check which ones are on in Settings → Agent CLIs. Claude Code&apos;s folder is chosen in Settings → Data.
           </p>
           <button className={button('primary')} onClick={() => { setSettingsStart('agents'); setDialog('settings'); }}>Open settings</button>
         </main>
@@ -466,7 +490,7 @@ export function Dashboard() {
 
       {ready && tab === 'sessions' && (
         <main className={MAIN}>
-          <StatusStrip summary={summary} overview={overview} system={settings.systemSampling && settings.systemStrip ? state.system : null} budgetTone={state.budget?.level ?? 'ok'} budgetTitle={budgetTitle(state.budget)} muted={paused ? 'paused' : null} />
+          <StatusStrip summary={summary} overview={overview} system={settings.systemSampling && settings.systemStrip ? state.system : null} budgetTone={state.budget?.level ?? 'ok'} budgetTitle={budgetTitle(state.budget)} muted={paused ? 'paused' : null} failed={overviewError} narrow={narrow} />
           <div className="flex min-h-0 flex-1">
             <aside className="flex min-h-0 min-w-0 shrink-0 flex-col gap-3 overflow-hidden" style={{ width: listWidth }} aria-label="Sessions">
               <SessionList
@@ -573,7 +597,7 @@ export function Dashboard() {
       {ready && tab === 'extensions' && (
         <main className={MAIN}>
           <ErrorBoundary name="The skills view">
-            <ExtensionsView ref={extensionFilterRef} link={link} projects={projectKey} uses={uses} onToast={push} onCopy={(text, label) => void copy(text, label)} />
+            <ExtensionsView ref={extensionFilterRef} link={link} projects={projectKey} uses={uses} usesError={usesError} onToast={push} onCopy={(text, label) => void copy(text, label)} />
           </ErrorBoundary>
         </main>
       )}

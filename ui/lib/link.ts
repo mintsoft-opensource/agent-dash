@@ -26,6 +26,13 @@ export interface LinkState {
 
 const initialState: LinkState = { status: 'connecting', error: null, snapshot: null, tapes: new Map(), events: [], system: [], pausedUntil: 0, focus: null, budget: null };
 
+const STALE_CHECK_MS = 2_000;
+
+/** Whether the refresh loop has missed several turns: the page then shows old numbers and must not call them live. */
+export function isStale(at: number, now: number, intervalMs: number): boolean {
+  return now - at > Math.max(10_000, intervalMs * 5);
+}
+
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<T>(command, args);
@@ -36,6 +43,8 @@ export class AgentLink {
   private state: LinkState = initialState;
   private unlisten: (() => void) | null = null;
   private closed = false;
+  private intervalMs = 2_000;
+  private watch: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
     void this.start();
@@ -79,6 +88,11 @@ export class AgentLink {
         }),
         listen<BudgetStatus>('budget', ({ payload }) => this.update({ budget: payload })),
       ]);
+      this.watch = setInterval(() => {
+        const { snapshot, status } = this.state;
+        if (status === 'online' && snapshot && isStale(snapshot.at, Date.now(), this.intervalMs)) this.update({ status: 'stale' });
+      }, STALE_CHECK_MS);
+      if (this.closed) clearInterval(this.watch);
       const unlisten = () => stops.forEach((stop) => stop());
       if (this.closed) unlisten();
       else this.unlisten = unlisten;
@@ -89,7 +103,10 @@ export class AgentLink {
     }
   }
 
-  setInterval = (ms: number) => call<number>('set_interval', { ms });
+  setInterval = (ms: number) => {
+    this.intervalMs = ms;
+    return call<number>('set_interval', { ms });
+  };
   /** Turns the system and process sampling on the refresh loop on or off. */
   setSystemSampling = (enabled: boolean) => call<void>('set_system_sampling', { enabled });
   /** Scales the whole page (the font size setting); Rust checks the range. */
@@ -147,6 +164,7 @@ export class AgentLink {
   close() {
     this.closed = true;
     this.unlisten?.();
+    if (this.watch) clearInterval(this.watch);
   }
 }
 

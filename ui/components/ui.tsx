@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react';
-import type { KeyboardEvent, ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from 'react';
 import { nextFocusIndex } from '../lib/focus';
 import { Chevron } from './icons';
 
@@ -100,17 +100,36 @@ export function SideTitle({ children }: { children: ReactNode }) {
   return <p className={cx(caption, 'mt-3 mb-1 first:mt-0')}>{children}</p>;
 }
 
-export function Stats({ items, column = false }: { items: [string, ReactNode, string?][]; column?: boolean }) {
+export function Stats({ items, column = false }: { items: [string, ReactNode, string?, string?][]; column?: boolean }) {
   return (
     <dl className={cx('flex gap-x-6 gap-y-2', column ? 'mt-3 flex-col' : 'flex-wrap')}>
-      {items.map(([label, value, className]) => (
+      {items.map(([label, value, className, labelClass]) => (
         <div key={label}>
-          <dt className={caption}>{label}</dt>
+          <dt className={cx(caption, labelClass)}>{label}</dt>
           <dd className={cx('num text-sm', className)}>{value}</dd>
         </div>
       ))}
     </dl>
   );
+}
+
+/** Where the focus was when a dialog opened (read before a field with autoFocus takes it), given back when it closes. */
+export function useReturnFocus() {
+  const [before] = useState(() => (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  useEffect(() => () => before?.focus(), [before]);
+}
+
+/** Closes on a click that began and ended on the backdrop: selecting text and letting go outside the box is no such click. */
+export function useBackdrop(onClose: () => void) {
+  const pressed = useRef(false);
+  return {
+    onPointerDown: (event: PointerEvent) => {
+      pressed.current = event.target === event.currentTarget;
+    },
+    onClick: (event: MouseEvent) => {
+      if (pressed.current && event.target === event.currentTarget) onClose();
+    },
+  };
 }
 
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]';
@@ -126,11 +145,11 @@ function tabbable(root: HTMLElement): HTMLElement[] {
  */
 export function Dialog({ title, wide = false, large = false, onClose, children }: { title: string; wide?: boolean; large?: boolean; onClose: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
+  const backdrop = useBackdrop(onClose);
+  useReturnFocus();
   useEffect(() => {
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     // A field with autoFocus inside already has the focus; keep it there.
     if (box.current && !box.current.contains(document.activeElement)) (tabbable(box.current)[0] ?? box.current).focus();
-    return () => before?.focus();
   }, []);
   const trap = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'Tab' || !box.current) return;
@@ -143,7 +162,7 @@ export function Dialog({ title, wide = false, large = false, onClose, children }
     }
   };
   return (
-    <div className="fixed inset-0 z-60 grid place-items-center bg-black/50 p-4 backdrop-blur-[3px]" onClick={onClose}>
+    <div className="fixed inset-0 z-60 grid place-items-center bg-black/50 p-4 backdrop-blur-[3px]" {...backdrop}>
       <div
         ref={box}
         className={cx('pop grid w-full min-w-0 animate-rise gap-3 rounded-lg px-5 pt-4 pb-5 outline-none', large ? 'max-w-[900px]' : wide ? 'max-w-[560px]' : 'max-w-[440px]')}
@@ -151,7 +170,6 @@ export function Dialog({ title, wide = false, large = false, onClose, children }
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        onClick={(event) => event.stopPropagation()}
         onKeyDown={trap}
       >
         <h3 className="text-base font-semibold text-fg">{title}</h3>

@@ -33,6 +33,10 @@ interface Props {
   budgetTitle?: string;
   /** Set while notifications are held back, so the strip says so. */
   muted?: 'paused' | null;
+  /** The usage index did not answer: the numbers of today are unknown, not on their way. */
+  failed?: string | null;
+  /** A narrow window: what needs an answer and what it costs, in one row, so the detail keeps its height. */
+  narrow?: boolean;
 }
 
 const BUDGET_TEXT = { ok: '', warn: 'text-amber', crit: 'text-red' } as const;
@@ -48,19 +52,21 @@ interface Stat {
   tint?: string;
 }
 
-export function StatusStrip({ summary, overview, system, budgetTone = 'ok', budgetTitle, muted = null }: Props) {
+export function StatusStrip({ summary, overview, system, budgetTone = 'ok', budgetTitle, muted = null, failed = null, narrow = false }: Props) {
   const head = headline(summary);
   const today = overview?.today ?? null;
   const block = overview?.block ?? null;
-  const stats: Stat[] = [
-    { label: 'Today', value: today ? usd(today.cost, today.costPartial) : null, note: 'est.', title: budgetTitle ?? `Every session today, running or ended. ${ESTIMATE}`, tint: BUDGET_TEXT[budgetTone] },
-    { label: 'Fresh', value: today ? tokens(freshTokens(today.usage)) : null, title: 'Input and output tokens today' },
-    { label: 'Cache', value: today ? tokens(cacheTokens(today.usage)) : null, title: 'Cache read and cache write tokens today' },
+  const unknown = failed ? '—' : null;
+  const all: Stat[] = [
+    { label: 'Today', value: today ? usd(today.cost, today.costPartial) : unknown, note: today ? 'est.' : undefined, title: !today && failed ? `The usage index did not answer: ${failed}` : `${budgetTitle ? `${budgetTitle}\n` : ''}Every session today, running or ended, from the usage index (read about once a minute). ${ESTIMATE}`, tint: BUDGET_TEXT[budgetTone] },
+    { label: 'Fresh', value: today ? tokens(freshTokens(today.usage)) : unknown, title: 'Input and output tokens today' },
+    { label: 'Cache', value: today ? tokens(cacheTokens(today.usage)) : unknown, title: 'Cache read and cache write tokens today' },
     { label: 'Burn', value: block?.burnPerHour != null ? `${usd(block.burnPerHour)}/h` : '—', note: block?.burnPerHour != null ? 'est.' : undefined, title: block ? `Estimated cost per hour in the current 5-hour block (est. ${usd(block.cost, block.costPartial)} so far)` : 'No activity in the current 5-hour block' },
-    { label: 'Running', value: tokens(summary.tokens), note: `est. ${usd(summary.cost, summary.costPartial)}`, title: `Tokens and estimated cost of the ${summary.total} running session${summary.total === 1 ? '' : 's'} since they started` },
+    { label: 'Running', value: usd(summary.cost, summary.costPartial), note: `est. · ${tokens(summary.tokens)}`, title: `Estimated cost and tokens of the ${summary.total} running session${summary.total === 1 ? '' : 's'} since they started` },
   ];
+  const stats = narrow ? all.filter((stat) => stat.label === 'Today' || stat.label === 'Burn') : all;
   return (
-    <div className="flex flex-wrap items-stretch gap-2">
+    <div className={cx('flex shrink-0 items-stretch gap-2', !narrow && 'flex-wrap')}>
       <div className={cx(CARD, 'gap-0.5')}>
         <div className="flex items-center gap-2.5">
           <span className={cx('size-2.5 shrink-0 rounded-full', HEAD_TONE[head.tone][0])} />
@@ -78,7 +84,7 @@ export function StatusStrip({ summary, overview, system, budgetTone = 'ok', budg
         </div>
       ))}
       {/* Takes the rest of the row when it has room, else a row of its own, so the sparklines always have space. */}
-      {system && <div className={cx(CARD, 'flex-[6_1_440px]')}><SystemStrip history={system} /></div>}
+      {system && !narrow && <div className={cx(CARD, 'flex-[6_1_440px]')}><SystemStrip history={system} /></div>}
     </div>
   );
 }

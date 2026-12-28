@@ -5,6 +5,8 @@ export interface Command {
   label: string;
   /** Shown on the right: a shortcut or a short note. */
   hint?: string;
+  /** The hint is something to act on: a session that needs input. */
+  urgent?: boolean;
   /** Extra words the entry can be found by. */
   keywords?: string;
   run: () => void;

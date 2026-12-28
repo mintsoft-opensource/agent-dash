@@ -52,11 +52,13 @@ interface Props {
   projects: string;
   /** Skill and agent calls of the last 30 days; null while the usage index is still being built. */
   uses: ExtensionUse[] | null;
+  /** Why the counts could not be read; null while they can. */
+  usesError: string | null;
   onToast: (toast: { ok: boolean; message: string }) => void;
   onCopy: (text: string, label: string) => void;
 }
 
-export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function ExtensionsView({ link, projects, uses, onToast, onCopy }, filterRef) {
+export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function ExtensionsView({ link, projects, uses, usesError, onToast, onCopy }, filterRef) {
   const [items, setItems] = useState<Extension[] | null>(null);
   const [trash, setTrash] = useState<TrashItem[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -133,7 +135,7 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[role="dialog"]')) return;
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[role="dialog"]')) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (target?.closest('input, textarea, select')) return;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -226,7 +228,7 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
           </div>
           {tools.length > 1 && (
             <div className="flex min-w-0 items-center gap-2">
-              <span className={caption}>Tool</span>
+              <span className={caption}>CLI</span>
               <Segmented
                 label="Loaded by"
                 wrap
@@ -253,13 +255,14 @@ export const ExtensionsView = forwardRef<HTMLInputElement, Props>(function Exten
             aria-pressed={unused}
             disabled={uses === null}
             onClick={() => setUnused((value) => !value)}
-            title={uses === null ? 'Usage is still being read from transcripts. This filter turns on when it is ready.' : `Only show entries with no recorded use in the last 30 days.\n${USES_HELP}`}
+            title={uses === null ? usesError ? `Usage could not be read: ${usesError}` : 'Usage is still being read from transcripts. This filter turns on when it is ready.' : `Only show entries with no recorded use in the last 30 days.\n${USES_HELP}`}
           >
             Unused 30d
           </button>
           <button className={iconButton} onClick={() => void load()} title="Reload" aria-label="Reload"><Icon name="refresh" size={14} /></button>
         </div>
 
+        {usesError && uses === null && <p className="mb-2 truncate text-xs text-red" role="alert" title={usesError}>Usage could not be read: {usesError}</p>}
         {error && items && (
           <p className="mb-2 flex items-center gap-2 text-xs text-red">
             <span className="min-w-0 truncate" title={error}>{error}</span>
@@ -448,13 +451,14 @@ function Row({ item, usage, now, busy, selected, expanded, rowRef, onToggle, onD
 
   return (
     <div ref={rowRef} role="listitem" className={cx('group rounded-sm border-b border-line text-xs', (selected || expanded) && 'bg-phosphor/6', selected && 'inset-ring inset-ring-phosphor/35')}>
-      <div className={cx(COLUMNS, 'h-7 cursor-pointer rounded-sm transition-colors duration-150 hover:bg-fg/5')} onClick={onToggle} aria-expanded={expanded}>
+      <div className={cx(COLUMNS, 'h-7 cursor-pointer rounded-sm transition-colors duration-150 hover:bg-fg/5')} onClick={onToggle}>
         <span className={cx('text-2xs', KIND_TEXT[item.kind])}>{item.kind}</span>
         <span className="flex min-w-0 items-center gap-1.5" title={tools.length > 1 ? `${item.name}\nUsed by ${tools.map(agentLabel).join(', ')}` : item.name}>
-          <span className="min-w-0 truncate font-medium">
+          {/* The click goes on to the row, which opens or closes. */}
+          <button className="min-w-0 cursor-pointer truncate text-left font-medium" aria-expanded={expanded} tabIndex={selected ? 0 : -1}>
             {item.name}
             {item.linkTarget && <span className="ml-1.5 text-2xs font-normal text-muted">link</span>}
-          </span>
+          </button>
           {tools.length > 1 && (
             <span className="flex shrink-0 items-center text-muted" aria-label={`Used by ${tools.map(agentLabel).join(', ')}`}>
               {tools.slice(0, 3).map((id) => <AgentGlyph key={id} agent={id} />)}
@@ -468,7 +472,7 @@ function Row({ item, usage, now, busy, selected, expanded, rowRef, onToggle, onD
         <span className={cx('min-w-0 truncate text-2xs text-muted', HIDE_NARROW)} title={item.description ?? undefined}>{item.description ?? ''}</span>
         <span className={cx('text-right num', found ? 'text-fg' : 'text-muted')}>{count}</span>
         <span className={cx('text-right num', found ? 'text-fg' : 'text-muted')} title={found ? clockTime(found.lastUsed) : undefined}>{last}</span>
-        <span className="flex justify-end">{!expanded && (deleteButton || (owned && <span className="truncate text-2xs text-muted" title={owned}>{agentShort(item.agent)}</span>))}</span>
+        <span className="flex justify-end">{!expanded && (deleteButton || (owned && <span className="truncate text-2xs text-muted" title={owned}>read-only</span>))}</span>
       </div>
       {expanded && (
         <div className="grid gap-2 px-1.5 pt-1 pb-3 pl-[60px] text-xs">

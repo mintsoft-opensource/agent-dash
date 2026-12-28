@@ -107,7 +107,7 @@ function compare(a: Session, b: Session, key: SortKey): number {
     case 'name':
       return a.name.localeCompare(b.name);
     case 'status':
-      return STATUS_ORDER[statusTone(a.status)] - STATUS_ORDER[statusTone(b.status)];
+      return STATUS_ORDER[statusTone(a.status)] - STATUS_ORDER[statusTone(b.status)] || (a.startedAt ?? 0) - (b.startedAt ?? 0);
     case 'started':
       return (a.startedAt ?? 0) - (b.startedAt ?? 0);
     case 'activity':

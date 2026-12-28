@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { NO_COST, NO_FOLDER, resumeTitle, sentence, since, tokens, totalTokens, usd } from '@/lib/format';
 import { DETAIL_TABS, DETAIL_TAB_LABEL, stepDetailTab, type DetailTab } from '@/lib/layout';
 import { agentLabel } from '@/lib/agents';
+import { modKey } from '@/lib/keys';
 import type { AgentLink } from '@/lib/link';
 import { contextGauge, contextTitle, statusLabel, statusTone, type Level } from '@/lib/sessions';
 import type { SystemSample } from '@/lib/system';
@@ -149,7 +150,7 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
               aria-selected={on}
               aria-controls="detail-panel"
               tabIndex={on ? 0 : -1}
-              title={`${DETAIL_TAB_LABEL[item]} (Ctrl+${index + 1})`}
+              title={`${DETAIL_TAB_LABEL[item]} (${modKey()} ${index + 1})`}
               className={cx(segment(on, 'md', true), 'flex-1 px-1')}
               onClick={() => onTab(item)}
             >
@@ -157,7 +158,7 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
               <span className="truncate @max-[700px]:sr-only">{DETAIL_TAB_LABEL[item]}</span>
               {count > 0 && (
                 <span className={cx('num shrink-0 text-2xs', item === 'tools' ? 'text-red' : 'text-muted')} title={item === 'tools' ? `${count} failed tool calls` : `${count} subagents`}>
-                  {count}
+                  {count}{item === 'tools' && <span className="font-sans @max-[820px]:hidden"> failed</span>}
                 </span>
               )}
             </button>
@@ -175,9 +176,9 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
         {error && <p className="mb-2 shrink-0 text-red" role="alert">{error}</p>}
         {tab === 'activity' && <ActivityTab session={session} now={now} spans={spans} data={data} pending={pending} loading={!error} />}
         {tab === 'tokens' && <TokensTab session={session} data={data} pending={pending} loading={!error} />}
-        {tab === 'cost' && <CostTab data={data} pending={pending} loading={!error} todayCost={todayCost} onShowPrices={onShowPrices} />}
+        {tab === 'cost' && <CostTab over={!!ended} data={data} pending={pending} loading={!error} todayCost={todayCost} onShowPrices={onShowPrices} />}
         {tab === 'agents' && <AgentsTab session={session} data={data} pending={pending} loading={!error} />}
-        {tab === 'tools' && <ToolsTab data={data} pending={pending} loading={!error} />}
+        {tab === 'tools' && <ToolsTab cwd={session.cwd} data={data} pending={pending} loading={!error} />}
         {tab === 'system' && <SystemTab session={session} system={system} />}
       </div>
     </Panel>

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { filterCommands, step, type Command } from '@/lib/palette';
-import { Kbd, cx } from './ui';
+import { Kbd, cx, useBackdrop, useReturnFocus } from './ui';
 
 /** Ctrl/Cmd+K: jump to a session, switch tab or run an action by typing a few letters. */
 export function CommandPalette({ commands, onClose }: { commands: Command[]; onClose: () => void }) {
@@ -10,6 +10,8 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
   const [index, setIndex] = useState(0);
   const list = useRef<HTMLUListElement>(null);
   const shown = useMemo(() => filterCommands(commands, query), [commands, query]);
+  const backdrop = useBackdrop(onClose);
+  useReturnFocus();
   const active = Math.min(index, Math.max(0, shown.length - 1));
 
   useEffect(() => {
@@ -23,8 +25,8 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
   };
 
   return (
-    <div className="fixed inset-0 z-60 grid place-items-start justify-items-center bg-black/50 px-4 pt-[12vh] backdrop-blur-[3px]" onClick={onClose}>
-      <div className="pop grid w-full max-w-[600px] animate-rise gap-2 rounded-lg p-2.5" role="dialog" aria-modal="true" aria-label="Command palette" onClick={(event) => event.stopPropagation()}>
+    <div className="fixed inset-0 z-60 grid place-items-start justify-items-center bg-black/50 px-4 pt-[12vh] backdrop-blur-[3px]" {...backdrop}>
+      <div className="pop grid w-full max-w-[600px] animate-rise gap-2 rounded-lg p-2.5" role="dialog" aria-modal="true" aria-label="Command palette" onMouseDown={(event) => event.target instanceof HTMLInputElement || event.preventDefault()}>
         <input
           autoFocus
           className="h-10 w-full rounded-md border border-line-strong bg-field px-3.5 text-base outline-none select-text placeholder:text-muted focus:border-phosphor/70 focus:ring-2 focus:ring-phosphor/20"
@@ -47,6 +49,9 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
             } else if (event.key === 'Enter') {
               event.preventDefault();
               run(shown[active]);
+            } else if (event.key === 'Tab') {
+              // The field is the only stop in the dialog.
+              event.preventDefault();
             } else if (event.key === 'Escape') {
               event.preventDefault();
               onClose();
@@ -66,7 +71,7 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
             >
               <span className="micro w-[68px] shrink-0">{command.group}</span>
               <span className="min-w-0 flex-1 truncate">{command.label}</span>
-              {command.hint && <span className="num shrink-0 text-2xs text-muted">{command.hint}</span>}
+              {command.hint && <span className={cx('num shrink-0 text-2xs', command.urgent ? 'text-amber' : 'text-muted')}>{command.hint}</span>}
             </li>
           ))}
           {shown.length === 0 && <li className="px-2.5 py-3 text-center text-xs text-muted">Nothing matches “{query}”.</li>}

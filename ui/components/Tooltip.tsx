@@ -23,13 +23,18 @@ function tipTarget(from: EventTarget | null): HTMLElement | null {
   return target.getAttribute(ATTRIBUTE) ? target : null;
 }
 
+/**
+ * Takes the `title` over and leaves an empty one, which keeps the system tooltip away. React does not know about it:
+ * when it writes a new title that is taken over in turn, and when it removes the title the tooltip goes as well.
+ */
 function adopt(target: HTMLElement) {
   const title = target.getAttribute('title');
-  if (title === null) return;
+  if (title === null) target.removeAttribute(ATTRIBUTE);
+  if (!title) return;
   target.setAttribute(ATTRIBUTE, title);
-  target.removeAttribute('title');
+  target.setAttribute('title', '');
   // An icon-only control was named by its title alone: keep it named.
-  if (title && !target.getAttribute('aria-label') && !target.textContent?.trim()) target.setAttribute('aria-label', title);
+  if (!target.getAttribute('aria-label') && !target.textContent?.trim()) target.setAttribute('aria-label', title);
 }
 
 /**

@@ -7,3 +7,8 @@ export function shortcutKey(event: Pick<KeyboardEvent, 'key' | 'code'>): string 
   if (digit) return digit[1];
   return CODE_KEYS[event.code] ?? event.key;
 }
+
+/** The key that goes with K and 1 to 6 on this computer. The handlers take Ctrl and ⌘ alike. */
+export function modKey(userAgent: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): string {
+  return /Mac/i.test(userAgent) ? '⌘' : 'Ctrl';
+}
