@@ -1,4 +1,6 @@
-import { duration, tokens, usd } from './format';
+import { duration, localDay, tokens, usd } from './format';
+
+export { localDay };
 import type { Usage } from './types';
 
 export interface Totals { usage: Usage; cost: number | null; costPartial: boolean; messages: number }
@@ -49,11 +51,6 @@ export const ESTIMATE_NOTE = 'Estimate at API prices; subscription plans are bil
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const pad = (value: number) => String(value).padStart(2, '0');
-
-/** The local calendar day of a date, "YYYY-MM-DD" (no UTC conversion). */
-export function localDay(date: Date): string {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
 
 /** A local day as a Date at local midnight, or null when the text is not a real day. */
 export function parseDay(day: string): Date | null {

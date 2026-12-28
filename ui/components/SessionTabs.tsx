@@ -3,7 +3,7 @@
 import type { ReactNode } from 'react';
 import { cacheHitRatio, countNames, cumulative, modeLabel, percentOf, recap, shareOfToday, subagentName, subagentTotals, tokenKinds, tokenRows, turnView } from '@/lib/detail';
 import { agentLabel } from '@/lib/agents';
-import { NO_CACHE_WRITE, NO_COST, clockTime, duration, priceCell, priceModel, sentence, shortModel, shortPath, since, tokens, totalTokens, usd } from '@/lib/format';
+import { NO_CACHE_WRITE, NO_COST, clockTime, duration, priceCell, priceModel, relativeTo, sentence, shortModel, shortPath, since, tokens, totalTokens, usd } from '@/lib/format';
 import { ENDED, contextGauge, statusLabel, statusTone } from '@/lib/sessions';
 import { LOAD_TEXT, bytes, loadLevel, peak, sessionSeries, shareOfLoad, type SystemSample } from '@/lib/system';
 import type { Span } from '@/lib/tape';
@@ -53,9 +53,9 @@ function Tile({ label, value, note, tone, title, children }: { label: string; va
   );
 }
 
-/** First, middle and last time of the charted buckets. */
-function chartAxis(activity: ActivityBucket[]): ReactNode[] | undefined {
-  return activity.length > 1 ? [hhmm(activity[0].at), hhmm(activity[Math.floor(activity.length / 2)].at), 'now'] : undefined;
+/** First, middle and last time of the charted buckets; the last one is now unless the session is over. */
+function chartAxis(activity: ActivityBucket[], over: boolean): ReactNode[] | undefined {
+  return activity.length > 1 ? [hhmm(activity[0].at), hhmm(activity[Math.floor(activity.length / 2)].at), over ? hhmm(activity[activity.length - 1].at) : 'now'] : undefined;
 }
 
 interface TabProps {
@@ -89,7 +89,7 @@ function TurnCard({ session, stats, now }: { session: Session; stats: SessionSta
             </>
           )}
           {view.state === 'stopped' && (
-            <span title="The session went idle without a recorded turn duration: it was interrupted, or the record is not written yet">
+            <span title="No duration was recorded for this turn: it was interrupted, or the record is not written yet">
               stopped <span className="text-muted">· started {clock(turn.startedAt)}</span>
             </span>
           )}
@@ -186,7 +186,7 @@ export function TokensTab({ session, data, pending, loading }: TabProps & { sess
   const hit = cacheHitRatio(stats.usage);
   const activity = stats.activity;
   const context = stats.context;
-  const axis = chartAxis(activity);
+  const axis = chartAxis(activity, session.status === ENDED);
   const minutes = Math.round(stats.bucketMs / 60_000);
   const gauge = contextGauge(session);
   const marks = context.flatMap((bucket, index) => (bucket.compactions > 0 ? [index] : []));
@@ -303,14 +303,14 @@ export function TokensTab({ session, data, pending, loading }: TabProps & { sess
   );
 }
 
-export function CostTab({ data, pending, loading, todayCost, onShowPrices }: TabProps & { todayCost: number | null; onShowPrices: () => void }) {
+export function CostTab({ over, data, pending, loading, todayCost, onShowPrices }: TabProps & { over: boolean; todayCost: number | null; onShowPrices: () => void }) {
   const stats = data?.stats ?? null;
   if (!stats) return <Pending text={pending} loading={loading} />;
   const rows = tokenRows(stats);
   const total = stats.cost.input + stats.cost.output + stats.cost.cacheRead + stats.cost.cacheWrite;
   const activity = stats.activity;
   const spent = cumulative(activity.map((bucket) => bucket.cost));
-  const axis = chartAxis(activity);
+  const axis = chartAxis(activity, over);
   const pace = stats.pace;
   const share = shareOfToday(pace.today, todayCost);
   const priced = stats.models.filter((model) => model.price !== null);
@@ -481,7 +481,7 @@ export function AgentsTab({ session, data, pending, loading }: TabProps & { sess
   );
 }
 
-export function ToolsTab({ data, pending, loading }: TabProps) {
+export function ToolsTab({ cwd, data, pending, loading }: TabProps & { cwd: string }) {
   const stats = data?.stats ?? null;
   if (!stats) return <Pending text={pending} loading={loading} />;
   const busiest = Math.max(1, ...stats.tools.map((tool) => tool.calls));
@@ -513,7 +513,7 @@ export function ToolsTab({ data, pending, loading }: TabProps) {
           <ul className="text-xs">
             {stats.files.map((file) => (
               <li key={file.path} className="flex min-w-0 items-baseline gap-2 py-1">
-                <MiddleEllipsis text={file.path} className="min-w-0 flex-1 text-soft" />
+                <MiddleEllipsis text={relativeTo(file.path, cwd)} title={file.path} className="min-w-0 flex-1 text-soft" />
                 <span className="num shrink-0 text-muted">{file.edits}×</span>
               </li>
             ))}
@@ -531,7 +531,7 @@ export function ToolsTab({ data, pending, loading }: TabProps) {
               <li key={index} className="grid grid-cols-[8ch_7ch_minmax(0,1fr)] items-baseline gap-2 py-1">
                 <span className="num text-muted">{clock(failure.at)}</span>
                 <span className="truncate text-muted tabular-nums">turn {failure.turn}</span>
-                <MiddleEllipsis text={failure.text} className="text-red" />
+                <MiddleEllipsis text={relativeTo(failure.text, cwd)} title={failure.text} className="text-red" />
               </li>
             ))}
           </ul>

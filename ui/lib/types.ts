@@ -99,7 +99,7 @@ export interface TimelineEvent {
 }
 
 export type OpenTarget = 'terminal' | 'folder';
-export type LinkStatus = 'connecting' | 'online' | 'offline';
+export type LinkStatus = 'connecting' | 'online' | 'stale' | 'offline';
 
 export type ExtensionKind = 'skill' | 'agent';
 export type ExtensionScope = 'user' | 'project' | 'plugin';

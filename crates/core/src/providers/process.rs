@@ -1,7 +1,7 @@
 //! The process table the providers share. Most agent CLIs keep no registry of running sessions, so a session counts
 //! as running when a process of the tool sits in the session's folder.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -30,8 +30,15 @@ pub struct ProcessTable {
     listed: Option<Instant>,
     /// Pid → executable name (lowercase, without `.exe`) and start time, from the latest listing.
     names: HashMap<u32, (String, u64)>,
-    /// Command line (lowercase, joined) and working folder of the candidates looked at so far, by pid and start time.
-    details: HashMap<(u32, u64), (String, Option<PathBuf>)>,
+    /// The candidates looked at so far, by pid and start time.
+    details: HashMap<(u32, u64), Details>,
+}
+
+struct Details {
+    /// Command line: lowercase, one argument per line.
+    cmd: String,
+    cwd: Option<PathBuf>,
+    parent: Option<u32>,
 }
 
 impl Default for ProcessTable {
@@ -86,7 +93,15 @@ impl ProcessTable {
     /// tool's name anywhere else in a command line says nothing: `node ~/src/gemini/node_modules/.bin/next` is not
     /// Gemini CLI, and `/home/pi/…` is any process of a user called `pi`.
     /// Each comes with its working folder when the system lets it be read.
+    ///
+    /// A tool that starts itself again (`node codex.js` runs the native `codex`, Gemini CLI relaunches with more
+    /// memory) is one process here: the outer one, whose tree holds the other.
     pub fn of_tool(&mut self, tool: &str, packages: &[&str]) -> Vec<Proc> {
+        self.of_tool_with(tool, packages, |_| true)
+    }
+
+    /// [`Self::of_tool`], for the processes whose command line (lowercase, one argument per line) passes `keep`.
+    pub fn of_tool_with(&mut self, tool: &str, packages: &[&str], keep: impl Fn(&str) -> bool) -> Vec<Proc> {
         self.list();
         let candidates: Vec<(u32, u64, bool)> = self
             .names
@@ -117,24 +132,40 @@ impl ProcessTable {
                     .map(|arg| arg.to_string_lossy().to_lowercase())
                     .collect::<Vec<_>>()
                     .join("\n");
-                self.details
-                    .insert((pid.as_u32(), process.start_time()), (cmd, process.cwd().map(Path::to_path_buf)));
+                let details = Details {
+                    cmd,
+                    cwd: process.cwd().map(Path::to_path_buf),
+                    parent: process.parent().map(Pid::as_u32),
+                };
+                self.details.insert((pid.as_u32(), process.start_time()), details);
             }
         }
-        let mut found: Vec<Proc> = candidates
+        let found: Vec<(Proc, Option<u32>)> = candidates
             .into_iter()
             .filter_map(|(pid, started, direct)| {
-                let (cmd, cwd) = self.details.get(&(pid, started))?;
-                (direct || runs_tool(cmd, tool, packages)).then(|| Proc {
+                let Details { cmd, cwd, parent } = self.details.get(&(pid, started))?;
+                let process = Proc {
                     pid,
                     started,
                     cwd: cwd.clone(),
-                })
+                };
+                ((direct || runs_tool(cmd, tool, packages)) && keep(cmd)).then_some((process, *parent))
             })
             .collect();
+        let mut found = outermost(found);
         found.sort_by_key(|process| (process.started, process.pid));
         found
     }
+}
+
+/// Leaves out every process whose parent is in the list too.
+fn outermost(found: Vec<(Proc, Option<u32>)>) -> Vec<Proc> {
+    let pids: HashSet<u32> = found.iter().map(|(process, _)| process.pid).collect();
+    found
+        .into_iter()
+        .filter(|(process, parent)| parent.is_none_or(|parent| parent == process.pid || !pids.contains(&parent)))
+        .map(|(process, _)| process)
+        .collect()
 }
 
 /// See [`ProcessTable::alive`].
@@ -231,7 +262,7 @@ pub fn match_sessions(procs: &[Proc], candidates: &[Candidate]) -> Vec<(usize, u
 }
 
 /// A file may be written a little before the process that owns it reports its start time.
-const START_SLACK_MS: u64 = 5_000;
+pub(crate) const START_SLACK_MS: u64 = 5_000;
 
 /// The session files that belong to running processes: [`match_sessions`] over the files written since a process
 /// in their folder started. A file last written before that is an older session of the same folder.
@@ -269,6 +300,17 @@ mod tests {
 
     fn file(cwd: &str, modified: u64) -> Candidate {
         Candidate { cwd: cwd.into(), modified }
+    }
+
+    #[test]
+    fn a_tool_that_starts_itself_again_is_one_process() {
+        let found = vec![
+            (process(10, 100, "/work/app"), Some(1)),
+            (process(11, 101, "/work/app"), Some(10)),
+            (process(12, 150, "/work/app"), Some(99)),
+        ];
+        let pids: Vec<u32> = outermost(found).iter().map(|process| process.pid).collect();
+        assert_eq!(pids, [10, 12]);
     }
 
     #[test]

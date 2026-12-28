@@ -61,6 +61,8 @@ pub struct Session {
     pub transcript: bool,
     /// The command that continues the session in a terminal, for tools that have one.
     pub resume_command: Option<String>,
+    /// A long transcript is still being read in parts, so the totals above are not what the session has used yet.
+    pub catching_up: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -337,6 +339,7 @@ fn session_view(
         away_summary: stats.away_summary.clone(),
         last_prompt: stats.last_prompt.clone(),
         transcript: reader.is_some_and(|reader| reader.has_transcript()),
+        catching_up: reader.is_none_or(|reader| !reader.caught_up()),
         resume_command,
         session_id: live.session_id,
         cwd: live.cwd,

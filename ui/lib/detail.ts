@@ -1,5 +1,5 @@
 import { totalTokens } from './format';
-import { statusTone } from './sessions';
+import { ENDED, statusTone } from './sessions';
 import type { Session, SessionStats, Subagent, TurnNow, Usage } from './types';
 
 export interface Recap {
@@ -118,12 +118,12 @@ export interface TurnView {
 
 /**
  * What the latest turn is doing. A turn with a recorded duration has finished. One without is running while the
- * session works or waits, and stopped (interrupted, or ended without a duration record) once the session is idle.
+ * session works or waits, and stopped (interrupted, or ended without a duration record) once the session is idle or over.
  */
 export function turnView(status: string, turn: Pick<TurnNow, 'number' | 'startedAt' | 'durationMs' | 'running'>, now: number): TurnView {
   if (turn.number === 0 && turn.startedAt === null) return { state: 'none', elapsedMs: null, running: [] };
   if (turn.durationMs !== null) return { state: 'finished', elapsedMs: turn.durationMs, running: [] };
-  if (statusTone(status) === 'idle') return { state: 'stopped', elapsedMs: null, running: [] };
+  if (statusTone(status) === 'idle' || status === ENDED) return { state: 'stopped', elapsedMs: null, running: [] };
   return { state: 'running', elapsedMs: turn.startedAt === null ? null : Math.max(0, now - turn.startedAt), running: turn.running };
 }
 

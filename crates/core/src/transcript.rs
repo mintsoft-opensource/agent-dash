@@ -64,6 +64,8 @@ pub struct Tail {
     path: PathBuf,
     offset: u64,
     pending: Vec<u8>,
+    /// The last call stopped at its budget: the file already held more than it read.
+    behind: bool,
 }
 
 impl Tail {
@@ -72,7 +74,14 @@ impl Tail {
             path,
             offset: 0,
             pending: Vec::new(),
+            behind: false,
         }
+    }
+
+    /// Whether the last call left something unread that was there when it began. Lines written since do not count, so a
+    /// file that grows all the time is still caught up.
+    pub(crate) fn behind(&self) -> bool {
+        self.behind
     }
 
     pub fn path(&self) -> &Path {
@@ -89,6 +98,7 @@ impl Tail {
             return Ok(true);
         }
         if len == self.offset {
+            self.behind = false;
             return Ok(false);
         }
         let mut file = File::open(&self.path)?;
@@ -109,12 +119,8 @@ impl Tail {
             }
         };
         self.pending = line;
+        self.behind = self.offset < len;
         result
-    }
-
-    #[cfg(test)]
-    pub(crate) fn caught_up(&self) -> bool {
-        fs::metadata(&self.path).is_ok_and(|meta| meta.len() <= self.offset)
     }
 }
 
@@ -1266,10 +1272,10 @@ mod tests {
             .unwrap();
         read(&mut tail, &mut seen, 4);
         assert_eq!(seen, vec!["one", "two"], "a small budget stops early");
-        assert!(!tail.caught_up());
+        assert!(tail.behind());
         read(&mut tail, &mut seen, u64::MAX);
         assert_eq!(seen, vec!["one", "two", "three"]);
-        assert!(tail.caught_up());
+        assert!(!tail.behind());
         fs::write(&path, "new\n").unwrap();
         assert!(
             read(&mut tail, &mut seen, u64::MAX),

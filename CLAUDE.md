@@ -12,7 +12,7 @@
 | `crates/core/src/providers/claude/` | Claude Code: `registry.rs`(`sessions/<pid>.json`, PID 재사용 판정: 프로세스 시작 시각 ≤ `startedAt`+5초), `transcript.rs`(레코드 파서), `subagents.rs`(`subagents/*.jsonl`: 타입·설명·모델·토큰·실행 여부) |
 | `crates/core/src/providers/<tool>.rs` | `codex`·`qwen`·`gemini`·`antigravity`·`cline`·`copilot`·`droid`·`pi`·`roo`·`continue_cli`·`amp`·`kiro`·`cursor`·`aider`, 그리고 `sqlite` feature가 켜졌을 때만 `opencode`·`goose`·`crush`. 형식의 근거(upstream 소스 파일, 공개 schema, 서드파티 파서)는 각 파일의 모듈 doc에 적는다 |
 | `crates/core/src/providers/common.rs` | 공용 reader: `JsonlReader`(offset 증분), `DocReader`(통째로 다시 쓰는 JSON), `StreamReader`(`.zst`를 줄 단위로), 시각·경로 helper, 테스트용 `testing::temp` |
-| `crates/core/src/providers/process.rs` | `ProcessTable`: 도구의 프로세스 찾기(`of_tool`: 실행 파일 이름이 도구 이름이거나, `node`·`python` 같은 runtime이 실행하는 **스크립트**가 그 도구일 때만. 스크립트 파일 이름이 도구 이름이거나 경로가 `@google/gemini-cli` 같은 패키지 폴더 안. 다른 인자나 경로 중간 폴더 이름은 보지 않는다), cwd와 수정 시각으로 실행 중 세션 짝짓기(`match_running`) |
+| `crates/core/src/providers/process.rs` | `ProcessTable`: 도구의 프로세스 찾기(`of_tool`: 실행 파일 이름이 도구 이름이거나, `node`·`python` 같은 runtime이 실행하는 **스크립트**가 그 도구일 때만. 스크립트 파일 이름이 도구 이름이거나 경로가 `@google/gemini-cli` 같은 패키지 폴더 안. 다른 인자나 경로 중간 폴더 이름은 보지 않는다. 자기를 다시 실행한 자식은 빼고 바깥 것 하나만. `of_tool_with`로 명령줄을 더 거른다), cwd와 수정 시각으로 실행 중 세션 짝짓기(`match_running`) |
 | `crates/core/src/providers/sqlite.rs` | SQLite 읽기 전용 열기(헤더 18–19바이트로 journal mode 판정: rollback journal은 `mode=ro`, WAL은 `-wal`·`-shm`이 둘 다 있을 때만 `mode=ro`, 아니면 `immutable=1`. `mode=ro`는 빠진 `-shm`·`-wal`을 만들기 때문), `file:` URI(UNC 포함), 짧은 query, `SqliteReader`, 세션 행 캐시 `Rows` |
 | `crates/core/src/transcript.rs` | `Tail`(바이트 offset 증분 읽기, 파일이 줄면 처음부터) + `Stats`(모든 provider가 채우는 공통 모델: usage를 message id로 중복 제거, 타임라인 최근 400개, 턴·툴·파일·실패 호출·context 크기·compaction 기록) |
 | `crates/core/src/stats.rs` | `Stats` → `SessionStats`(세션 상세가 쓰는 파생 값 전부: 현재 턴, 5분 bucket 활동·context 시리즈, 모델별 비용과 적용 단가, 비용 속도) |
@@ -20,7 +20,7 @@
 | `crates/core/src/pricing.rs` | 모델별 API 단가: Claude(캐시 쓰기 5분 1.25배·1시간 2배, 캐시 읽기는 모델별), OpenAI·Gemini(캐시 쓰기 없음, long-context 구간은 모델 id에 `[long]`을 붙여 따로 센다: `tiered_model`), `price_table`·`price_row`. 사용자 단가(`Prices`, `customize`로 검증)는 프로세스 전역 `CUSTOM`에 있고 `prefs.json`의 `prices`에 저장된다. 테스트는 map을 받는 `row_in`·`table_in`을 쓴다 |
 | `crates/core/src/usage.rs` | 사용량 인덱스. 켜진 provider의 모든 세션을 증분으로 읽어 (15분 UTC 슬롯, 세션, cwd, 모델, source) bucket으로 저장. 세션은 `(source, session)`으로 묶고 `agent`·`resume_command`를 붙인다. 개요·기간 리포트(`Query`의 agent·project·model 필터는 리포트에 보이는 이름과 같은 값, 비면 `(unknown)`)·heatmap·CSV/JSON export(열은 뒤에만 붙인다)·스킬/에이전트 호출 횟수 |
 | `crates/core/src/recent.rs` | 끝난 세션 목록: Claude Code는 `history.jsonl`(제목은 transcript 끝 256KB에서만 찾는다), 다른 도구는 provider의 `archive()`. `detail`은 목록에 있는 key만 처음부터 끝까지 한 번 읽어 `EndedDetail`(status `ended`)을 만들고 5분·4개까지 캐시한다 |
-| `crates/core/src/notify.rs` | 알림 판정(`Watcher`: 첫 snapshot은 기록만, 상태·실패 연속·세션 비용·예산 단계가 오를 때 `Notice`), 예산(`budget_lines`: 전체·도구별 일·월), 조용한 시간, 설정 검증(`NotifyPrefs::checked`) |
+| `crates/core/src/notify.rs` | 알림 판정(`Watcher`: 첫 snapshot은 기록만, transcript를 덜 읽은 세션(`Session::catching_up`)의 실패·비용은 다 읽을 때까지 기록만, 조용한 시간에 오른 예산은 끝난 뒤에 알림, 상태·실패 연속·세션 비용·예산 단계가 오를 때 `Notice`), 예산(`budget_lines`: 전체·도구별 일·월), 조용한 시간, 설정 검증(`NotifyPrefs::checked`) |
 | `crates/core/src/verify.rs` | 실기 검증 키트: provider마다 세션 파일 하나를 읽어 개수와 판정(`Verdict`)만 담은 `Report`. 이름·경로·제목·id·본문은 담지 않는다. `Provider::record_kinds`에 없는 종류는 `unknown`으로 센다 |
 | `crates/core/src/system.rs` | `sysinfo` 샘플러: CPU·메모리·swap·디스크·네트워크 + 세션 프로세스 트리별 CPU·메모리(세션 `key`로 구분, pid가 없는 세션은 없음) |
 | `crates/core/src/store.rs` | 앱 자체 JSON 파일(환경설정, 창 위치) 읽기·쓰기. 앱 데이터 폴더 전용 |
@@ -33,7 +33,7 @@
 | `src-tauri/src/shell.rs` | 창(닫으면 트레이로, 위치·크기 저장), 트레이 메뉴, 네이티브 다이얼로그(`rfd`), 환경설정(`set_prefs`), autostart, zoom |
 | `ui/components/Dashboard.tsx` | 단일 화면. 헤더 탭(Sessions / Skills & agents / Usage / System), 요약 strip, palette, 설정, 단축키 |
 | `ui/components/SessionList.tsx`·`RecentList.tsx` | 왼쪽 목록(폭 조절·저장, 에이전트 glyph와 필터 칩: 이 컴퓨터에서 찾은 도구만), 그 아래 끝난 세션 |
-| `ui/components/SessionDetail.tsx`·`SessionTabs.tsx` | 오른쪽 상세: 고정 헤더 + 탭 6개(Activity / Tokens / Cost / Agents / Tools & files / System) |
+| `ui/components/SessionDetail.tsx`·`SessionTabs.tsx` | 오른쪽 상세: 고정 헤더 + 탭 6개(Activity / Tokens / Cost / Subagents / Tools & files / System) |
 | `ui/app/globals.css` | 디자인 토큰 한 곳: 글꼴, type scale, radius, 테마·accent·light 모드 색, `num`·`micro` utility, `.panel`·`.card`·`.pop`·`.skeleton` |
 | `ui/components/ui.tsx` | 공용 부품: `button(variant, size)`, `iconButton`, `Segmented`, `Switch`, `Panel`, `Dialog`, `Skeleton`, `dataTable`·`dataHead`·`dataRow`, `caption` |
 | `ui/components/PriceTable.tsx` | 설정의 단가표: 행별 편집, 모델 추가, 되돌리기. 입력 검증은 `ui/lib/prices.ts`, 최종 검증은 Rust |
@@ -51,6 +51,7 @@ Tauri 이벤트: `snapshot`, `system`(샘플링을 끄면 `null` 한 번), `noti
 - Codex: `sessions/YYYY/MM/DD/rollout-*-<thread id>.jsonl`, 일주일 지나면 `.jsonl.zst`(수백 MB로 풀리므로 반드시 스트리밍). 실행 중 판정은 `thread-writer-locks/<id>.lock`의 **파일 이름**(열면 writer가 깨진다)이나 그 폴더의 `codex` 프로세스. 승인 대기는 rollout에 없어 `busy`/`idle`만 추정한다. 제목은 `session_index.jsonl`에 있을 때만. 사용자 턴에는 `<environment_context>`, `<image …>`, `</image>`, "Codex could not read the local image at …" 같은 표식이 섞여 있어 프롬프트에서 뺀다. `session_meta`의 `creator_user_id`·`creator_account_id`는 읽지 않는다.
 - Codex 토큰 누적(rollout 644개·`token_count` 4,434개 실측): thread id 하나에 파일 하나, 누적(`total_token_usage`)이 줄어든 기록 0건. fork된 서브에이전트(`forked_from_id`, 11개)의 rollout은 부모 기록 9–26줄(`ordinal` < `subagent_history_start_ordinal`: `session_meta`·메시지·tool call)을 다시 적지만 `token_count`는 다시 적지 않고 누적도 0에서 시작한다 → 사용량 중복 없음, 인덱스에 dedupe를 두지 않는다. 사용자 수준 `codex fork`·resume 세션은 이 데이터에 없어 미검증. 누적이 줄면(`Stats::set_cumulative`) 다시 세기 시작한 것으로 보고 새 누적 전체를 더한다.
 - macOS 실측(2026-12-28): Claude Code와 Codex CLI 0.154–0.166이 `--verify`에서 `ok`. Codex 새 버전은 응답마다 `token_usage_record`도 적는데 누적값이 `token_count`와 같다(표본 117개 모두 일치) → 읽지 않는다. 둘 다 세면 두 배가 된다.
+- Codex 0.173(macOS 실측 2026-12-28)은 `codex app-server` 데몬을 홈 폴더에 상시 띄운다. 이름이 `codex`라 세션 프로세스로 잡히므로 `is_server`(`app-server`·`mcp-server` 인자)로 뺀다. rollout은 천 개가 넘을 수 있어, 프로세스 시작 뒤에 쓰인 것만 head를 읽는다.
 - Antigravity: `conversations/<id>.pb`는 암호화돼 있어 열지 않는다(이름·수정 시각만). 제목과 타임라인은 `brain/<id>/*.md`와 `*.md.metadata.json`에서만 온다. cwd·pid·토큰이 없어 `match_running`을 쓰지 않고 "가장 먼저 뜬 `antigravity` 프로세스 뒤에 쓰였다"로 판정한다. macOS의 프로세스 이름은 미확인. 읽을 수 없는 도구는 `Provider::opaque`가 true이고 프롬프트가 없어도 끝난 세션 목록에 나온다.
 - 상태를 기록하지 않는 도구(Codex, Qwen, Gemini 등 대부분)는 "그 도구의 프로세스가 세션 폴더에 있고 파일이 프로세스 시작 뒤에 쓰였다"로 실행 중을 판정하고 상태는 마지막 레코드로 추정한다(`status_inferred`, UI는 속이 빈 램프).
 - 첫 사용량 인덱싱은 다른 도구 694파일·1.4GB에 약 39초(백그라운드 1회), 끝난 세션 목록 첫 호출은 2–4초, 이후는 캐시로 100ms 안쪽이다.
@@ -101,4 +102,6 @@ npx tauri build
 - 표의 열 폭은 px로 준다(`ch`는 sans에서 숫자보다 좁다). 오른쪽 정렬 셀은 `dataTable`이 mono로 만든다.
 - 저장된 환경설정이 따라와야 하는 기본값 변경은 `ui/lib/settings.ts`의 `SETTINGS_REVISION`을 올리고 `migrate`에 넣는다(scanlines 기본 꺼짐이 revision 2).
 - Rust 2024, rustfmt max_width 140. TS 2칸. 새 순수 함수에는 테스트를 붙인다 (Rust `#[cfg(test)]`, UI `ui/lib/*.test.ts`).
+- 화면 용어: 도구(Claude Code, Codex …)는 **CLI**, 세션이 부른 것은 **subagent**, 설치된 정의는 **agent**(Skills & agents)다. 섞어 쓰지 않는다.
+- 릴리즈 워크플로의 서드파티 action은 커밋 SHA로 고정한다. macOS 빌드 둘은 한 job이다(runner 부족). 태그는 `tauri.conf.json`의 version과 같아야 한다.
 - 버전은 `Cargo.toml`·`src-tauri/tauri.conf.json`·`package.json`·`ui/package.json`(+두 lockfile 루트 version, `Cargo.lock`)을 함께 올린다.

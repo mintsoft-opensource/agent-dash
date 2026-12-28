@@ -7,6 +7,7 @@
 //! messages back, a `$set` may replace them all. So the file is read as a whole whenever it changed.
 //! The project folder is not in the file; `projects.json` maps folders to the `<project>` names.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -301,6 +302,8 @@ fn project_of(path: &Path) -> Option<String> {
 pub struct Gemini {
     dir: Option<PathBuf>,
     sessions: Sessions,
+    /// Session ids read from the start of the files; an id does not change once written.
+    ids: RefCell<HashMap<PathBuf, String>>,
 }
 
 impl Gemini {
@@ -315,6 +318,7 @@ impl Gemini {
         Gemini {
             dir,
             sessions: Sessions::default(),
+            ids: RefCell::default(),
         }
     }
 
@@ -373,8 +377,13 @@ impl Provider for Gemini {
             .filter_map(|(path, _)| {
                 let (size, modified) = file_stamp(&path)?;
                 // The full session id is at the start of the file; the file name only has its first characters.
-                let session_id = read_head_bytes(&path, HEAD_BYTES)
-                    .and_then(|head| session_id(&head))
+                let known = self.ids.borrow().get(&path).cloned();
+                let session_id = known
+                    .or_else(|| {
+                        let id = session_id(&read_head_bytes(&path, HEAD_BYTES)?)?;
+                        self.ids.borrow_mut().insert(path.clone(), id.clone());
+                        Some(id)
+                    })
                     .unwrap_or_else(|| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default());
                 Some(Archived {
                     session_id,

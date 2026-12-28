@@ -38,11 +38,18 @@ export function totalTokens(usage: Usage): number {
   return usage.input + usage.output + usage.cacheRead + usage.cacheWrite5m + usage.cacheWrite1h;
 }
 
+const pad = (value: number) => String(value).padStart(2, '0');
+
+/** The local calendar day of a date, "YYYY-MM-DD" (no UTC conversion). */
+export function localDay(date: Date): string {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 export function clockTime(unixMillis: number | null): string {
   if (!unixMillis) return '—';
   const date = new Date(unixMillis);
   const sameDay = date.toDateString() === new Date().toDateString();
-  return sameDay ? date.toTimeString().slice(0, 8) : `${date.toISOString().slice(0, 10)} ${date.toTimeString().slice(0, 5)}`;
+  return sameDay ? date.toTimeString().slice(0, 8) : `${localDay(date)} ${date.toTimeString().slice(0, 5)}`;
 }
 
 /** The mark Rust puts after a model id whose long-context prices applied. */
@@ -78,6 +85,16 @@ export const NO_FOLDER = 'The tool does not record the project folder';
 /** The title of a resume button: the command, or why there is none. */
 export function resumeTitle(agentLabel: string, command: string | null): string {
   return command ? `Copy \`${command}\`` : `${agentLabel} has no resume command`;
+}
+
+/** `text` with the first path inside `folder` made relative to it: what the files of a session have in common says nothing. */
+export function relativeTo(text: string, folder: string): string {
+  const base = folder.replace(/[\\/]+$/, '');
+  if (!base) return text;
+  const at = text.indexOf(base);
+  const separator = text[at + base.length];
+  if (at < 0 || (separator !== '/' && separator !== '\\') || (at > 0 && !/[\s"'(]/.test(text[at - 1]))) return text;
+  return text.slice(0, at) + text.slice(at + base.length + 1);
 }
 
 export function shortPath(path: string): string {

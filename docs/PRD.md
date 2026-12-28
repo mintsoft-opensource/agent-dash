@@ -78,15 +78,15 @@
 1. **헤더**(48px): mark + wordmark, segmented 탭(Sessions / Skills & agents / Usage / System, 단축키 1–4), 검색·명령 palette(Ctrl/⌘+K), Live 표시, light/dark 전환, 단축키 목록(?), 설정(,).
 2. **요약 strip**(stat 카드): 입력 대기·작업 중 세션 수, 오늘 추정 비용, fresh/cache 토큰, 5시간 블록 burn rate, CPU·메모리·네트워크 sparkline(80% 이상 amber, 95% 이상 red).
 3. **세션 탭 (master–detail)**
-   - 왼쪽 목록(폭 조절·저장, 280px에서도 가로 스크롤 없음): 상태 램프(추정이면 속이 빈 램프), 에이전트 glyph, 이름, context gauge, 상태·지속 시간·제목, 추정 비용, 60분 "turn tape". 필터·정렬, 에이전트 필터 칩(`All · Claude n · Codex n …`, 이 컴퓨터에서 찾은 도구만). 자동 선택은 입력 대기 세션 → 최근 활동 순.
+   - 왼쪽 목록(폭 조절·저장, 280px에서도 가로 스크롤 없음): 상태 램프(추정이면 속이 빈 램프), 에이전트 glyph, 이름, context gauge, 상태·지속 시간·제목, 추정 비용, 60분 "turn tape". 필터·정렬(기본은 상태순, 입력 대기가 맨 위), 에이전트 필터 칩(`All · Claude n · Codex n …`, 이 컴퓨터에서 찾은 도구만). 자동 선택은 입력 대기 세션 → 최근 활동 순.
    - 목록 아래 **Recent**: 끝난 세션 50개, 필터 공유, Copy resume / Folder. transcript가 없으면 "—".
    - 오른쪽 상세: 고정 헤더(에이전트, 이름, 제목, 상태, context gauge, 추정 비용, Copy resume / Terminal / Folder) + segmented 탭(Ctrl/⌘+1–6, `[` `]`, 선택은 앱 단위로 저장).
-     Activity(현재 턴, 실행 중 툴, 마지막 툴, 턴별 타임라인 + You/AI/Tool/Err 필터) · Tokens(종류별, cache hit ratio, 모델별, 5분 bucket 추이, context 크기와 compaction) · Cost(종류별·모델별, 추이, $/h, 오늘 합계 대비, 적용 단가) · Agents(서브에이전트 표) · Tools & files(툴 순위와 실패, 만진 파일, 실패 호출) · System(프로세스 트리 CPU·메모리, 자식 프로세스).
+     Activity(현재 턴, 실행 중 툴, 마지막 툴, 턴별 타임라인 + You/AI/Tool/Err 필터) · Tokens(종류별, cache hit ratio, 모델별, 5분 bucket 추이, context 크기와 compaction) · Cost(종류별·모델별, 추이, $/h, 오늘 합계 대비, 적용 단가) · Subagents(서브에이전트 표) · Tools & files(툴 순위와 실패, 만진 파일, 실패 호출) · System(프로세스 트리 CPU·메모리, 자식 프로세스).
    - 아래 **Events** 접이식 strip: 세션 시작·종료, 턴 종료, 입력 대기.
 4. **스킬·에이전트 탭**: 종류·범위·도구 필터, 공유 스킬의 "used by" 배지, 30일 사용 횟수(모델 호출 + 직접 입력)·마지막 사용, "unused 30d" 필터, 플러그인별 접이식 그룹, 삭제(확인 대화상자 → `agent-dash-trash/<시각>/`로 이동, 옛 `agent-gui-trash/`도 읽어 복원), 휴지통 복원. 링크는 링크만 이동, 플러그인 항목은 읽기 전용.
-5. **사용량 탭**: 기간(오늘 / 7일 / 30일 / 직접 지정), 묶음(일 / 주 / 월), 프로젝트·모델·에이전트별 표, 상위 세션, 시간 × 요일 heatmap, CSV / JSON 내보내기, 인덱싱 진행률.
+5. **사용량 탭**: 기간(오늘 / 7일 / 30일 / 직접 지정), 묶음(일 / 주 / 월), 프로젝트·모델·CLI별 표, 상위 세션, 시간 × 요일 heatmap, CSV / JSON 내보내기, 인덱싱 진행률.
 6. **시스템 탭**: CPU(전체·코어별), 메모리, swap, 디스크, 네트워크, 세션별 프로세스 트리 부하. 최근 10분.
-7. **설정**: General(갱신 주기 1–60초, 로그인 시 실행, 트레이로 닫기, 항상 위) · Appearance(light/dark 모드, 테마 phosphor·amber·matrix, accent, scanlines(기본 꺼짐), 밀도, 글자 크기, 모션 줄이기) · Notifications(규칙별 on/off, 임계값, 방해 금지 시간, 소리) · Budget(일·월 예산) · Data(설정 폴더, 인덱스 재구성, 단가표, 휴지통) · Agents(지원 도구 전체: found / not found, 데이터 폴더, 실행 중 수, on/off. 꺼진 도구는 Rust에서 아예 읽지 않는다) · About(버전, 업데이트 확인). 모두 저장되고 Reset to defaults가 있다.
+7. **설정**: General(갱신 주기 1–60초, 로그인 시 실행, 트레이로 닫기, 항상 위) · Appearance(light/dark 모드, 테마 phosphor·amber·matrix, accent, scanlines(기본 꺼짐), 밀도, 글자 크기, 모션 줄이기) · Notifications(규칙별 on/off, 임계값, 방해 금지 시간, 소리) · Budget(일·월 예산) · Data(설정 폴더, 인덱스 재구성, 단가표, 휴지통) · Agent CLIs(지원 도구 전체: found / not found, 데이터 폴더, 실행 중 수, on/off. 꺼진 도구는 Rust에서 아예 읽지 않는다) · About(버전, 업데이트 확인). 모두 저장되고 Reset to defaults가 있다.
 8. **트레이**: 입력 대기 세션 목록(누르면 그 세션 선택), 알림 1시간 멈춤, 창 열기, 종료.
 
 ### 6.1 디자인 (refined phosphor)
@@ -120,7 +120,8 @@
 - **v0.3** Usage 필터(행을 눌러 agent·project·model로 좁히기, export에도 적용, export에 agent 열), Top sessions 전체 수·인덱싱 파일 수 바로잡기, Usage 범위·묶음·지표 저장(구현됨)
 - **v0.4** 알림 판정을 core로 옮기기(창을 숨겨도 알림, 알림을 누르면 세션 선택), 도구별 예산, 끝난 세션 상세, Usage 이전 기간 대비 증감, Dialog 포커스 트랩 등 접근성 정리(구현됨)
 - **v0.5** Antigravity 최소 지원(구현됨), 실기 검증 키트 `--verify`(구현됨), macOS에서 Claude Code·Codex CLI 확인(완료), Gemini CLI 실데이터 검증(로그인 필요, 남음). Linux와 나머지 도구는 키트 출력을 받아 반영
-- **이후** 원격 호스트 에이전트(WebSocket): "네트워크는 업데이트 확인뿐" 규칙과 CSP를 먼저 바꾸고 인증·암호화를 설계해야 한다
+- **v0.6** 전체 코드 리뷰와 디자인 리뷰 반영(구현됨): Codex 데몬 오인식과 첫 스캔 비용, 덜 읽은 transcript의 헛알림, 조용한 시간의 예산 알림, 휴지통 복원 경로 검사, 하나만 실행, 좁은 창 배치, 용어 통일
+- **이후** Haiku 5.5의 10만 토큰 초과 단가. 원격 호스트 에이전트(WebSocket): "네트워크는 업데이트 확인뿐" 규칙과 CSP를 먼저 바꾸고 인증·암호화를 설계해야 한다
 
 ## 10. 완료 기준 (v0.1)
 - 3 OS 실기에서 세션 2개 이상 동시 표시, 상태 전환 2초 내 반영

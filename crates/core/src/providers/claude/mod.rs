@@ -162,6 +162,8 @@ struct ClaudeReader {
     subagents: BTreeMap<PathBuf, SubTracker>,
     next_owner: u32,
     looked_up: Option<Instant>,
+    /// The transcript could not be read any more and is to be found again.
+    lost: bool,
 }
 
 impl ClaudeReader {
@@ -173,12 +175,14 @@ impl ClaudeReader {
             subagents: BTreeMap::new(),
             next_owner: MAIN + 1,
             looked_up: None,
+            lost: false,
         }
     }
 
     /// Forgets the transcript and what was read from it; the file is looked for again after a while.
     fn reset(&mut self, sink: &mut Stats) {
         self.main = None;
+        self.lost = true;
         self.subagents.clear();
         self.next_owner = MAIN + 1;
         *sink = Stats::default();
@@ -202,6 +206,7 @@ impl Reader for ClaudeReader {
             self.reset(stats);
             return Ok(());
         }
+        self.lost = false;
         let folder = main.path().with_extension("").join("subagents");
         if let Ok(entries) = fs::read_dir(folder) {
             for path in entries
@@ -233,6 +238,11 @@ impl Reader for ClaudeReader {
             sub.refresh_meta();
         }
         Ok(())
+    }
+
+    fn caught_up(&self) -> bool {
+        let tails = self.main.iter().chain(self.subagents.values().map(|sub| &sub.tail));
+        !self.lost && !tails.into_iter().any(Tail::behind)
     }
 
     fn subagents(&self, stats: &Stats, now: u64) -> Vec<Subagent> {

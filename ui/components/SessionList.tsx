@@ -32,7 +32,7 @@ interface Props {
   agent: string | null;
   /** Key of the selected session. */
   selected: string | null;
-  /** Narrow windows: only the lamp, two letters and the context bar. */
+  /** Narrow windows: only the lamp, the start of the name and the context bar. */
   compact: boolean;
   /** Take the whole column instead of leaving room for the list below. */
   fill: boolean;
@@ -99,7 +99,14 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
           />
         </div>
       )}
-      <ul ref={list} role="listbox" aria-label="Running sessions" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:thin]">
+      <ul
+        ref={list}
+        role="listbox"
+        aria-label="Running sessions"
+        tabIndex={0}
+        aria-activedescendant={sessions.some((session) => session.key === selected) ? `session-${selected}` : undefined}
+        className="rounded-md outline-none focus-visible:ring-1 focus-visible:ring-phosphor/60 focus-visible:ring-inset min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:thin]"
+      >
         {sessions.map((session) => {
           const tone = statusTone(session.status);
           const active = session.key === selected;
@@ -112,9 +119,10 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
           return (
             <li
               key={session.key}
+              id={`session-${session.key}`}
               role="option"
               aria-selected={active}
-              className={cx('min-w-0 cursor-pointer overflow-hidden rounded-md px-2.5 pt-2 pb-2.5 transition-colors duration-150', active ? 'bg-phosphor/10 inset-ring inset-ring-phosphor/30' : 'hover:bg-fg/5')}
+              className={cx('min-w-0 cursor-pointer overflow-hidden rounded-md pt-2 pb-2.5 transition-colors duration-150', compact ? 'px-1' : 'px-2.5', active ? 'bg-phosphor/10 inset-ring inset-ring-phosphor/30' : 'hover:bg-fg/5')}
               onClick={() => onSelect(session.key)}
               title={hint}
             >
@@ -124,7 +132,7 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
                     <i className={cx('block size-[7px] rounded-full', lampClass)} />
                     <AgentGlyph agent={session.agent} />
                   </span>
-                  <span className={cx('text-2xs leading-none font-medium', active ? 'text-phosphor' : 'text-fg')}>{session.name.slice(0, 2).toUpperCase()}</span>
+                  <span className={cx('w-full truncate text-center text-2xs font-medium', active ? 'text-phosphor' : 'text-fg')}>{session.name}</span>
                   <ContextGauge session={session} bare className="w-full" />
                 </div>
               ) : (

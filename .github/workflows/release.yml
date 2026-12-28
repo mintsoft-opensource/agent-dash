@@ -16,17 +16,27 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # A tag that does not match the version in the files would publish installers named after the old version.
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Check that the tag is the version in tauri.conf.json
+        run: test "$TAG" = "v$(jq -r .version src-tauri/tauri.conf.json)"
+
   app:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Both macOS builds share one runner: macOS runners are scarce, and two are found less often than one.
           - platform: macos-latest
             args: --target aarch64-apple-darwin
-            rust-targets: aarch64-apple-darwin
-          - platform: macos-latest
-            args: --target x86_64-apple-darwin
-            rust-targets: x86_64-apple-darwin
+            args-second: --target x86_64-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
           - platform: ubuntu-22.04
             args: ''
             rust-targets: ''
@@ -46,14 +56,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned to commits: these run with a token that can write releases.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.rust-targets }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: npm ci
       - run: npm ci
         working-directory: ui
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -63,6 +75,17 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        if: matrix.args-second
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ env.TAG }}
+          releaseName: AGENT-DASH ${{ env.TAG }}
+          releaseBody: See the assets below for desktop installers.
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args-second }}
 
   publish:
     needs: app

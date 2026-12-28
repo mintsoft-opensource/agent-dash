@@ -10,7 +10,7 @@ export const SORT_KEYS: SortKey[] = ['started', 'status', 'activity', 'name', 'c
 /** Tabs of the session detail. The open one is remembered for the app, not per session. */
 export type DetailTab = 'activity' | 'tokens' | 'cost' | 'agents' | 'tools' | 'system';
 export const DETAIL_TABS: DetailTab[] = ['activity', 'tokens', 'cost', 'agents', 'tools', 'system'];
-export const DETAIL_TAB_LABEL: Record<DetailTab, string> = { activity: 'Activity', tokens: 'Tokens', cost: 'Cost', agents: 'Agents', tools: 'Tools & files', system: 'System' };
+export const DETAIL_TAB_LABEL: Record<DetailTab, string> = { activity: 'Activity', tokens: 'Tokens', cost: 'Cost', agents: 'Subagents', tools: 'Tools & files', system: 'System' };
 
 /** The detail tab `delta` steps away, wrapping around at both ends. */
 export function stepDetailTab(current: DetailTab, delta: number): DetailTab {
@@ -48,7 +48,7 @@ const USAGE_PRESETS: UsagePreset[] = ['today', '7d', '30d'];
 const USAGE_GROUPS: UsageGroup[] = ['day', 'week', 'month'];
 const USAGE_METRICS: UsageMetric[] = ['cost', 'fresh', 'all'];
 
-export const DEFAULT_LAYOUT: Layout = { tab: 'sessions', listWidth: LIST_DEFAULT, selected: null, sort: 'started', reverse: false, collapsed: ['events'], detailTab: 'activity', agentFilter: null, usagePreset: '7d', usageGroup: 'day', usageMetric: 'cost' };
+export const DEFAULT_LAYOUT: Layout = { tab: 'sessions', listWidth: LIST_DEFAULT, selected: null, sort: 'status', reverse: false, collapsed: ['events'], detailTab: 'activity', agentFilter: null, usagePreset: '7d', usageGroup: 'day', usageMetric: 'cost' };
 
 export function clampListWidth(width: number): number {
   return Number.isFinite(width) ? Math.round(Math.max(LIST_MIN, Math.min(LIST_MAX, width))) : LIST_DEFAULT;

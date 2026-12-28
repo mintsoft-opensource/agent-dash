@@ -38,7 +38,7 @@ const SECTIONS = [
   ['notifications', 'Notifications'],
   ['budget', 'Budget'],
   ['data', 'Data'],
-  ['agents', 'Agents'],
+  ['agents', 'Agent CLIs'],
   ['about', 'About'],
 ] as const;
 type SectionId = (typeof SECTIONS)[number][0];
@@ -267,9 +267,6 @@ export function SettingsDialog({ link, providers, settings, overview, budget, pa
                   <span className="flex items-center gap-2"><Toggle on={settings.systemStrip} label="Show the system strip on the Sessions tab" disabled={!settings.systemSampling} onChange={(systemStrip) => onChange({ systemStrip })} /><span className="text-xs text-soft">Strip on Sessions</span></span>
                 </div>
               </Row>
-              <Row label="Language" hint="English is the only language for now.">
-                <Choice value={settings.language} options={['en'] as const} label={() => 'English'} onPick={(language) => onChange({ language })} />
-              </Row>
             </>
           )}
 
@@ -357,7 +354,7 @@ export function SettingsDialog({ link, providers, settings, overview, budget, pa
               <Row label="Monthly" hint="For the calendar month. 0 means no monthly budget.">
                 <MoneyField value={settings.budgetMonthly} label="Monthly budget in dollars" onCommit={(budgetMonthly) => onChange({ budgetMonthly })} />
               </Row>
-              <Row label="Per tool" hint="Budgets for one agent CLI, next to the ones above. 0 means none.">
+              <Row label="Per CLI" hint="Budgets for one agent CLI, next to the ones above. 0 means none.">
                 {budgetAgents.length === 0 ? (
                   <span className="text-xs text-muted">{providers ? 'No agent CLI was found on this computer.' : 'Waiting for the first snapshot.'}</span>
                 ) : (

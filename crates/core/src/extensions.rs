@@ -378,6 +378,11 @@ pub fn trash(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<TrashItem> {
     let mut items = Vec::new();
     for root in roots(config_dir, project_dirs) {
         for trash in TRASH_FOLDERS {
+            // The app makes these folders itself, so a link in their place came from elsewhere (a cloned repository may
+            // bring one) and is not followed.
+            if !real_dir(&root.base.join(trash)) {
+                continue;
+            }
             let Ok(stamps) = fs::read_dir(root.base.join(trash)) else {
                 continue;
             };
@@ -387,6 +392,9 @@ pub fn trash(config_dir: &Path, project_dirs: &[PathBuf]) -> Vec<TrashItem> {
                 };
                 for kind in [Kind::Skill, Kind::Agent] {
                     let folder = stamp_dir.path().join(kind.folder());
+                    if !real_dir(&stamp_dir.path()) || !real_dir(&folder) {
+                        continue;
+                    }
                     let entries = match kind {
                         Kind::Skill => fs::read_dir(&folder)
                             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
@@ -435,9 +443,19 @@ pub fn restore(config_dir: &Path, project_dirs: &[PathBuf], id: &str) -> Result<
     if restore_to.components().any(|part| matches!(part, Component::ParentDir)) {
         return Err("invalid restore path".into());
     }
-    if let Some(parent) = restore_to.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    // Links are resolved on both ends: only what lies in the trash moves, and only into the folder it came from.
+    let root = roots(config_dir, project_dirs)
+        .into_iter()
+        .find(|root| Path::new(&item.id).starts_with(&root.base))
+        .ok_or("unknown location")?;
+    let in_trash = TRASH_FOLDERS
+        .iter()
+        .any(|folder| inside(Path::new(&item.id), &root.base.join(folder)));
+    let parent = restore_to.parent().ok_or("invalid restore path")?;
+    if !in_trash || !crate::store::inside(parent, &root.base) {
+        return Err("this item is behind a link to another folder; move it by hand".into());
     }
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     fs::rename(&item.id, &restore_to).map_err(|error| error.to_string())?;
     let stamp_dir = Path::new(&item.id).ancestors().find(|dir| {
         dir.parent()
@@ -447,6 +465,11 @@ pub fn restore(config_dir: &Path, project_dirs: &[PathBuf], id: &str) -> Result<
         remove_empty(stamp_dir);
     }
     Ok(())
+}
+
+/// A folder that is not a link to one.
+fn real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
 /// True if the folder holding `path` really lies under `base` once links are resolved.
@@ -494,6 +517,37 @@ mod tests {
         assert_eq!(folded.description.as_deref(), Some("first line second line"));
         assert_eq!(frontmatter("# no frontmatter"), Meta::default());
         assert_eq!(frontmatter("---\nname_other: a\n---").name, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restores_nothing_through_a_link() {
+        let config = temp("restore-link");
+        let outside = temp("restore-link-outside");
+        fs::create_dir_all(outside.join("secret")).unwrap();
+        let stamp = config.join(TRASH).join("1");
+        fs::create_dir_all(&stamp).unwrap();
+        std::os::unix::fs::symlink(&outside, stamp.join("skills")).unwrap();
+        assert!(trash(&config, &[]).is_empty(), "a linked trash folder is not listed");
+
+        // A nested link in the agents folder, and a target folder that has become a link.
+        fs::create_dir_all(stamp.join("agents")).unwrap();
+        fs::write(outside.join("lead.md"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, stamp.join("agents").join("team")).unwrap();
+        for item in trash(&config, &[]) {
+            assert!(restore(&config, &[], &item.id).is_err(), "{}", item.id);
+        }
+        fs::remove_file(stamp.join("agents").join("team")).unwrap();
+        fs::write(stamp.join("agents").join("own.md"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, config.join("agents")).unwrap();
+        let item = trash(&config, &[]).remove(0);
+        assert!(restore(&config, &[], &item.id).is_err());
+        assert!(outside.join("lead.md").exists() && outside.join("secret").exists() && !outside.join("own.md").exists());
+        fs::remove_file(config.join("agents")).unwrap();
+        restore(&config, &[], &item.id).unwrap();
+        assert!(config.join("agents").join("own.md").exists());
+        fs::remove_dir_all(&config).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
     }
 
     #[cfg(unix)]

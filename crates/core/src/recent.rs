@@ -307,6 +307,10 @@ impl Recent {
             for item in archive.into_iter().take(FILES_PER_TOOL) {
                 let key = session_key(agent, &item.session_id);
                 listed.insert(key.clone());
+                // A running session is not listed here, and its file changes all the time: do not read it again and again.
+                if running.contains(&key) {
+                    continue;
+                }
                 let fresh = matches!(self.foreign.get(&key), Some((size, modified, _)) if (*size, *modified) == (item.size, item.modified));
                 if !fresh {
                     let mut stats = Stats::default();
@@ -339,7 +343,7 @@ impl Recent {
                         .into_iter()
                         .flatten()
                         .any(|text| text.to_lowercase().contains(&query));
-                if matches && !running.contains(&key) {
+                if matches {
                     rows.push(row.clone());
                 }
             }

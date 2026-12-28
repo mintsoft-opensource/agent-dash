@@ -108,6 +108,11 @@ fn terminal_commands(dir: &Path) -> Vec<Command> {
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
     let mut console = command("cmd.exe", &["/K".as_ref()]);
     console.creation_flags(CREATE_NEW_CONSOLE);
+    // Windows Terminal splits its command line at `;`, also inside an argument: a folder with one in its name would open
+    // the wrong place and run what follows. The console gets the folder as its working directory instead.
+    if dir.to_string_lossy().contains(';') {
+        return vec![console];
+    }
     vec![command("wt.exe", &["-d".as_ref(), dir.as_os_str()]), console]
 }
 

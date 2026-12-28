@@ -81,6 +81,8 @@ pub struct Prefs {
 
 pub struct Shell {
     prefs: Mutex<Prefs>,
+    /// Held while the preferences are written.
+    saving: Mutex<()>,
     file: Option<PathBuf>,
     paused_until: AtomicU64,
     /// What the tray menu was built from, to rebuild it only when that changes.
@@ -100,6 +102,7 @@ impl Shell {
         set_custom_prices(prefs.prices.clone());
         Shell {
             prefs: Mutex::new(prefs),
+            saving: Mutex::new(()),
             file,
             paused_until: AtomicU64::new(0),
             tray_key: Mutex::new(String::new()),
@@ -122,7 +125,10 @@ impl Shell {
         self.save().inspect_err(|_| lock(&self.prefs).notify = before)
     }
 
-    fn save(&self) -> Result<(), String> {
+    /// Writes the preferences as they are now. One save at a time: two would share the temporary file, and an older copy
+    /// could land last.
+    pub fn save(&self) -> Result<(), String> {
+        let _saving = lock(&self.saving);
         let Some(file) = self.file.as_deref() else {
             return Err("The app data folder was not found, so preferences are not kept.".into());
         };
@@ -160,8 +166,8 @@ impl Shell {
         }
     }
 
-    /// Keeps the window's size and position in memory; they are written when the window closes.
-    fn remember(&self, app: &AppHandle) {
+    /// Keeps the window's size and position in memory; they are written when the window closes or the app exits.
+    pub fn remember(&self, app: &AppHandle) {
         let Some(window) = app.get_webview_window(WINDOW) else { return };
         if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(false) {
             return;
@@ -245,6 +251,14 @@ pub fn on_close(app: &AppHandle) -> bool {
         let _ = window.hide();
     }
     to_tray
+}
+
+/// Keeps the window's place when the app exits.
+pub fn on_exit(app: &AppHandle) {
+    if let Some(shell) = app.try_state::<ShellState>() {
+        shell.remember(app);
+        let _ = shell.save();
+    }
 }
 
 pub fn on_move(app: &AppHandle) {
@@ -379,16 +393,18 @@ pub fn update_tray(app: &AppHandle, snapshot: &Snapshot) {
         .collect();
     let paused = shell.paused_until.load(Ordering::Relaxed) > now_ms();
     let key = format!("{summary}\n{paused}\n{waiting:?}");
-    let mut shown = lock(&shell.tray_key);
-    if *shown == key {
+    // The lock is let go before the menu is built: building waits for the main thread, which may be waiting for this
+    // lock in `set_pause`. A pause that arrives meanwhile clears the key, and the next snapshot builds again.
+    if std::mem::replace(&mut *lock(&shell.tray_key), key.clone()) == key {
         return;
     }
     let (Ok(menu), Some(tray)) = (tray_menu(app, &summary, &waiting, paused), app.tray_by_id(TRAY_ID)) else {
+        lock(&shell.tray_key).clear();
         return;
     };
     let state = tray_state(&statuses);
-    let mut icon = lock(&shell.tray_icon);
-    if *icon != Some(state)
+    let shown = *lock(&shell.tray_icon);
+    if shown != Some(state)
         && let Some((image, template)) = tray_image(app, state)
     {
         let set = if template {
@@ -397,13 +413,11 @@ pub fn update_tray(app: &AppHandle, snapshot: &Snapshot) {
             tray.set_icon(Some(image))
         };
         if set.is_ok() {
-            *icon = Some(state);
+            *lock(&shell.tray_icon) = Some(state);
         }
     }
-    drop(icon);
     let _ = tray.set_menu(Some(menu));
     let _ = tray.set_tooltip(Some(format!("{APP_NAME} — {summary}")));
-    *shown = key;
 }
 
 fn set_pause(app: &AppHandle, shell: &Shell, until: u64) -> u64 {
@@ -591,29 +605,35 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
 /// Switches one agent CLI on or off. The id must be one the app knows; the choice is kept in the preferences and
 /// applies to the monitor, the list of ended sessions (through the monitor) and the usage index.
 #[tauri::command]
-pub fn set_agent_enabled(app: AppHandle, shell: State<'_, ShellState>, id: String, enabled: bool) -> Result<Prefs, String> {
+pub async fn set_agent_enabled(app: AppHandle, shell: State<'_, ShellState>, id: String, enabled: bool) -> Result<Prefs, String> {
     if !providers::ids().contains(&id.as_str()) {
         return Err(format!("{id} is not an agent this app reads."));
     }
-    let disabled = {
-        let mut prefs = lock(&shell.prefs);
-        prefs
-            .disabled_agents
-            .retain(|known| *known != id && providers::ids().contains(&known.as_str()));
-        if !enabled {
-            prefs.disabled_agents.push(id);
+    let shell = shell.inner().clone();
+    // Off the main thread: a snapshot or an indexing pass may hold the locks for seconds.
+    tauri::async_runtime::spawn_blocking(move || {
+        let disabled = {
+            let mut prefs = lock(&shell.prefs);
+            prefs
+                .disabled_agents
+                .retain(|known| *known != id && providers::ids().contains(&known.as_str()));
+            if !enabled {
+                prefs.disabled_agents.push(id);
+            }
+            prefs.disabled_agents.sort();
+            prefs.disabled_agents.clone()
+        };
+        if let Some(state) = app.try_state::<AppState>() {
+            lock(&state).set_disabled(disabled.clone());
         }
-        prefs.disabled_agents.sort();
-        prefs.disabled_agents.clone()
-    };
-    if let Some(state) = app.try_state::<AppState>() {
-        lock(&state).set_disabled(disabled.clone());
-    }
-    if let Some(usage) = app.try_state::<UsageState>() {
-        usage.hide(disabled);
-    }
-    shell.save()?;
-    Ok(shell.prefs())
+        if let Some(usage) = app.try_state::<UsageState>() {
+            usage.hide(disabled);
+        }
+        shell.save()?;
+        Ok(shell.prefs())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Points every reader at another Claude Code folder: the monitor, the recent list and the usage index.
@@ -657,12 +677,17 @@ pub async fn choose_config_dir(app: AppHandle, shell: State<'_, ShellState>) -> 
 }
 
 #[tauri::command]
-pub fn reset_config_dir(app: AppHandle, shell: State<'_, ShellState>) -> Result<Option<String>, String> {
-    lock(&shell.prefs).config_dir = None;
-    shell.save()?;
-    let dir = config_dir();
-    apply_config(&app, dir.clone());
-    Ok(dir.as_deref().map(text))
+pub async fn reset_config_dir(app: AppHandle, shell: State<'_, ShellState>) -> Result<Option<String>, String> {
+    let shell = shell.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        lock(&shell.prefs).config_dir = None;
+        shell.save()?;
+        let dir = config_dir();
+        apply_config(&app, dir.clone());
+        Ok(dir.as_deref().map(text))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Shows the trash folder of the user's Claude Code folder in the file manager.
