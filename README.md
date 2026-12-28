@@ -8,7 +8,7 @@
 
 ![AGENT-DASH: running sessions, session details, skills, usage, system load and light mode](docs/media/demo.gif)
 
-<sub>The real interface with made-up projects, prompts and numbers. [Full-quality video (mp4)](https://github.com/mintsoft-opensource/agent-dash/releases/download/v0.5.0/agent-dash-demo.mp4)</sub>
+<sub>The real interface with made-up projects, prompts and numbers. [Full-quality video (mp4)](https://github.com/mintsoft-opensource/agent-dash/releases/download/v0.6.0/agent-dash-demo.mp4)</sub>
 
 - **One list for every agent.** Working, needs input or idle, with context size and estimated cost per session.
 - **Know when you are needed.** Notifications for input requests, finished turns, error streaks and budgets, even with the window closed to the tray.
@@ -29,7 +29,7 @@ Download the file for your system from the [latest release](https://github.com/m
 | Fedora, openSUSE | `agent-dash-<version>-1.x86_64.rpm` |
 | Other Linux | `agent-dash_<version>_amd64.AppImage` (make it executable first) |
 
-**The macOS app is not signed or notarized by Apple**, so macOS blocks it the first time. If you trust the download, move the app to Applications and run this once:
+**The macOS app is not signed with an Apple developer certificate or notarized**, so macOS blocks it the first time. If you trust the download, move the app to Applications and run this once:
 ```bash
 xattr -dr com.apple.quarantine /Applications/agent-dash.app
 ```
@@ -45,7 +45,7 @@ Then start the app. There is nothing to configure: it finds the tools installed 
 
 **Sessions** (`1`)
 - Every running session with its status, context gauge, a tape of the last 60 minutes and estimated cost. A hollow lamp means the status is estimated from the session file.
-- Six detail tabs: **Activity** (current turn and live timeline), **Tokens**, **Cost**, **Agents** (subagents), **Tools & files** (with failed calls) and **System** (the session's process tree).
+- Six detail tabs: **Activity** (current turn and live timeline), **Tokens**, **Cost**, **Subagents**, **Tools & files** (with failed calls) and **System** (the session's process tree).
 - Sessions that already ended, with the same details.
 - **Copy resume** copies the tool's own command, such as `claude --resume <id>` or `codex resume <id>`. **Terminal** and **Folder** open the session's folder.
 
@@ -56,18 +56,18 @@ Then start the app. There is nothing to configure: it finds the tools installed 
 
 **Usage** (`3`)
 - Today, 7 days, 30 days or a custom range, by day, week or month, compared with the same number of days before.
-- By project, model and agent, plus top sessions and an hour × weekday heatmap. Click a row to filter; the export follows the filters.
+- By project, model and CLI, plus top sessions and an hour × weekday heatmap. Click a row to filter; the export follows the filters.
 
 **System** (`4`)
 - CPU, memory, swap, disks and network over the last 10 minutes, and the load of each session's process tree.
 
 **Notifications, tray and settings**
-- Alerts when a session needs input, finishes a long turn, hits a streak of errors, passes a cost threshold or reaches a daily or monthly budget, overall or for one agent. Click one to open its session. Quiet hours and a one-hour pause are included.
-- Settings (`,`): light and dark mode, themes, density, text size, launch at login, budgets, the price list, and a switch per agent. A tool that is off is not read at all.
+- Alerts when a session needs input, finishes a long turn, hits a streak of errors, passes a cost threshold or reaches a daily or monthly budget, overall or for one CLI. Click one to open its session. Quiet hours and a one-hour pause are included; a budget passed in that time is reported when it is over.
+- Settings (`,`): light and dark mode, themes, density, text size, launch at login, budgets, the price list, and a switch per CLI. A tool that is off is not read at all.
 - Command palette with `Ctrl`/`⌘` + `K`.
 
 ### About the costs
-Costs are **estimates at API prices**, by default each vendor's list prices (input, output, cache writes, cache reads; the long-context tier of the OpenAI and Gemini models that have one). Subscription plans are billed differently. A tool billed in credits, or a model with no known list price, shows "—" instead of a cost. You can change any price, or add one for such a model, in Settings → Data; it applies to past usage too.
+Costs are **estimates at API prices**, by default each vendor's list prices (input, output, cache writes, cache reads; the long-context tier of the OpenAI and Gemini models that have one, but not yet that of Claude Haiku 5.5, whose prompts over 100K tokens are therefore estimated too low). Subscription plans are billed differently. A tool billed in credits, or a model with no known list price, shows "—" instead of a cost. You can change any price, or add one for such a model, in Settings → Data; it applies to past usage too.
 
 ## Supported agents
 Claude Code, Codex CLI, Qwen Code and Antigravity were checked against real data on a Windows machine, Claude Code and Codex CLI on macOS too. The others are written from the tool's source code or, for closed-source tools, from the public schema or third-party parsers named below, with made-up fixtures; nothing was checked on a machine with the tool installed, so treat them as unverified.
