@@ -401,7 +401,7 @@ function SortHeader({ sort, value, label, title, right = false, onSort }: { sort
     // The list is a list, not a table, so the sort is told by the button itself: pressed, and named with its order.
     <span className={cx('flex min-w-0', right && 'justify-end')}>
       <button
-        className={cx('min-w-0 cursor-pointer truncate uppercase transition-colors duration-150 hover:text-fg', right && 'text-right', active && 'text-phosphor')}
+        className={cx('min-w-0 cursor-pointer truncate [text-transform:var(--caps)] transition-colors duration-150 hover:text-fg', right && 'text-right', active && 'text-phosphor')}
         aria-pressed={active}
         aria-label={`Sort by ${label.toLowerCase()}${active ? (value === 'name' ? ', A to Z' : ', highest first') : ''}`}
         title={title ? `${title}\nClick to sort.` : 'Click to sort.'}

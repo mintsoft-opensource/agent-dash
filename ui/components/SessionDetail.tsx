@@ -6,7 +6,7 @@ import { DETAIL_TABS, DETAIL_TAB_LABEL, stepDetailTab, type DetailTab } from '@/
 import { agentLabel } from '@/lib/agents';
 import { modKey } from '@/lib/keys';
 import type { AgentLink } from '@/lib/link';
-import { contextGauge, contextTitle, statusLabel, statusTone, type Level } from '@/lib/sessions';
+import { contextGauge, contextTitle, quietText, sessionLabel, sessionLamp, type Level } from '@/lib/sessions';
 import type { SystemSample } from '@/lib/system';
 import type { Span } from '@/lib/tape';
 import type { EndedDetail, OpenTarget, Session, SessionDetailData } from '@/lib/types';
@@ -79,7 +79,9 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
     };
   }, [link, id, intervalMs, ended]);
 
-  const tone = statusTone(session.status);
+  const { tone, hollow } = sessionLamp(session);
+  const label = sessionLabel(session);
+  const lampTitle = quietText(session, now) ?? (session.statusInferred ? INFERRED_TITLE : undefined);
   const gauge = contextGauge(session);
   const pending = error ? 'The session could not be read.' : session.transcript ? 'Reading the session…' : "Waiting for this session's transcript…";
   const failed = data?.stats.toolErrors ?? 0;
@@ -111,12 +113,12 @@ export function SessionDetail({ link, session, now, intervalMs, spans, system, t
 
       <div className="mt-2.5 flex min-w-0 shrink-0 flex-wrap items-center gap-x-6 gap-y-1.5 text-xs">
         <span className={METRIC}>
-          <i className={cx('size-2 shrink-0 rounded-full', lamp(tone, session.statusInferred))} title={session.statusInferred ? INFERRED_TITLE : undefined} aria-hidden={!session.statusInferred} role={session.statusInferred ? 'img' : undefined} aria-label={session.statusInferred ? INFERRED_TITLE : undefined} />
-          <b className={cx('truncate text-sm font-semibold', STATUS_TEXT[tone])}>{sentence(statusLabel(session.status))}</b>
+          <i className={cx('size-2 shrink-0 rounded-full', lamp(tone, hollow))} title={lampTitle} aria-hidden={!lampTitle} role={lampTitle ? 'img' : undefined} aria-label={lampTitle} />
+          <b className={cx('truncate text-sm font-semibold', STATUS_TEXT[tone])}>{sentence(label.text)}</b>
           {ended ? (
             <span className="shrink-0 text-muted"><span className="num">{since(session.statusSince, now)}</span> ago</span>
           ) : (
-            <span className="shrink-0 text-muted">for <span className="num">{since(session.statusSince, now)}</span></span>
+            <span className="shrink-0 text-muted">for <span className="num">{since(label.since, now)}</span></span>
           )}
         </span>
         <span className={METRIC} title={gauge ? contextTitle(gauge) : 'Context window estimate: no reply read yet'}>

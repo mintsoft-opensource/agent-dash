@@ -14,6 +14,7 @@ use chrono::{Datelike, NaiveDate, Offset, TimeZone};
 use memchr::memmem;
 use serde::{Deserialize, Serialize};
 
+use crate::limits::{AgentLimit, LimitReport, keep_latest};
 use crate::pricing::{Usage, base_model, cost_usd, price_row};
 use crate::providers::claude::RawUsage;
 use crate::providers::{Archived, Provider, Reader};
@@ -30,6 +31,8 @@ const EPOCH_CE: i32 = 719_163;
 /// Longest range a report or export accepts, in days.
 const MAX_RANGE: i32 = 36_600;
 const TOP_SESSIONS: usize = 20;
+/// Sessions of other tools read again for a cache without plan limits.
+const REREAD: usize = 5;
 /// Bytes `update` reads per call of `ingest`.
 const CHUNK: u64 = 64 << 20;
 const SOURCE: &str = "claude";
@@ -172,13 +175,28 @@ pub struct Overview {
     pub month: Totals,
     /// Month to date.
     pub calendar_month: Totals,
-    pub block: Option<Block>,
+    /// The current 5-hour block of every agent CLI that has one, most expensive first.
+    pub blocks: Vec<AgentBlock>,
+    /// The estimated cost per hour of `blocks` together.
+    pub burn_per_hour: Option<f64>,
     pub first_at: Option<u64>,
     pub files: usize,
     pub messages: u64,
     /// Today and month to date of every agent CLI with usage this month, most expensive first: what a budget for one
     /// tool is checked against.
     pub agents: Vec<AgentSpend>,
+    /// The latest plan limits the tools reported. The page gets them measured, from `notify::limit_lines`.
+    #[serde(skip)]
+    pub limits: Vec<AgentLimit>,
+}
+
+/// The 5-hour block of one agent CLI: plans count each tool on its own.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBlock {
+    pub agent: String,
+    #[serde(flatten)]
+    pub block: Block,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -452,6 +470,9 @@ struct Disk {
     seen: Vec<u64>,
     #[serde(default)]
     foreign: Vec<DiskForeign>,
+    /// Plan limits by source; missing in a cache written before they were read.
+    #[serde(default)]
+    limits: Option<HashMap<String, Vec<LimitReport>>>,
 }
 
 /// A session of another tool: `<source>:<session id>`, the size and time of its file when it was read, its cells.
@@ -778,6 +799,8 @@ pub struct UsageIndex {
     seen: HashSet<u64>,
     /// Keyed by the path below `<config>/projects`, with `/` separators.
     files: HashMap<String, FileState>,
+    /// The latest plan limits by source, whatever session they were read from.
+    limits: HashMap<String, Vec<LimitReport>>,
     dirty: bool,
 }
 
@@ -804,6 +827,7 @@ impl UsageIndex {
             tools: HashMap::new(),
             seen: HashSet::new(),
             files: HashMap::new(),
+            limits: HashMap::new(),
             dirty: false,
         };
         if let Some(disk) = fs::read(&index.cache)
@@ -872,6 +896,7 @@ impl UsageIndex {
         self.tools.clear();
         self.seen.clear();
         self.files.clear();
+        self.limits.clear();
     }
 
     fn load(&mut self, disk: Disk) {
@@ -910,6 +935,10 @@ impl UsageIndex {
                 (key, Foreign { size, modified, cells })
             })
             .collect();
+        match disk.limits {
+            Some(limits) => self.limits = limits,
+            None => self.reread_latest(),
+        }
         self.tools = disk
             .tools
             .into_iter()
@@ -933,6 +962,16 @@ impl UsageIndex {
                 (file.path, state)
             })
             .collect();
+    }
+
+    /// A cache from before plan limits were read: takes the latest sessions of the other tools as changed, so that
+    /// their limits show without waiting for the tool to be used again.
+    fn reread_latest(&mut self) {
+        let mut latest: Vec<(&String, &mut Foreign)> = self.foreign.iter_mut().collect();
+        latest.sort_by_key(|(_, file)| std::cmp::Reverse(file.modified));
+        for (_, file) in latest.into_iter().take(REREAD) {
+            file.size = 0;
+        }
     }
 
     fn disk(&self) -> Disk {
@@ -970,6 +1009,7 @@ impl UsageIndex {
                 .map(|(key, cell)| DiskTool(key.kind, key.name, key.slot, cell.count, cell.last))
                 .collect(),
             seen: self.seen.iter().copied().collect(),
+            limits: Some(self.limits.clone()),
         }
     }
 
@@ -1079,7 +1119,12 @@ impl UsageIndex {
         };
         let source = self.providers.get(*place).map(|provider| provider.id()).unwrap_or(SOURCE);
         let cells = match read {
-            Some(stats) => self.foreign_cells(source, &item.session_id, &stats, item.modified),
+            Some(stats) => {
+                for report in &stats.limits {
+                    keep_latest(self.limits.entry(source.to_string()).or_default(), report.clone());
+                }
+                self.foreign_cells(source, &item.session_id, &stats, item.modified)
+            }
             None => self.foreign.remove(&pending.key).map(|file| file.cells).unwrap_or_default(),
         };
         let file = Foreign {
@@ -1392,23 +1437,59 @@ impl UsageIndex {
             )
             .then_with(|| a.agent.cmp(&b.agent))
         });
+        let blocks = self.blocks(now);
+        let burn = |sum: Option<f64>, one: &AgentBlock| match (sum, one.block.burn_per_hour) {
+            (Some(sum), Some(burn)) => Some(sum + burn),
+            (sum, burn) => sum.or(burn),
+        };
+        let mut limits: Vec<AgentLimit> = self
+            .limits
+            .iter()
+            .filter(|(source, _)| !self.hidden.contains(*source))
+            .flat_map(|(source, reports)| {
+                reports.iter().map(|report| AgentLimit {
+                    agent: source.clone(),
+                    report: report.clone(),
+                })
+            })
+            .collect();
+        limits.sort_by(|a, b| (&a.agent, &a.report.id).cmp(&(&b.agent, &b.report.id)));
         Overview {
             today: day.totals(&self.strings),
             week: week.totals(&self.strings),
             month: month.totals(&self.strings),
             calendar_month: calendar.totals(&self.strings),
-            block: self.block(now),
+            burn_per_hour: blocks.iter().fold(None, burn),
+            blocks,
             first_at: all.first,
             files: self.shown_files(),
             messages: all.messages,
             agents,
+            limits,
         }
     }
 
-    /// The 5-hour block containing `now`: blocks start at the first activity floored to the hour and last 5 hours; the next
+    /// The 5-hour block of every tool containing `now`: blocks start at the first activity floored to the hour and last 5 hours; the next
     /// one starts with the first activity after that.
-    fn block(&self, now: u64) -> Option<Block> {
-        let mut cells: Vec<(&Key, &Cell)> = self.each().filter(|(key, _)| key.at() <= now).collect();
+    fn blocks(&self, now: u64) -> Vec<AgentBlock> {
+        let mut sources: HashMap<u32, Vec<(&Key, &Cell)>> = HashMap::new();
+        for (key, cell) in self.each().filter(|(key, _)| key.at() <= now) {
+            sources.entry(key.source).or_default().push((key, cell));
+        }
+        let mut blocks: Vec<AgentBlock> = sources
+            .into_iter()
+            .filter_map(|(source, cells)| {
+                Some(AgentBlock {
+                    agent: self.name(source, SOURCE).to_string(),
+                    block: self.block(cells, now)?,
+                })
+            })
+            .collect();
+        blocks.sort_by(|a, b| by_cost((a.block.cost, &a.block.usage), (b.block.cost, &b.block.usage)).then_with(|| a.agent.cmp(&b.agent)));
+        blocks
+    }
+
+    fn block(&self, mut cells: Vec<(&Key, &Cell)>, now: u64) -> Option<Block> {
         cells.sort_by_key(|(key, _)| key.slot);
         let mut current: Option<(u64, Acc)> = None;
         for (key, cell) in cells {
@@ -2159,6 +2240,74 @@ mod tests {
         assert_eq!(total(&index).usage.input, 8610);
     }
 
+    /// Adds a record with plan limits to the rollout of [`codex_home`].
+    fn add_limit(rollout: &Path, at: &str, used: f64) {
+        let line = json!({"timestamp": at, "type": "event_msg", "payload": {"type": "token_count", "info": null,
+            "rate_limits": {"limit_id": "codex", "primary": {"used_percent": used, "window_minutes": 10080, "resets_at": 1796800000}}}});
+        fs::write(rollout, format!("{}{line}\n", fs::read_to_string(rollout).unwrap())).unwrap();
+    }
+
+    fn used(index: &UsageIndex) -> Vec<(String, f64)> {
+        let limits = index.overview(ms("2026-12-05T12:00:00Z"), &fixed(0)).limits;
+        limits
+            .into_iter()
+            .map(|limit| (limit.agent, limit.report.primary.unwrap().used_percent))
+            .collect()
+    }
+
+    #[test]
+    fn keeps_the_latest_plan_limits_of_a_tool() {
+        let temp = Temp::new("limits");
+        let (home, rollout) = codex_home(&temp, 3000);
+        add_limit(&rollout, "2026-12-05T09:21:00Z", 40.0);
+        // Read after the first one, but older.
+        let older = rollout.with_file_name("rollout-2026-12-05T08-00-00-01a00000-0000-7000-8000-000000000002.jsonl");
+        fs::write(&older, "").unwrap();
+        add_limit(&older, "2026-12-05T08:21:00Z", 90.0);
+        let mut index = with_codex(&temp, &home);
+        index.update().unwrap();
+        assert_eq!(used(&index), [("codex".to_string(), 40.0)]);
+        index.set_hidden(["codex".to_string()]);
+        assert!(used(&index).is_empty(), "a tool that is off");
+        drop(index);
+        let index = with_codex(&temp, &home);
+        assert_eq!(used(&index), [("codex".to_string(), 40.0)], "kept in the cache");
+        assert!(index.scan().is_empty());
+
+        // A cache of a version that did not know limits.
+        let mut cache: Value = serde_json::from_slice(&fs::read(temp.cache()).unwrap()).unwrap();
+        cache.as_object_mut().unwrap().remove("limits").unwrap();
+        fs::write(temp.cache(), cache.to_string()).unwrap();
+        let mut index = with_codex(&temp, &home);
+        assert!(used(&index).is_empty());
+        let before = total(&index);
+        index.update().unwrap();
+        assert_eq!(used(&index), [("codex".to_string(), 40.0)], "the latest sessions are read again");
+        assert_eq!(total(&index), before, "without counting their usage twice");
+    }
+
+    #[test]
+    fn every_tool_has_its_own_five_hour_block() {
+        let temp = Temp::new("agent-blocks");
+        write(
+            &temp.session("p", "s1"),
+            &[record("m1", "2026-12-05T11:30:00Z", "D:\\x", OPUS, 1_000_000, 0)],
+        );
+        let (home, _) = codex_home(&temp, 3000);
+        let mut index = with_codex(&temp, &home);
+        index.update().unwrap();
+        let overview = index.overview(ms("2026-12-05T12:30:00Z"), &fixed(0));
+        let starts: Vec<(&str, u64)> = overview.blocks.iter().map(|one| (one.agent.as_str(), one.block.start)).collect();
+        assert_eq!(
+            starts,
+            [("claude", ms("2026-12-05T11:00:00Z")), ("codex", ms("2026-12-05T09:00:00Z"))],
+            "Codex activity does not start Claude Code's block"
+        );
+        let sum: f64 = overview.blocks.iter().filter_map(|one| one.block.burn_per_hour).sum();
+        assert!(sum > 0.0 && (overview.burn_per_hour.unwrap() - sum).abs() < 1e-9);
+        assert_eq!(index.overview(ms("2026-12-06T12:30:00Z"), &fixed(0)).burn_per_hour, None);
+    }
+
     #[test]
     fn overview_uses_local_days() {
         let temp = Temp::new("overview");
@@ -2280,23 +2429,23 @@ mod tests {
         )
         .unwrap();
 
-        let first = index.overview(ms("2026-12-05T14:00:00Z"), &fixed(0)).block.unwrap();
+        let first = index.overview(ms("2026-12-05T14:00:00Z"), &fixed(0)).blocks.remove(0).block;
         assert_eq!((first.start, first.end), (ms("2026-12-05T10:00:00Z"), ms("2026-12-05T15:00:00Z")));
         assert_eq!(first.usage.input, 2_000_000);
         assert_eq!(first.last_at, ms("2026-12-05T11:00:00Z"));
 
         let now = ms("2026-12-05T16:20:00Z");
-        let block = index.overview(now, &fixed(0)).block.unwrap();
+        let block = index.overview(now, &fixed(0)).blocks.remove(0).block;
         assert_eq!((block.start, block.end), (ms("2026-12-05T15:00:00Z"), ms("2026-12-05T20:00:00Z")));
         assert!((block.cost.unwrap() - unit).abs() < 1e-9);
         let burn = unit / (70.0 / 60.0);
         assert!((block.burn_per_hour.unwrap() - burn).abs() < 1e-9);
         assert!((block.projected.unwrap() - (unit + burn * 220.0 / 60.0)).abs() < 1e-9);
 
-        let fresh = index.overview(ms("2026-12-05T15:10:30Z"), &fixed(0)).block.unwrap();
+        let fresh = index.overview(ms("2026-12-05T15:10:30Z"), &fixed(0)).blocks.remove(0).block;
         assert_eq!((fresh.burn_per_hour, fresh.projected), (None, None));
-        assert!(index.overview(ms("2026-12-05T20:00:00Z"), &fixed(0)).block.is_none());
-        assert!(index.overview(ms("2026-12-05T09:00:00Z"), &fixed(0)).block.is_none());
+        assert!(index.overview(ms("2026-12-05T20:00:00Z"), &fixed(0)).blocks.is_empty());
+        assert!(index.overview(ms("2026-12-05T09:00:00Z"), &fixed(0)).blocks.is_empty());
     }
 
     #[test]

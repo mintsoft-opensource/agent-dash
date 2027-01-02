@@ -34,6 +34,9 @@
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, 'Segoe UI', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'Malgun Gothic', monospace;
 
+  /* Figures. The same mono, unless a style sets them in its sans. */
+  --font-num: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'Malgun Gothic', monospace;
+
   /* The type scale: 11 / 12 / 13 / 15 / 18 / 24 / 32. Sizes are in pixels; the text size setting zooms the page. */
   --text-2xs: 11px;
   --text-2xs--line-height: 16px;
@@ -50,10 +53,14 @@
   --text-2xl: 32px;
   --text-2xl--line-height: 36px;
 
-  /* The radius scale: 6 (controls, tags), 10 (cards), 14 (panels, dialogs). */
+  /* The radius scale, which a style may change: 4 (bars, key caps), 6 (controls, tags), 10 (cards), 14 (panels, dialogs). */
+  --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
+  /* The track around a row of segments, and bars, switches and chips. Status lamps are always round. */
+  --radius-track: 8px;
+  --radius-pill: 999px;
 
   /* A 4px rhythm: gap-2 is 8px, p-4 is 16px. */
   --spacing: 4px;
@@ -84,7 +91,7 @@
 
 /* Figures, ids, paths and code: the mono, with digits of one width. */
 @utility num {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
 }
 
@@ -94,8 +101,8 @@
   font-size: 11px;
   line-height: 16px;
   font-weight: 500;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: var(--caps-tracking);
+  text-transform: var(--caps);
   color: var(--muted);
 }
 
@@ -149,6 +156,9 @@
   --grid: color-mix(in srgb, var(--fg) 2.5%, transparent);
   --glow: color-mix(in srgb, var(--phosphor) 45%, transparent);
   --scan: rgb(0 0 0 / 0.18);
+  /* How the small labels are set: `micro` and the table heads. */
+  --caps: uppercase;
+  --caps-tracking: 0.06em;
   color-scheme: dark;
 }
 
@@ -282,6 +292,58 @@
   --phosphor: #33465c;
 }
 
+/*
+ * Styles change the shape and the type, never the meaning of a colour; the default ("classic") is what the rest of this
+ * file describes. Surfaces are mixed from the theme's own tokens, so every theme and accent works in every style. The
+ * extra attributes in the surface rules outweigh the themes above.
+ */
+:root[data-style='terminal'] {
+  --font-sans: var(--font-mono);
+  --font-num: var(--font-mono);
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-track: 0px;
+  --radius-pill: 0px;
+  --caps: none;
+  --caps-tracking: 0;
+}
+:root[data-mode='dark'][data-style='terminal'][data-theme] {
+  --panel: var(--bg);
+  --line: color-mix(in srgb, var(--fg) 20%, transparent);
+  --line-strong: color-mix(in srgb, var(--fg) 34%, transparent);
+  --edge: transparent;
+  --glow: transparent;
+}
+:root[data-mode='light'][data-style='terminal'][data-theme] {
+  --panel: var(--bg);
+  --line: color-mix(in srgb, var(--fg) 26%, transparent);
+  --line-strong: color-mix(in srgb, var(--fg) 42%, transparent);
+  --edge: transparent;
+}
+:root[data-style='soft'] {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI Variable Text', 'Segoe UI', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif;
+  --font-num: var(--font-sans);
+  --radius-xs: 6px;
+  --radius-sm: 9px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-track: 11px;
+  --radius-pill: 999px;
+  --caps: none;
+  --caps-tracking: 0;
+}
+:root[data-mode='dark'][data-style='soft'][data-theme] {
+  --panel: color-mix(in srgb, var(--fg) 6%, var(--bg));
+  --raised: color-mix(in srgb, var(--fg) 10%, var(--bg));
+  --field: color-mix(in srgb, var(--fg) 3%, var(--bg));
+  --edge: transparent;
+}
+:root[data-mode='light'][data-style='soft'][data-theme] {
+  --edge: transparent;
+}
+
 /* Compact density: every spacing utility shrinks with the spacing unit. */
 :root[data-density='compact'] {
   --spacing: 3px;
@@ -330,7 +392,7 @@
     font-family: var(--font-mono);
   }
   code {
-    border-radius: 4px;
+    border-radius: var(--radius-xs);
     background: color-mix(in srgb, var(--fg) 7%, transparent);
     padding: 1px 5px;
     font-size: 0.92em;
@@ -371,7 +433,7 @@
 
   /* Three levels: the window (`bg`), a panel on it, and what is raised on a panel. Tone and a hairline, no outline. */
   .panel {
-    border-radius: 14px;
+    border-radius: var(--radius-lg);
     border: 1px solid var(--line);
     background: var(--panel);
     box-shadow:
@@ -380,7 +442,7 @@
       0 18px 36px -28px rgb(var(--shade) / calc(0.7 * var(--shade-alpha)));
   }
   .card {
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     background: var(--raised);
     box-shadow: inset 0 1px 0 var(--edge);
   }
@@ -397,7 +459,7 @@
   /* A placeholder for something still loading. */
   .skeleton {
     display: block;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: linear-gradient(
         90deg,
         color-mix(in srgb, var(--fg) 6%, transparent) 20%,
@@ -412,5 +474,71 @@
   .fade-y {
     padding-block: 8px;
     mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%);
+  }
+}
+
+/* What a style draws differently. Outside the layers, so these win over the utilities on the same elements. */
+[data-style='terminal'] {
+  /* Frames instead of tones: one line around a pane, its title in a bar of its own. */
+  & .backdrop {
+    display: none;
+  }
+  & :is(.panel, .pop) {
+    box-shadow: none;
+  }
+  & .card {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  & .panel-title {
+    margin: calc(var(--spacing) * -3) calc(var(--spacing) * -4) calc(var(--spacing) * 3);
+    border-bottom: 1px solid var(--line);
+    padding: var(--spacing) calc(var(--spacing) * 4);
+  }
+  & .segment-track {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  /* Reverse video marks the choice, as in a terminal menu. */
+  & .segment-on {
+    background: var(--phosphor);
+    color: var(--bg);
+    box-shadow: none;
+  }
+  & .segment-on * {
+    color: inherit !important;
+  }
+  /* The mono is wide: tabs take the room their label needs instead of equal shares. */
+  & [role='tab'] {
+    flex: 1 1 auto;
+  }
+  & .session-row[aria-selected='true'] {
+    box-shadow: inset 3px 0 0 var(--phosphor);
+  }
+}
+
+[data-style='soft'] {
+  /* Tone alone sets the surfaces apart: no hairlines, no grid. */
+  & .backdrop {
+    display: none;
+  }
+  & .panel {
+    border-color: transparent;
+    box-shadow: 0 1px 2px rgb(var(--shade) / calc(0.25 * var(--shade-alpha)));
+  }
+  & .session-row[aria-selected='true'] {
+    background: color-mix(in srgb, var(--phosphor) 16%, transparent);
+    box-shadow: none;
+  }
+  /* In the dark the track is a well and the chosen segment stands out of it, on a panel, a card or a dialog. */
+  &[data-mode='dark'] .segment-track {
+    background: var(--field);
+  }
+  &[data-mode='dark'] .segment-on {
+    background: color-mix(in srgb, var(--fg) 18%, var(--bg));
+    box-shadow: none;
+  }
+  &[data-mode='dark'] .segment-on .text-muted {
+    color: var(--soft);
   }
 }

@@ -11,7 +11,7 @@ const KIND_LABEL: Record<TimelineKind, string> = { prompt: 'You', reply: 'AI', t
 const KIND_TEXT: Record<TimelineKind, string> = { prompt: 'text-ice', reply: 'text-fg', tool: 'text-muted', compact: 'text-amber', done: 'text-muted' };
 const CHIP_LABEL: Record<Chip, string> = { you: 'You', ai: 'AI', tool: 'Tool', err: 'Err' };
 const CHIP_ON: Record<Chip, string> = { you: 'bg-ice/14 text-ice inset-ring-ice/40', ai: 'bg-fg/10 text-fg inset-ring-fg/30', tool: 'bg-fg/10 text-fg inset-ring-fg/30', err: 'bg-red/12 text-red inset-ring-red/35' };
-const CHIP_BASE = 'h-5 cursor-pointer rounded-full px-2.5 text-2xs font-medium inset-ring transition-colors duration-150';
+const CHIP_BASE = 'h-5 cursor-pointer rounded-pill px-2.5 text-2xs font-medium inset-ring transition-colors duration-150';
 
 const clock = (at: number | null) => (at ? new Date(at).toTimeString().slice(0, 8) : '');
 

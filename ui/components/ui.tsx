@@ -51,8 +51,8 @@ export const caption = 'micro';
 
 export function Bar({ value, tone = 'ok', className }: { value: number; tone?: Tone; className?: string }) {
   return (
-    <span className={cx('relative block h-1.5 overflow-hidden rounded-full bg-fg/8', className)}>
-      <i className={cx('absolute inset-y-0 left-0 rounded-full transition-[width] duration-500', TONE_FILL[tone])} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
+    <span className={cx('relative block h-1.5 overflow-hidden rounded-pill bg-fg/8', className)}>
+      <i className={cx('absolute inset-y-0 left-0 rounded-pill transition-[width] duration-500', TONE_FILL[tone])} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
     </span>
   );
 }
@@ -65,7 +65,7 @@ export function Panel({ title, meta, className, children }: { title?: ReactNode;
   return (
     <section className={cx('panel relative min-w-0 px-4 pt-3 pb-4', className)}>
       {title && (
-        <h2 className="mb-3 flex min-w-0 items-baseline justify-between gap-3">
+        <h2 className="panel-title mb-3 flex min-w-0 items-baseline justify-between gap-3">
           <span className={cx(panelTitle, 'min-w-0 truncate')}>{title}</span>
           {meta && <span className={cx(panelMeta, 'max-w-[60%] shrink-0 truncate')}>{meta}</span>}
         </h2>
@@ -181,14 +181,14 @@ export function Dialog({ title, wide = false, large = false, onClose, children }
 
 /** A key cap for shortcut hints. */
 export function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="inline-block min-w-[1.7em] rounded-[5px] border border-line-strong bg-fg/5 px-1 py-[2px] text-center font-mono text-2xs leading-none text-soft">{children}</kbd>;
+  return <kbd className="inline-block min-w-[1.7em] rounded-xs border border-line-strong bg-fg/5 px-1 py-[2px] text-center font-mono text-2xs leading-none text-soft">{children}</kbd>;
 }
 
 /** A thin neutral share bar; data bars stay off the blue that marks selection. */
 export function Meter({ value, className, fill = 'bg-fg/45' }: { value: number; className?: string; fill?: string }) {
   return (
-    <span className={cx('relative block h-1 overflow-hidden rounded-full bg-fg/8', className)}>
-      <i className={cx('absolute inset-y-0 left-0 rounded-full', fill)} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
+    <span className={cx('relative block h-1 overflow-hidden rounded-pill bg-fg/8', className)}>
+      <i className={cx('absolute inset-y-0 left-0 rounded-pill', fill)} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
     </span>
   );
 }
@@ -224,7 +224,7 @@ export function Section({ title, meta, className, collapsed = false, onToggle, c
 }
 
 /** The track a row of segments sits in, and one segment of it. Navigation uses these with `aria-current`. */
-export const segmentTrack = 'inline-flex max-w-full min-w-0 gap-0.5 rounded-[8px] bg-fg/6 p-0.5';
+export const segmentTrack = 'segment-track inline-flex max-w-full min-w-0 gap-0.5 rounded-track bg-fg/6 p-0.5';
 
 export function segment(on: boolean, size: ButtonSize = 'md', accent = false): string {
   return cx(
@@ -232,7 +232,7 @@ export function segment(on: boolean, size: ButtonSize = 'md', accent = false): s
     EASE,
     size === 'sm' ? 'h-5 px-2 text-2xs' : 'h-6 px-2.5 text-xs',
     on
-      ? cx('bg-raised inset-ring inset-ring-line shadow-[inset_0_1px_0_var(--edge),0_1px_2px_rgb(var(--shade)/calc(0.35*var(--shade-alpha)))]', accent ? 'text-phosphor' : 'text-fg')
+      ? cx('segment-on bg-raised inset-ring inset-ring-line shadow-[inset_0_1px_0_var(--edge),0_1px_2px_rgb(var(--shade)/calc(0.35*var(--shade-alpha)))]', accent ? 'text-phosphor' : 'text-fg')
       : 'text-soft enabled:hover:bg-fg/6 enabled:hover:text-fg',
   );
 }
@@ -307,19 +307,19 @@ export function Switch({ on, label, disabled = false, onChange }: { on: boolean;
       aria-checked={on}
       aria-label={label}
       disabled={disabled}
-      className={cx('relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full inset-ring disabled:cursor-default disabled:opacity-40', EASE, on ? 'bg-phosphor/85 inset-ring-phosphor' : 'bg-fg/12 inset-ring-line-strong enabled:hover:bg-fg/18')}
+      className={cx('relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-pill inset-ring disabled:cursor-default disabled:opacity-40', EASE, on ? 'bg-phosphor/85 inset-ring-phosphor' : 'bg-fg/12 inset-ring-line-strong enabled:hover:bg-fg/18')}
       onClick={() => onChange(!on)}
     >
-      <i className={cx('block size-4 rounded-full shadow-[0_1px_2px_rgb(0_0_0/0.4)] transition-transform duration-150 ease-out', on ? 'translate-x-[18px] bg-bg' : 'translate-x-0.5 bg-soft')} />
+      <i className={cx('block size-4 rounded-pill shadow-[0_1px_2px_rgb(0_0_0/0.4)] transition-transform duration-150 ease-out', on ? 'translate-x-[18px] bg-bg' : 'translate-x-0.5 bg-soft')} />
     </button>
   );
 }
 
 /** Data tables: labels in the sans; right-aligned cells hold figures and are set in the mono. */
-export const dataTable = 'w-full table-fixed border-collapse text-xs tabular-nums [&_td.text-right]:font-mono';
+export const dataTable = 'w-full table-fixed border-collapse text-xs tabular-nums [&_td.text-right]:font-num';
 export const dataCell = 'truncate px-1.5 leading-[26px]';
 /** A column header: the one place besides `caption` that uses the small-caps label. */
-export const dataHead = 'border-b border-line text-left text-2xs font-medium tracking-[0.06em] text-muted uppercase';
+export const dataHead = 'border-b border-line text-left text-2xs font-medium tracking-(--caps-tracking) text-muted [text-transform:var(--caps)]';
 export const dataRow = 'border-b border-line';
 
 /** A placeholder bar for a value that is still loading. */

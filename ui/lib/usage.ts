@@ -5,7 +5,10 @@ import type { Usage } from './types';
 
 export interface Totals { usage: Usage; cost: number | null; costPartial: boolean; messages: number }
 export interface Block { start: number; end: number; lastAt: number; usage: Usage; cost: number | null; costPartial: boolean; burnPerHour: number | null; projected: number | null } // unix ms
-export interface UsageOverview { today: Totals; week: Totals; month: Totals; calendarMonth: Totals; block: Block | null; firstAt: number | null; files: number; messages: number; agents: AgentSpend[] } // week = last 7 local days, month = last 30
+/** The current 5-hour block of one agent CLI. */
+export interface AgentBlock extends Block { agent: string }
+/** `blocks`: most expensive first; `burnPerHour`: all of them together. */
+export interface UsageOverview { today: Totals; week: Totals; month: Totals; calendarMonth: Totals; blocks: AgentBlock[]; burnPerHour: number | null; firstAt: number | null; files: number; messages: number; agents: AgentSpend[] } // week = last 7 local days, month = last 30
 /** Today and month to date of one agent CLI, most expensive first. */
 export interface AgentSpend { agent: string; today: Totals; calendarMonth: Totals }
 /** The days just before a report's range, as many as it has, with the same filters. A change is a share: 0.12 = 12% more; null = nothing to compare with. */

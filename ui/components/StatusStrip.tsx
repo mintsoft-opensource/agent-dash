@@ -1,18 +1,13 @@
+import { agentShort } from '@/lib/agents';
 import { tokens, usd } from '@/lib/format';
-import type { Summary } from '@/lib/sessions';
+import { worstLimit, type LimitLine } from '@/lib/notify';
+import { headline, type Summary } from '@/lib/sessions';
 import type { SystemSample } from '@/lib/system';
 import { cacheTokens, freshTokens, type UsageOverview } from '@/lib/usage';
 import { SystemStrip } from './SystemStrip';
 import { Icon } from './icons';
 import { LAMP } from './status';
 import { Skeleton, caption, cx } from './ui';
-
-function headline(summary: Summary): { text: string; tone: 'waiting' | 'busy' | 'idle' | 'none' } {
-  if (summary.total === 0) return { text: 'No sessions', tone: 'none' };
-  if (summary.waiting) return { text: `${summary.waiting} need${summary.waiting === 1 ? 's' : ''} input${summary.busy ? ` · ${summary.busy} working` : ''}`, tone: 'waiting' };
-  if (summary.busy) return { text: `${summary.busy} working${summary.idle ? ` · ${summary.idle} idle` : ''}`, tone: 'busy' };
-  return { text: `${summary.idle || summary.total} idle`, tone: 'idle' };
-}
 
 const HEAD_TONE = {
   waiting: [LAMP.waiting, 'text-amber'],
@@ -37,6 +32,11 @@ interface Props {
   failed?: string | null;
   /** A narrow window: what needs an answer and what it costs, in one row, so the detail keeps its height. */
   narrow?: boolean;
+  /** The plan limits the CLIs last reported. */
+  limits?: LimitLine[];
+  /** The list shows only the sessions that need the user. */
+  needing?: boolean;
+  onNeeding?: () => void;
 }
 
 const BUDGET_TEXT = { ok: '', warn: 'text-amber', crit: 'text-red' } as const;
@@ -52,26 +52,36 @@ interface Stat {
   tint?: string;
 }
 
-export function StatusStrip({ summary, overview, system, budgetTone = 'ok', budgetTitle, muted = null, failed = null, narrow = false }: Props) {
+export function StatusStrip({ summary, overview, system, budgetTone = 'ok', budgetTitle, muted = null, failed = null, narrow = false, limits = [], needing = false, onNeeding }: Props) {
   const head = headline(summary);
   const today = overview?.today ?? null;
-  const block = overview?.block ?? null;
+  const burn = overview?.burnPerHour ?? null;
+  const limit = worstLimit(limits);
+  const asks = summary.waiting + summary.quiet > 0;
   const unknown = failed ? '—' : null;
   const all: Stat[] = [
     { label: 'Today', value: today ? usd(today.cost, today.costPartial) : unknown, note: today ? 'est.' : undefined, title: !today && failed ? `The usage index did not answer: ${failed}` : `${budgetTitle ? `${budgetTitle}\n` : ''}Every session today, running or ended, from the usage index (read about once a minute). ${ESTIMATE}`, tint: BUDGET_TEXT[budgetTone] },
     { label: 'Fresh', value: today ? tokens(freshTokens(today.usage)) : unknown, title: 'Input and output tokens today' },
     { label: 'Cache', value: today ? tokens(cacheTokens(today.usage)) : unknown, title: 'Cache read and cache write tokens today' },
-    { label: 'Burn', value: block?.burnPerHour != null ? `${usd(block.burnPerHour)}/h` : '—', note: block?.burnPerHour != null ? 'est.' : undefined, title: block ? `Estimated cost per hour in the current 5-hour block (est. ${usd(block.cost, block.costPartial)} so far)` : 'No activity in the current 5-hour block' },
+    { label: 'Burn', value: burn !== null ? `${usd(burn)}/h` : '—', note: burn !== null ? 'est.' : undefined, title: burn !== null ? `Estimated cost per hour, summed over each CLI's current 5-hour block. ${ESTIMATE}` : 'No CLI has an active 5-hour block' },
+    ...(limit ? [{ label: 'Limit', value: `${Math.round(limit.usedPercent ?? 0)}%`, note: `${agentShort(limit.agent)} ${limit.window}`, title: `${limits.map((line) => line.text).join('\n')}\nAs last reported by the CLI; it changes only when the CLI answers.`, tint: BUDGET_TEXT[limit.level] }] : []),
     { label: 'Running', value: usd(summary.cost, summary.costPartial), note: `est. · ${tokens(summary.tokens)}`, title: `Estimated cost and tokens of the ${summary.total} running session${summary.total === 1 ? '' : 's'} since they started` },
   ];
   const stats = narrow ? all.filter((stat) => stat.label === 'Today' || stat.label === 'Burn') : all;
   return (
     <div className={cx('flex shrink-0 items-stretch gap-2', !narrow && 'flex-wrap')}>
       <div className={cx(CARD, 'gap-0.5')}>
-        <div className="flex items-center gap-2.5">
+        <button
+          type="button"
+          className={cx('-mx-1.5 flex items-center gap-2.5 rounded-sm px-1.5 transition-colors duration-150', asks && 'cursor-pointer hover:bg-fg/6', needing && 'bg-phosphor/10 inset-ring inset-ring-phosphor/30')}
+          disabled={!asks}
+          aria-pressed={needing}
+          onClick={onNeeding}
+          title={asks ? (needing ? 'Show every session again' : 'Show only the sessions that need you (n jumps to the next one)') : undefined}
+        >
           <span className={cx('size-2.5 shrink-0 rounded-full', HEAD_TONE[head.tone][0])} />
           <b className={cx('text-base font-semibold whitespace-nowrap', HEAD_TONE[head.tone][1])}>{head.text}</b>
-        </div>
+        </button>
         {muted && <span className="flex items-center gap-1.5 text-2xs whitespace-nowrap text-muted" title="Notifications are paused. Resume them from the tray menu, the settings or the command palette."><Icon name="bell-off" size={12} />Notifications paused</span>}
       </div>
       {stats.map((stat) => (

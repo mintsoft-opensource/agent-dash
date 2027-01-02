@@ -4,7 +4,7 @@ import { forwardRef, useEffect, useRef } from 'react';
 import { agentLabel, agentShort } from '@/lib/agents';
 import { NO_COST, since, usd } from '@/lib/format';
 import { SORT_KEYS } from '@/lib/layout';
-import { errorWarning, statusLabel, statusTone, type AgentChip, type SortKey } from '@/lib/sessions';
+import { errorWarning, quietText, sessionLabel, sessionLamp, type AgentChip, type SortKey } from '@/lib/sessions';
 import type { Tapes } from '@/lib/tape';
 import type { Session } from '@/lib/types';
 import { ContextGauge } from './ContextGauge';
@@ -36,6 +36,8 @@ interface Props {
   compact: boolean;
   /** Take the whole column instead of leaving room for the list below. */
   fill: boolean;
+  /** Only the sessions that need the user are listed. */
+  needing: boolean;
   onSort: (key: SortKey) => void;
   onReverse: () => void;
   onFilter: (value: string) => void;
@@ -44,7 +46,7 @@ interface Props {
 }
 
 export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionList(
-  { sessions, total, tapes, now, sort, reverse, filter, chips, agent, selected, compact, fill, onSort, onReverse, onFilter, onAgent, onSelect },
+  { sessions, total, tapes, now, sort, reverse, filter, chips, agent, selected, compact, fill, needing, onSort, onReverse, onFilter, onAgent, onSelect },
   filterRef,
 ) {
   const list = useRef<HTMLUListElement>(null);
@@ -54,7 +56,7 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
   }, [selected]);
 
   return (
-    <Panel title={compact ? undefined : 'Sessions'} meta={filter || agent !== null ? `${sessions.length} of ${total}` : `${total} running`} className={cx('flex min-h-[92px] flex-col overflow-hidden', fill ? 'flex-1' : 'max-h-[62%] shrink-0', compact ? 'px-1.5 pt-2 pb-2' : 'px-3')}>
+    <Panel title={compact ? undefined : 'Sessions'} meta={filter || agent !== null || needing ? `${sessions.length} of ${total}` : `${total} running`} className={cx('flex min-h-[92px] flex-col overflow-hidden', fill ? 'flex-1' : 'max-h-[62%] shrink-0', compact ? 'px-1.5 pt-2 pb-2' : 'px-3')}>
       {!compact && (
         <div className="mb-2 grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5">
           <input
@@ -108,21 +110,23 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
         className="rounded-md outline-none focus-visible:ring-1 focus-visible:ring-phosphor/60 focus-visible:ring-inset min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:thin]"
       >
         {sessions.map((session) => {
-          const tone = statusTone(session.status);
+          const { tone, hollow } = sessionLamp(session);
+          const label = sessionLabel(session);
+          const quiet = quietText(session, now);
           const active = session.key === selected;
           const warning = errorWarning(session);
           const spans = tapes.get(session.key) ?? [];
-          const lampClass = lamp(tone, session.statusInferred);
-          const lampTitle = session.statusInferred ? INFERRED_TITLE : undefined;
-          const estimated = session.statusInferred ? `\n${INFERRED_TITLE}` : '';
-          const hint = `${agentLabel(session.agent)} · ${session.name} · ${statusLabel(session.status)} ${since(session.statusSince, now)}${estimated}${session.title ? `\n${session.title}` : ''}\n${session.cwd}`;
+          const lampClass = lamp(tone, hollow);
+          const lampTitle = quiet ?? (session.statusInferred ? INFERRED_TITLE : undefined);
+          const estimated = quiet ? `\n${quiet}` : session.statusInferred ? `\n${INFERRED_TITLE}` : '';
+          const hint = `${agentLabel(session.agent)} · ${session.name} · ${label.text} ${since(label.since, now)}${estimated}${session.title ? `\n${session.title}` : ''}\n${session.cwd}`;
           return (
             <li
               key={session.key}
               id={`session-${session.key}`}
               role="option"
               aria-selected={active}
-              className={cx('min-w-0 cursor-pointer overflow-hidden rounded-md pt-2 pb-2.5 transition-colors duration-150', compact ? 'px-1' : 'px-2.5', active ? 'bg-phosphor/10 inset-ring inset-ring-phosphor/30' : 'hover:bg-fg/5')}
+              className={cx('session-row min-w-0 cursor-pointer overflow-hidden rounded-md pt-2 pb-2.5 transition-colors duration-150', compact ? 'px-1' : 'px-2.5', active ? 'bg-phosphor/10 inset-ring inset-ring-phosphor/30' : 'hover:bg-fg/5')}
               onClick={() => onSelect(session.key)}
               title={hint}
             >
@@ -149,7 +153,7 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
                   </div>
                   <div className="mt-1 grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-2 pl-[15px] text-2xs">
                     <span className={cx('font-medium whitespace-nowrap', STATUS_TEXT[tone])}>
-                      {statusLabel(session.status)} <span className="num font-normal text-muted">{since(session.statusSince, now)}</span>
+                      {label.text} <span className="num font-normal text-muted">{since(label.since, now)}</span>
                     </span>
                     <span className="truncate text-muted">{session.title ?? ''}</span>
                     <span className="num whitespace-nowrap text-soft" title={session.cost === null ? NO_COST : 'Estimate at API prices'}>{usd(session.cost, session.costPartial)}</span>

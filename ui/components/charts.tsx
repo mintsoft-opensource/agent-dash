@@ -111,7 +111,7 @@ export function BarChart({ stacks, tip, ariaLabel, height = 120, max, peak, axis
             return (
               <div key={index} className={cx('flex min-w-0 items-end justify-center transition-colors duration-150', hover?.index === index && 'bg-fg/6')}>
                 {total > 0 && (
-                  <div className={cx('flex min-w-px flex-col-reverse overflow-hidden', dense ? 'w-full' : 'w-[72%] max-w-9 rounded-t-[4px]')} style={{ height: `max(2px, ${share * 100}%)` }}>
+                  <div className={cx('flex min-w-px flex-col-reverse overflow-hidden', dense ? 'w-full' : 'w-[72%] max-w-9 rounded-t-xs')} style={{ height: `max(2px, ${share * 100}%)` }}>
                     {stacks.map((stack, part) => ((stack.values[index] ?? 0) > 0 ? <i key={part} className={cx('block min-h-0', stack.className)} style={{ flex: `${stack.values[index]} 1 0` }} /> : null))}
                   </div>
                 )}
@@ -224,7 +224,7 @@ export function Heatmap({ rows, rowLabels, columnLabels, tip, ariaLabel, classNa
           ...row.map((value, column) => (
             <i
               key={`${rowIndex}-${column}`}
-              className={cx('block h-[14px] rounded-[3px]', value > 0 ? 'bg-data' : 'bg-fg/5', hover?.row === rowIndex && hover.column === column && 'outline outline-1 outline-offset-1 outline-fg/70')}
+              className={cx('block h-[14px] rounded-xs', value > 0 ? 'bg-data' : 'bg-fg/5', hover?.row === rowIndex && hover.column === column && 'outline outline-1 outline-offset-1 outline-fg/70')}
               style={value > 0 ? { opacity: 0.2 + 0.8 * (value / peak) } : undefined}
               onPointerEnter={() => setHover({ row: rowIndex, column })}
             />

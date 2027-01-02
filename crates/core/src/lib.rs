@@ -1,5 +1,6 @@
 mod config;
 mod extensions;
+pub mod limits;
 mod monitor;
 pub mod notify;
 mod open;

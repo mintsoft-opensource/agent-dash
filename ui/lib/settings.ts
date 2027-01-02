@@ -2,6 +2,8 @@ import type { AgentBudget } from './notify';
 import { readStored } from './storage';
 
 export type Theme = 'phosphor' | 'amber' | 'matrix';
+/** The shape of the interface: corners, type and how surfaces are set apart. Colours stay with `Theme` and `Accent`. */
+export type Style = 'classic' | 'terminal' | 'soft';
 export type Appearance = 'system' | 'light' | 'dark';
 export type Density = 'comfortable' | 'compact';
 /** `theme` keeps the theme's own selection colour. The presets stay away from the status colours. */
@@ -10,6 +12,7 @@ export type Language = 'en';
 
 export interface Settings {
   intervalMs: number;
+  style: Style;
   theme: Theme;
   appearance: Appearance;
   scanlines: boolean;
@@ -27,6 +30,12 @@ export interface Settings {
   notifyCost: boolean;
   /** Notify when today's or this month's estimated cost passes the budget's warning level or the budget. */
   notifyBudget: boolean;
+  /** Notify when a working session wrote nothing for `quietMinutes`. */
+  notifyQuiet: boolean;
+  /** Notify when a plan limit a CLI reports reaches the budget's warning level or is used up. */
+  notifyLimit: boolean;
+  /** Minutes without activity after which a working session counts as quiet. */
+  quietMinutes: number;
   /** Seconds a turn must have worked before "finished" is worth a notification. */
   minBusySec: number;
   errorStreak: number;
@@ -51,6 +60,12 @@ export interface Settings {
   systemStrip: boolean;
 }
 
+export const STYLES: Style[] = ['classic', 'terminal', 'soft'];
+export const STYLE_INFO: Record<Style, { label: string; hint: string }> = {
+  classic: { label: 'Classic', hint: 'Layered panels with thin borders' },
+  terminal: { label: 'Terminal', hint: 'Square frames, all monospace' },
+  soft: { label: 'Soft', hint: 'Rounded surfaces, system font' },
+};
 export const THEMES: Theme[] = ['phosphor', 'amber', 'matrix'];
 export const APPEARANCES: Appearance[] = ['system', 'light', 'dark'];
 export const DENSITIES: Density[] = ['comfortable', 'compact'];
@@ -59,6 +74,7 @@ export const LANGUAGES: Language[] = ['en'];
 export const INTERVALS = [1000, 2000, 5000, 10000];
 export const FONT_SCALES = [0.9, 1, 1.1, 1.25];
 export const MIN_BUSY_SECONDS = [10, 30, 60, 120, 300];
+export const QUIET_MINUTES = [2, 5, 10, 20];
 export const ERROR_STREAKS = [3, 5, 10];
 export const BUDGET_WARN_PERCENTS = [50, 75, 90];
 export const MAX_MONEY = 1_000_000;
@@ -72,6 +88,7 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export const DEFAULT_SETTINGS: Settings = {
   intervalMs: 2000,
+  style: 'classic',
   theme: 'phosphor',
   appearance: 'system',
   scanlines: false,
@@ -85,6 +102,9 @@ export const DEFAULT_SETTINGS: Settings = {
   notifyErrors: false,
   notifyCost: false,
   notifyBudget: true,
+  notifyQuiet: true,
+  notifyLimit: true,
+  quietMinutes: 5,
   minBusySec: 30,
   errorStreak: 3,
   costThreshold: 20,
@@ -130,6 +150,7 @@ export function sanitize(input: unknown): Settings {
   const time = (value: unknown, fallback: string) => (typeof value === 'string' && TIME.test(value) ? value : fallback);
   return {
     intervalMs: pick(raw.intervalMs, INTERVALS, base.intervalMs),
+    style: pick(raw.style, STYLES, base.style),
     theme: pick(raw.theme, THEMES, base.theme),
     appearance: pick(raw.appearance, APPEARANCES, base.appearance),
     scanlines: flag(raw.scanlines, base.scanlines),
@@ -143,6 +164,9 @@ export function sanitize(input: unknown): Settings {
     notifyErrors: flag(raw.notifyErrors, base.notifyErrors),
     notifyCost: flag(raw.notifyCost, base.notifyCost),
     notifyBudget: flag(raw.notifyBudget, base.notifyBudget),
+    notifyQuiet: flag(raw.notifyQuiet, base.notifyQuiet),
+    notifyLimit: flag(raw.notifyLimit, base.notifyLimit),
+    quietMinutes: pick(raw.quietMinutes, QUIET_MINUTES, base.quietMinutes),
     minBusySec: pick(raw.minBusySec, MIN_BUSY_SECONDS, base.minBusySec),
     errorStreak: pick(raw.errorStreak, ERROR_STREAKS, base.errorStreak),
     costThreshold: money(raw.costThreshold, base.costThreshold) || base.costThreshold,

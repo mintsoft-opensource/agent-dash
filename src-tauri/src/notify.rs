@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-use agent_dash_core::notify::{self, BudgetLine, Level, Notice, NotifyPrefs, Watcher};
+use agent_dash_core::notify::{self, BudgetLine, Level, LimitLine, Notice, NotifyPrefs, Watcher};
 use agent_dash_core::{Snapshot, providers};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -14,7 +14,7 @@ use tauri_plugin_notification::NotificationExt;
 
 use crate::shell::{self, ShellState};
 use crate::usage::UsageState;
-use crate::{lock, now_ms};
+use crate::{AppState, lock, now_ms};
 
 /// How often the budgets are checked against the usage index; it is read again every minute at most anyway.
 const BUDGET_EVERY: Duration = Duration::from_secs(30);
@@ -26,6 +26,8 @@ const REMEMBERED: usize = 64;
 pub struct BudgetStatus {
     pub lines: Vec<BudgetLine>,
     pub level: Option<Level>,
+    /// The plan limits the CLIs last reported.
+    pub limits: Vec<LimitLine>,
 }
 
 pub struct Notifier {
@@ -85,7 +87,9 @@ pub fn on_snapshot(app: &AppHandle, snapshot: &Snapshot) {
     if let Some(status) = check_budgets(app, &notifier, &prefs, false)
         && !indexing
     {
-        notices.extend(lock(&notifier.watcher).budgets(&status.lines, muted));
+        let mut watcher = lock(&notifier.watcher);
+        notices.extend(watcher.budgets(&status.lines, muted));
+        notices.extend(watcher.limits(&status.limits, muted));
     }
     let notices = notify::wanted(notices, &prefs);
     if notices.is_empty() || muted {
@@ -107,11 +111,13 @@ fn check_budgets(app: &AppHandle, notifier: &Notifier, prefs: &NotifyPrefs, forc
     }
     let usage = app.try_state::<UsageState>()?;
     let overview = usage.overview()?;
-    let (day, _) = notify::local_clock(now_ms());
+    let now = now_ms();
+    let (day, _) = notify::local_clock(now);
     let lines = notify::budget_lines(&overview, prefs, &day);
     let status = BudgetStatus {
         level: (!lines.is_empty()).then(|| notify::worst_level(&lines)),
         lines,
+        limits: notify::limit_lines(&overview.limits, prefs, now),
     };
     let mut budget = lock(&notifier.budget);
     let changed = budget.1 != status;
@@ -145,6 +151,7 @@ pub async fn set_notify_prefs(app: AppHandle, prefs: NotifyPrefs) -> Result<Noti
         // In use right away; kept for the next start only if prefs.json can be written.
         let changed = *lock(&notifier.prefs) != prefs;
         *lock(&notifier.prefs) = prefs.clone();
+        lock(&app.state::<AppState>()).set_quiet_minutes(prefs.quiet_minutes);
         if changed {
             check_budgets(&app, &notifier, &prefs, true);
         }

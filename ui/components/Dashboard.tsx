@@ -9,8 +9,8 @@ import { DETAIL_TABS, DETAIL_TAB_LABEL, LIST_DEFAULT, LIST_MAX, LIST_MIN, TABS, 
 import { AgentLink, copyText, isTauri, type LinkState } from '@/lib/link';
 import { budgetTitle, notifyPrefs } from '@/lib/notify';
 import type { Command } from '@/lib/palette';
-import { activeAgent, agentChips, arrange, byAgent, pickSession, statusLabel, statusTone, summarize, type SortKey } from '@/lib/sessions';
-import { getServerSettings, getSettings, subscribeSettings, updateSettings } from '@/lib/settings';
+import { activeAgent, agentChips, arrange, byAgent, needsYou, nextNeedingYou, pickSession, sessionLabel, summarize, type SortKey } from '@/lib/sessions';
+import { STYLES, STYLE_INFO, getServerSettings, getSettings, subscribeSettings, updateSettings } from '@/lib/settings';
 import type { EndedDetail, OpenTarget, Session } from '@/lib/types';
 import type { UsageOverview } from '@/lib/usage';
 import { CommandPalette } from './CommandPalette';
@@ -121,6 +121,8 @@ export function Dashboard() {
   const [dialog, setDialog] = useState<'settings' | 'palette' | 'help' | null>(null);
   const [settingsStart, setSettingsStart] = useState<SettingsSection>('general');
   const [filter, setFilter] = useState('');
+  /** The list shows only the sessions that need the user. Not kept: an empty list at the next start would puzzle. */
+  const [needing, setNeeding] = useState(false);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [overview, setOverview] = useState<UsageOverview | null>(null);
   const [uses, setUses] = useState<ExtensionUse[] | null>(null);
@@ -157,13 +159,14 @@ export function Dashboard() {
 
   useEffect(() => {
     const root = document.documentElement;
+    root.dataset.style = settings.style;
     root.dataset.theme = settings.theme;
     root.dataset.mode = colorMode;
     root.dataset.density = settings.density;
     root.dataset.accent = settings.accent;
     root.dataset.motion = settings.reduceMotion || systemReducedMotion ? 'reduce' : 'full';
     root.classList.toggle('no-scan', !settings.scanlines);
-  }, [settings.theme, settings.scanlines, settings.density, settings.accent, settings.reduceMotion, systemReducedMotion, colorMode]);
+  }, [settings.style, settings.theme, settings.scanlines, settings.density, settings.accent, settings.reduceMotion, systemReducedMotion, colorMode]);
 
   useEffect(() => {
     void link?.setZoom(settings.fontScale).catch(() => {});
@@ -183,8 +186,9 @@ export function Dashboard() {
   const now = snapshot?.at ?? 0;
   const chips = useMemo(() => agentChips(snapshot?.providers ?? [], all.length), [snapshot, all.length]);
   const agent = activeAgent(agentFilter, chips);
-  const rows = useMemo(() => arrange(byAgent(all, agent), filter, sort, reverse), [all, agent, filter, sort, reverse]);
+  const rows = useMemo(() => arrange(byAgent(all, agent), filter, sort, reverse, needing), [all, agent, filter, sort, reverse, needing]);
   const summary = useMemo(() => summarize(all), [all]);
+  const anyNeeding = summary.waiting + summary.quiet > 0;
   const running = all.find((session) => session.key === selected) ?? null;
   /** The running session the detail pane shows; null while it shows an ended one. */
   const current = ended ? null : running;
@@ -197,6 +201,11 @@ export function Dashboard() {
   useEffect(() => {
     if (snapshot && agentFilter !== null && agent === null) updateLayout({ agentFilter: null });
   }, [snapshot, agentFilter, agent]);
+
+  // Nobody needs the user any more: back to every session.
+  useEffect(() => {
+    if (needing && !anyNeeding) setNeeding(false);
+  }, [needing, anyNeeding]);
 
   // Nothing selected, or the selected session ended: show the first one that needs input, else the latest active one.
   useEffect(() => {
@@ -267,6 +276,14 @@ export function Dashboard() {
     [select],
   );
 
+  /** Selects the next session that needs the user: of the listed ones, else one the filters hide. */
+  const jumpToNeeding = useCallback(() => {
+    const next = nextNeedingYou(rows, selected) ?? nextNeedingYou(all, selected);
+    if (!next) return;
+    setEnded(null);
+    updateLayout({ tab: 'sessions', selected: next });
+  }, [rows, all, selected]);
+
   /** Reads an ended session from Recent into the detail pane. */
   const openEnded = useCallback(
     (key: string) => {
@@ -312,19 +329,19 @@ export function Dashboard() {
   const pausedUntil = state?.pausedUntil ?? 0;
   const paused = pausedUntil > (now || Date.now());
   const commands = useMemo<Command[]>(() => {
-    const waiting = (session: Session) => statusTone(session.status) === 'waiting';
-    const list: Command[] = [...all.filter(waiting), ...all.filter((session) => !waiting(session))].map((session) => ({
+    const list: Command[] = [...all.filter(needsYou), ...all.filter((session) => !needsYou(session))].map((session) => ({
       id: `session-${session.key}`,
       group: 'Session',
       label: `${session.name}${session.title ? ` — ${session.title}` : ''}`,
-      hint: statusLabel(session.status),
-      urgent: waiting(session),
+      hint: sessionLabel(session).text,
+      urgent: needsYou(session),
       keywords: `${session.cwd} ${session.branch ?? ''} ${session.model ?? ''} ${session.agent} ${agentLabel(session.agent)}`,
       run: () => {
         setEnded(null);
         updateLayout({ tab: 'sessions', selected: session.key });
       },
     }));
+    if (anyNeeding) list.push({ id: 'next-needing', group: 'Go to', label: 'Next session that needs you', hint: 'n', keywords: 'waiting input approval quiet attention', run: jumpToNeeding });
     TABS.forEach((item, index) => list.push({ id: `tab-${item}`, group: 'Go to', label: TAB_LABEL[item], hint: String(index + 1), run: () => setTab(item) }));
     if (shown) {
       DETAIL_TABS.forEach((item, index) =>
@@ -344,13 +361,14 @@ export function Dashboard() {
     list.push(
       { id: 'settings', group: 'Action', label: 'Open settings', hint: ',', keywords: 'preferences theme notifications', run: () => setDialog('settings') },
       { id: 'mode', group: 'Action', label: `Switch to ${colorMode === 'dark' ? 'light' : 'dark'} mode`, keywords: 'appearance theme', run: () => updateSettings({ appearance: colorMode === 'dark' ? 'light' : 'dark' }) },
+      ...STYLES.filter((style) => style !== settings.style).map((style): Command => ({ id: `style-${style}`, group: 'Action', label: `Use the ${STYLE_INFO[style].label} style`, keywords: 'design look appearance theme', run: () => updateSettings({ style }) })),
       { id: 'usage-refresh', group: 'Action', label: 'Read new usage into the index now', keywords: 'refresh usage cost tokens', run: () => void link?.usage.refresh().then(() => push({ ok: true, message: 'Usage index is reading new transcript data.' }), (reason) => push({ ok: false, message: String(reason) })) },
       { id: 'pause', group: 'Action', label: paused ? 'Resume notifications' : 'Pause notifications for 1 hour', keywords: 'mute quiet silence', run: () => void link?.pauseNotifications(paused ? 0 : 60).then((until) => push({ ok: true, message: until ? 'Notifications are paused for an hour.' : 'Notifications are on again.' }), (reason) => push({ ok: false, message: String(reason) })) },
       { id: 'events', group: 'Action', label: `${collapsed.includes('events') ? 'Show' : 'Fold'} the events log`, keywords: 'log history', run: () => toggle('events') },
       { id: 'help', group: 'Action', label: 'Show keyboard shortcuts', hint: '?', keywords: 'help keys', run: () => setDialog('help') },
     );
     return list;
-  }, [all, current, shown, colorMode, collapsed, paused, link, copy, openIn, push, setTab, toggle]);
+  }, [all, anyNeeding, current, shown, colorMode, settings.style, collapsed, paused, link, copy, jumpToNeeding, openIn, push, setTab, toggle]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -386,6 +404,7 @@ export function Dashboard() {
       const index = ['1', '2', '3', '4'].indexOf(key);
       if (index >= 0) setTab(TABS[index]);
       else if (key === ',') setDialog('settings');
+      else if (key === 'n') jumpToNeeding();
       else if (key === '/') {
         event.preventDefault();
         (tab === 'extensions' ? extensionFilterRef : filterRef).current?.focus();
@@ -403,7 +422,7 @@ export function Dashboard() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dialog, tab, rows, selected, current, shown, ended, link, push, copyResume, openIn, pick, setTab, setDetailTab]);
+  }, [dialog, tab, rows, selected, current, shown, ended, link, push, copyResume, jumpToNeeding, openIn, pick, setTab, setDetailTab]);
 
   const status = state?.status ?? 'connecting';
   const ready = snapshot && snapshot.found && link && state;
@@ -490,7 +509,7 @@ export function Dashboard() {
 
       {ready && tab === 'sessions' && (
         <main className={MAIN}>
-          <StatusStrip summary={summary} overview={overview} system={settings.systemSampling && settings.systemStrip ? state.system : null} budgetTone={state.budget?.level ?? 'ok'} budgetTitle={budgetTitle(state.budget)} muted={paused ? 'paused' : null} failed={overviewError} narrow={narrow} />
+          <StatusStrip summary={summary} overview={overview} system={settings.systemSampling && settings.systemStrip ? state.system : null} budgetTone={state.budget?.level ?? 'ok'} budgetTitle={budgetTitle(state.budget)} muted={paused ? 'paused' : null} failed={overviewError} narrow={narrow} limits={state.budget?.limits} needing={needing} onNeeding={() => setNeeding(!needing)} />
           <div className="flex min-h-0 flex-1">
             <aside className="flex min-h-0 min-w-0 shrink-0 flex-col gap-3 overflow-hidden" style={{ width: listWidth }} aria-label="Sessions">
               <SessionList
@@ -507,6 +526,7 @@ export function Dashboard() {
                 selected={ended ? null : selected}
                 compact={narrow}
                 fill={narrow || recentFolded}
+                needing={needing}
                 onSort={(key: SortKey) => updateLayout({ sort: key })}
                 onReverse={() => updateLayout({ reverse: !reverse })}
                 onFilter={setFilter}
@@ -605,7 +625,7 @@ export function Dashboard() {
       {ready && tab === 'usage' && (
         <main className={MAIN}>
           <ErrorBoundary name="The usage view">
-            <UsageView api={link.usage} onToast={push} onCopy={(text, label) => void copy(text, label)} />
+            <UsageView api={link.usage} limits={state.budget?.limits ?? []} onToast={push} onCopy={(text, label) => void copy(text, label)} />
           </ErrorBoundary>
         </main>
       )}
@@ -623,6 +643,7 @@ export function Dashboard() {
         <span className="flex shrink-0 items-center gap-3.5 max-[900px]:hidden">
           <span><Kbd>1</Kbd>–<Kbd>4</Kbd> views</span>
           <span><Kbd>↑</Kbd> <Kbd>↓</Kbd> select</span>
+          <span><Kbd>n</Kbd> needs you</span>
           <span><Kbd>c</Kbd> copy resume</span>
           <span><Kbd>t</Kbd> terminal</span>
           <span><Kbd>o</Kbd> folder</span>

@@ -7,6 +7,9 @@
 //! background daemon (`codex app-server`, seen with 0.173 on macOS) is no such process: it stays for weeks.
 //! Newer versions also write a `token_usage_record` per response. Its running total is that of the `token_count` next to
 //! it (0.154 to 0.166, compared on macOS), so it is not read: counting both would count twice.
+//! The `token_count` records also carry the plan limits (`rate_limits`: percent used, window length, reset time; the reset
+//! time of one window wobbles by seconds between records). Seen on macOS: one weekly window. The second window and
+//! `rate_limit_reached_type` are known from upstream `codex-rs/protocol/src/protocol.rs` only.
 //! Whether Codex waits for an approval is not in the rollout, so the status is `busy` or `idle`, and inferred.
 
 use std::collections::{HashMap, HashSet};
@@ -22,6 +25,7 @@ use super::common::{JsonlReader, LineParser, dirs_in, file_stamp, files_in, firs
 use super::process::{START_SLACK_MS, match_sessions};
 use super::{Archived, Candidate, Live, Proc, ProcessTable, Provider, Reader, Source, match_running, tool_dir};
 use crate::extensions::{self, Extension, Kind, Scope};
+use crate::limits::{LimitReport, LimitWindow, keep_latest};
 use crate::pricing::{Usage, tiered_model};
 use crate::transcript::{Stats, lenient, summarize_input};
 
@@ -72,6 +76,8 @@ struct Payload {
     // event_msg
     #[serde(default, deserialize_with = "lenient")]
     info: Option<TokenInfo>,
+    #[serde(default, deserialize_with = "lenient")]
+    rate_limits: Option<RateLimits>,
     #[serde(default, deserialize_with = "lenient")]
     duration_ms: Option<u64>,
     #[serde(default, deserialize_with = "lenient")]
@@ -129,6 +135,52 @@ impl TokenUsage {
             cache_read: self.cached_input_tokens.min(self.input_tokens),
             ..Usage::default()
         }
+    }
+}
+
+/// `RateLimitSnapshot` of upstream `codex-rs/protocol/src/protocol.rs`. The plan's name and the credits next to these
+/// say something about the account and are not read.
+#[derive(Deserialize)]
+struct RateLimits {
+    #[serde(default, deserialize_with = "lenient")]
+    limit_id: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    limit_name: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    primary: Option<RateWindow>,
+    #[serde(default, deserialize_with = "lenient")]
+    secondary: Option<RateWindow>,
+    #[serde(default, deserialize_with = "lenient")]
+    rate_limit_reached_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RateWindow {
+    used_percent: f64,
+    #[serde(default, deserialize_with = "lenient")]
+    window_minutes: Option<u32>,
+    /// Unix seconds.
+    #[serde(default, deserialize_with = "lenient")]
+    resets_at: Option<u64>,
+}
+
+impl RateLimits {
+    /// `None` when neither window says anything.
+    fn report(self, at: u64) -> Option<LimitReport> {
+        let window = |window: RateWindow| LimitWindow {
+            used_percent: window.used_percent.max(0.0),
+            window_minutes: window.window_minutes.filter(|minutes| *minutes > 0),
+            resets_at: window.resets_at.map(|seconds| seconds.saturating_mul(1000)),
+        };
+        let (primary, secondary) = (self.primary.map(window), self.secondary.map(window));
+        (primary.is_some() || secondary.is_some()).then(|| LimitReport {
+            id: self.limit_id.filter(|id| !id.is_empty()).unwrap_or_else(|| ID.to_string()),
+            name: self.limit_name.filter(|name| !name.is_empty()),
+            at,
+            primary,
+            secondary,
+            reached: self.rate_limit_reached_type.is_some(),
+        })
     }
 }
 
@@ -191,6 +243,9 @@ impl LineParser for CodexParser {
                 sink.set_status("idle", at);
             }
             ("event_msg", "token_count") => {
+                if let Some(report) = payload.rate_limits.zip(at).and_then(|(limits, at)| limits.report(at)) {
+                    keep_latest(&mut sink.limits, report);
+                }
                 // Some `token_count` records only carry rate limits: `info` is null.
                 let Some(info) = payload.info else { return };
                 let model = self.model.as_deref().unwrap_or("unknown");
@@ -985,5 +1040,46 @@ mod tests {
             (600, 1, Some("/tmp/demo"))
         );
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn keeps_the_latest_plan_limits() {
+        let line = |at: &str, limits: &str| {
+            format!(r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"token_count","info":null,"rate_limits":{limits}}}}}"#)
+        };
+        let text = [
+            line(
+                "2026-12-05T09:00:00Z",
+                r#"{"limit_id":"codex","limit_name":null,"primary":{"used_percent":3.5,"window_minutes":10080,"resets_at":1796800000},"secondary":null,"credits":{"balance":"9"},"plan_type":"x","rate_limit_reached_type":null}"#,
+            ),
+            line(
+                "2026-12-05T09:10:00Z",
+                r#"{"limit_id":"codex","primary":{"used_percent":120.0,"window_minutes":300,"resets_at":1796800009},"secondary":{"used_percent":8,"window_minutes":10080,"resets_at":null},"rate_limit_reached_type":"rate_limit_reached"}"#,
+            ),
+            line("2026-12-05T09:05:00Z", r#"{"limit_id":"codex","primary":{"used_percent":1.0}}"#),
+            line("2026-12-05T09:11:00Z", r#"{"limit_id":"codex","primary":null}"#),
+            line("2026-12-05T09:12:00Z", r#"{"limit_id":"codex","primary":{"used_percent":"odd"}}"#),
+            r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":77.0}}}}"#.to_string(),
+        ]
+        .join("\n");
+        let stats = parse(&(text + "\n"));
+        assert_eq!(stats.limits.len(), 1);
+        let limit = &stats.limits[0];
+        assert_eq!((limit.id.as_str(), limit.at), ("codex", iso_ms("2026-12-05T09:10:00Z").unwrap()));
+        assert!(limit.reached);
+        let primary = limit.primary.unwrap();
+        assert_eq!(
+            (primary.used_percent, primary.window_minutes, primary.resets_at),
+            (120.0, Some(300), Some(1_796_800_009_000))
+        );
+        assert_eq!(limit.secondary.unwrap().used_percent, 8.0);
+    }
+
+    #[test]
+    fn reads_limits_next_to_token_totals() {
+        let more = r#"{"timestamp":"2026-12-05T09:20:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":400,"output_tokens":60}},"rate_limits":{"primary":{"used_percent":12.0,"window_minutes":10080,"resets_at":1796800000}}}}"#;
+        let stats = parse(&(rollout() + more + "\n"));
+        assert_eq!(stats.usage().output, 60);
+        assert_eq!(stats.limits[0].id, "codex", "a record without an id is the main limit");
     }
 }

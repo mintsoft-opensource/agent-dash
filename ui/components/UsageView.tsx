@@ -2,15 +2,16 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { agentLabel } from '@/lib/agents';
-import { NO_COST, clockTime, resumeTitle, shortModel, shortPath, since, tokens, totalTokens, usd } from '@/lib/format';
+import { NO_COST, clockTime, dayTime, resumeTitle, shortModel, shortPath, since, tokens, totalTokens, usd } from '@/lib/format';
 import { getLayout, updateLayout } from '@/lib/layout';
+import type { LimitLine } from '@/lib/notify';
 import type { Usage } from '@/lib/types';
 import {
   activeFilters, toggleFilter, type FilterKind, type UsageFilters,
   ESTIMATE_NOTE, METRICS, changeText, rangeDays, PRESETS, WEEKDAYS, allowedGroups, blockState, buildQuery, cacheHitRatio, cacheTokens, folderName, formatMetric, freshTokens, splitProject,
   heatmapPeak, hourLabels, hourMinute, localDay, parseDay, passFinished, pollDelay, presetRange, progressFraction, progressLabel, rankGroups, seriesAxis,
   seriesPeak, seriesStacks, shortId, topSessions, validateRange,
-  type Block, type ExportFormat, type Group, type GroupBy, type Metric, type Preset, type StackPart, type Totals, type UsageApi, type UsageOverview,
+  type AgentBlock, type ExportFormat, type Group, type GroupBy, type Metric, type Preset, type StackPart, type Totals, type UsageApi, type UsageOverview,
   type UsageProgress, type UsageReport,
 } from '@/lib/usage';
 import { BarChart, Heatmap } from './charts';
@@ -33,11 +34,13 @@ const FILTER_NAME: Record<FilterKind, (name: string) => string> = { agent: agent
 
 interface Props {
   api: UsageApi;
+  /** The plan limits the CLIs last reported. */
+  limits: LimitLine[];
   onToast: (toast: { ok: boolean; message: string }) => void;
   onCopy: (text: string, label: string) => void;
 }
 
-export function UsageView({ api, onToast, onCopy }: Props) {
+export function UsageView({ api, limits, onToast, onCopy }: Props) {
   const [today, setToday] = useState(() => localDay(new Date()));
   const [now, setNow] = useState(() => Date.now());
   const [preset, setPreset] = useState<Preset>(() => getLayout().usagePreset);
@@ -259,7 +262,11 @@ export function UsageView({ api, onToast, onCopy }: Props) {
             <TotalsTile label="Today" totals={overview.today} partial={partial} />
             <TotalsTile label="Last 7 days" totals={overview.week} partial={partial} />
             <TotalsTile label="Last 30 days" totals={overview.month} partial={partial} />
-            <BlockTile block={overview.block} now={now} partial={partial} />
+            {limits.length === 0 && overview.blocks.length < 2 ? (
+              <BlockTile block={overview.blocks[0] ?? null} now={now} partial={partial} />
+            ) : (
+              <LimitsTile limits={limits} blocks={overview.blocks} now={now} partial={partial} />
+            )}
           </div>
 
           <Panel
@@ -430,12 +437,72 @@ function TotalsTile({ label, totals, partial }: { label: string; totals: Totals;
   );
 }
 
-function BlockTile({ block, now, partial }: { block: Block | null; now: number; partial: boolean }) {
+const LEVEL_TEXT = { ok: '', warn: 'text-amber', crit: 'text-red' } as const;
+/** Blocks shown in the tile; the rest is in its tooltip. */
+const MAX_BLOCKS = 3;
+
+/** One line of the limits tile: what it is and its number, a bar, and when it ends. */
+function LimitRow({ name, value, valueClass, bar, note, title }: { name: string; value: string; valueClass?: string; bar: ReactNode; note: string; title: string }) {
+  return (
+    <li className="min-w-0" title={title}>
+      <p className="flex items-baseline justify-between gap-2 text-xs">
+        <span className="min-w-0 truncate text-soft">{name}</span>
+        <span className={cx('num shrink-0 text-sm', valueClass)}>{value}</span>
+      </p>
+      {bar}
+      <p className="mt-0.5 truncate text-2xs text-muted tabular-nums">{note}</p>
+    </li>
+  );
+}
+
+/** What each CLI has left: the limits a CLI reports itself, then the estimated 5-hour block of every CLI in use. */
+function LimitsTile({ limits, blocks, now, partial }: { limits: LimitLine[]; blocks: AgentBlock[]; now: number; partial: boolean }) {
+  const active = blocks.filter((block) => blockState(block, now).active);
+  const hidden = active.slice(MAX_BLOCKS);
+  return (
+    <div className={HERO}>
+      <p className="flex items-baseline justify-between gap-2">
+        <span className={caption}>Limits and 5-hour blocks</span>
+        <PartialTag show={partial} />
+      </p>
+      <ul className="mt-1.5 grid gap-2">
+        {limits.map((line) => (
+          <LimitRow
+            key={`${line.agent}:${line.id}:${line.slot}`}
+            name={line.label}
+            value={line.usedPercent === null ? '—' : `${Math.round(line.usedPercent)}%`}
+            valueClass={LEVEL_TEXT[line.level]}
+            bar={<Bar value={line.usedPercent ?? 0} tone={line.level} className="mt-1" />}
+            note={line.usedPercent === null ? 'reset since the last report' : line.resetsAt === null ? 'used' : `used · resets ${dayTime(line.resetsAt)}`}
+            title={`${line.text}\nReported by ${agentLabel(line.agent)} ${since(line.reportedAt, now)} ago. It changes only when ${agentLabel(line.agent)} answers.`}
+          />
+        ))}
+        {active.slice(0, MAX_BLOCKS).map((block) => {
+          const state = blockState(block, now);
+          return (
+            <LimitRow
+              key={block.agent}
+              name={`${agentLabel(block.agent)} 5-hour block`}
+              value={`est. ${usd(block.cost, block.costPartial)}`}
+              bar={<Bar value={state.fraction * 100} className="mt-1" />}
+              note={`${state.range}${block.burnPerHour === null ? '' : ` · ${usd(block.burnPerHour, block.costPartial)}/h`} · ${state.left} left`}
+              title={`A 5-hour window that starts with the CLI's first message after its previous window ended; the bar is the time that passed.\nProjected est. ${usd(block.projected, block.costPartial)} at its end.\n${ESTIMATE_NOTE}`}
+            />
+          );
+        })}
+      </ul>
+      {active.length === 0 && <p className="mt-2 text-xs text-muted">No active 5-hour block</p>}
+      {hidden.length > 0 && <p className="mt-1.5 text-2xs text-muted" title={hidden.map((block) => `${agentLabel(block.agent)}: est. ${usd(block.cost, block.costPartial)}`).join('\n')}>+{hidden.length} more</p>}
+    </div>
+  );
+}
+
+function BlockTile({ block, now, partial }: { block: AgentBlock | null; now: number; partial: boolean }) {
   const state = blockState(block, now);
   return (
     <div className={HERO} title={`A 5-hour window that starts with the first message after the previous window ended.\n${ESTIMATE_NOTE}`}>
       <p className="flex items-baseline justify-between gap-2">
-        <span className={caption}>Current 5-hour block</span>
+        <span className={caption}>{block ? `${agentLabel(block.agent)} 5-hour block` : 'Current 5-hour block'}</span>
         <PartialTag show={partial} />
       </p>
       {block && state.active ? (

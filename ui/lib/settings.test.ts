@@ -10,7 +10,7 @@ const session = (id: string, patch: Partial<Session> = {}): Session => ({
   agent: 'claude', key: `claude:${id}`, pid: 100, sessionId: id, name: id, title: null, cwd: `/home/u/${id}`, branch: null, status: 'idle', statusInferred: false, statusSince: null,
   startedAt: 0, version: '2.1.0', kind: 'interactive', entrypoint: 'cli', model: 'claude-opus-5-5', usage: usage(), cost: null,
   costPartial: false, contextTokens: null, contextWindow: 200_000, lastActivity: null, prompts: 0, tools: 0, toolErrors: 0, errorStreak: 0, subagents: 0, subagentUsage: usage(), subagentCost: null, subagentCostPartial: false,
-  permissionMode: null, effort: null, awaySummary: null, lastPrompt: null, transcript: true, resumeCommand: `claude --resume ${id}`, ...patch,
+  permissionMode: null, effort: null, awaySummary: null, lastPrompt: null, transcript: true, resumeCommand: `claude --resume ${id}`, attention: null, quietSince: null, runningTool: null, ...patch,
 });
 
 /** A `localStorage` stand-in backed by a map. */
@@ -82,7 +82,7 @@ describe('notification settings for Rust', () => {
   it('hands over exactly what Rust decides with', () => {
     const prefs = notifyPrefs({ ...DEFAULT_SETTINGS, notifyErrors: true, agentBudgets: { codex: { daily: 1, monthly: 0 } } });
     expect(Object.keys(prefs).sort()).toEqual(
-      ['agentBudgets', 'budgetDaily', 'budgetMonthly', 'budgetWarnPercent', 'costThreshold', 'errorStreak', 'minBusySec', 'notifyBudget', 'notifyCost', 'notifyErrors', 'notifyFinished', 'notifyWaiting', 'quietFrom', 'quietHours', 'quietTo'],
+      ['agentBudgets', 'budgetDaily', 'budgetMonthly', 'budgetWarnPercent', 'costThreshold', 'errorStreak', 'minBusySec', 'notifyBudget', 'notifyCost', 'notifyErrors', 'notifyFinished', 'notifyLimit', 'notifyQuiet', 'notifyWaiting', 'quietFrom', 'quietHours', 'quietMinutes', 'quietTo'],
     );
     expect(prefs.notifyErrors).toBe(true);
     expect(prefs.agentBudgets).toEqual({ codex: { daily: 1, monthly: 0 } });
@@ -91,8 +91,8 @@ describe('notification settings for Rust', () => {
   it('writes the budget tooltip from what Rust measured', () => {
     const line = { agent: null, period: 'today' as const, key: '2026-12-24', spent: 8, limit: 10, ratio: 0.8, level: 'warn' as const, text: "Today's est. $8.00 of $10.00 budget (80%)" };
     expect(budgetTitle(null)).toBeUndefined();
-    expect(budgetTitle({ lines: [], level: null })).toBeUndefined();
-    expect(budgetTitle({ lines: [line, { ...line, agent: 'codex', text: 'Codex CLI: x' }], level: 'warn' })).toBe("Today's est. $8.00 of $10.00 budget (80%) · Codex CLI: x. Estimate at API prices.");
+    expect(budgetTitle({ lines: [], level: null, limits: [] })).toBeUndefined();
+    expect(budgetTitle({ lines: [line, { ...line, agent: 'codex', text: 'Codex CLI: x' }], level: 'warn', limits: [] })).toBe("Today's est. $8.00 of $10.00 budget (80%) · Codex CLI: x. Estimate at API prices.");
   });
 });
 

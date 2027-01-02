@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::limits::LimitReport;
 use crate::pricing::{Usage, base_model, cost_usd};
 
 pub const MAX_EVENTS: usize = 400;
@@ -299,6 +300,8 @@ pub struct Stats {
     pub(crate) compaction_count: u32,
     /// The latest [`MAX_FAILURES`] failed tool calls, oldest first.
     pub(crate) failures: VecDeque<Failure>,
+    /// The plan limits the tool wrote down, newest first.
+    pub limits: Vec<LimitReport>,
 }
 
 impl Stats {
@@ -381,6 +384,11 @@ impl Stats {
         if owner == MAIN {
             self.last_activity = Some(self.last_activity.map_or(at, |last| last.max(at)));
         }
+    }
+
+    /// The latest activity of any file of the session: a session whose subagent works writes nothing itself.
+    pub fn latest_activity(&self) -> Option<u64> {
+        self.accounts.values().filter_map(|account| account.last_activity).max()
     }
 
     /// Notes activity of the session at `at`.

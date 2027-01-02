@@ -15,6 +15,12 @@ export function since(from: number | null, now: number): string {
   return from && from > 0 ? duration((now - from) / 1000) : '—';
 }
 
+/** "Tue 09:12", local time. */
+export function dayTime(unixMillis: number): string {
+  const date = new Date(unixMillis);
+  return `${date.toLocaleDateString('en-US', { weekday: 'short' })} ${date.toTimeString().slice(0, 5)}`;
+}
+
 /** `text` with its first letter in upper case: labels are written in sentence case. */
 export function sentence(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);

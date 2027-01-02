@@ -304,6 +304,7 @@ pub fn run() {
                 let mut monitor = lock(&state);
                 *monitor = Monitor::new(config.clone());
                 monitor.set_disabled(disabled.clone());
+                monitor.set_quiet_minutes(shell.prefs().notify.quiet_minutes);
             }
             // A desktop without a tray (some Linux sessions) still gets the window.
             let _ = shell::build_tray(&handle, &shell);
