@@ -126,7 +126,7 @@ export const SessionList = forwardRef<HTMLInputElement, Props>(function SessionL
               id={`session-${session.key}`}
               role="option"
               aria-selected={active}
-              className={cx('min-w-0 cursor-pointer overflow-hidden rounded-md pt-2 pb-2.5 transition-colors duration-150', compact ? 'px-1' : 'px-2.5', active ? 'bg-phosphor/10 inset-ring inset-ring-phosphor/30' : 'hover:bg-fg/5')}
+              className={cx('session-row min-w-0 cursor-pointer overflow-hidden rounded-md pt-2 pb-2.5 transition-colors duration-150', compact ? 'px-1' : 'px-2.5', active ? 'bg-phosphor/10 inset-ring inset-ring-phosphor/30' : 'hover:bg-fg/5')}
               onClick={() => onSelect(session.key)}
               title={hint}
             >

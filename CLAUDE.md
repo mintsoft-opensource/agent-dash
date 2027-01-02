@@ -36,6 +36,7 @@
 | `ui/components/SessionList.tsx`·`RecentList.tsx` | 왼쪽 목록(폭 조절·저장, 에이전트 glyph와 필터 칩: 이 컴퓨터에서 찾은 도구만), 그 아래 끝난 세션 |
 | `ui/components/SessionDetail.tsx`·`SessionTabs.tsx` | 오른쪽 상세: 고정 헤더 + 탭 6개(Activity / Tokens / Cost / Subagents / Tools & files / System) |
 | `ui/app/globals.css` | 디자인 토큰 한 곳: 글꼴, type scale, radius, 테마·accent·light 모드 색, `num`·`micro` utility, `.panel`·`.card`·`.pop`·`.skeleton` |
+| `ui/components/StylePicker.tsx` | 설정의 스타일 고르기: 스타일마다 작은 그림 하나(그림의 모양은 지금 켜진 스타일을 따르지 않게 고정) |
 | `ui/components/ui.tsx` | 공용 부품: `button(variant, size)`, `iconButton`, `Segmented`, `Switch`, `Panel`, `Dialog`, `Skeleton`, `dataTable`·`dataHead`·`dataRow`, `caption` |
 | `ui/components/PriceTable.tsx` | 설정의 단가표: 행별 편집, 모델 추가, 되돌리기. 입력 검증은 `ui/lib/prices.ts`, 최종 검증은 Rust |
 | `ui/components/Tooltip.tsx` | `TooltipLayer`: `title` 속성을 350ms 지연 tooltip 카드로 바꾼다. Dashboard에 한 번만 둔다 |
@@ -101,6 +102,7 @@ npx tauri build
 - 색: 파랑은 선택·live, amber는 needs-input 전용(속이 빈 amber는 조용해진 세션: 기다린다고 추정), working은 `--work`, 빨강은 실패·한계. 좁은 패널은 가로 스크롤을 만들지 않는다(`min-w-0` + 고정 grid + 말줄임, 경로는 `MiddleEllipsis`).
 - 글자: 라벨·탭·버튼·제목·문장은 sans(Inter) + sentence case. 독립 수치·id·경로·코드·타임라인만 mono(`num` 또는 `font-mono`), 문장 속 숫자는 sans + `tabular-nums`. 대문자는 `micro`(= `caption`)와 표 헤더 `dataHead`뿐이다. 글자 크기는 `text-2xs`(11)부터 `text-2xl`(32)까지의 scale만 쓰고 `text-[13px]` 같은 임의 값을 만들지 않는다.
 - 면: `bg` 위에 `.panel`, 그 안에 `.card`, 떠 있는 것은 `.pop`. 상자 테두리를 더하지 말고 여백과 면으로 묶는다. glow는 헤더 live lamp 하나뿐이다. 데이터 마크는 `text-data`/`bg-data`(파랑은 선택·live·primary 전용).
+- 스타일(`Settings.style`: `classic` 기본·`terminal`·`soft`, `data-style`)은 모양·글꼴·면만 바꾸고 색의 뜻은 바꾸지 않는다. 토큰(`--radius-*`, `--font-sans`, `--font-num`, `--caps`)과 `globals.css` 맨 끝의 레이어 밖 규칙으로만 만들고, 컴포넌트에서 스타일을 분기하지 않는다. 그래서 `rounded-[…]` 같은 고정 모서리를 쓰지 않는다(막대·칩은 `rounded-pill`, 상태 램프만 `rounded-full`). 위의 글자·면 규칙은 `classic` 기준이다. 스타일을 더하거나 면 색을 바꾸면 `ui/lib/styles.test.ts`가 대비를 검사한다.
 - 색 토큰을 바꾸면 `ui/lib/agents.test.ts`의 대비 검사(모든 테마·accent·모드에서 4.5:1)와 `assets/brand/palette.json` 일치 검사가 지켜야 할 기준이다.
 - 표의 열 폭은 px로 준다(`ch`는 sans에서 숫자보다 좁다). 오른쪽 정렬 셀은 `dataTable`이 mono로 만든다.
 - 저장된 환경설정이 따라와야 하는 기본값 변경은 `ui/lib/settings.ts`의 `SETTINGS_REVISION`을 올리고 `migrate`에 넣는다(scanlines 기본 꺼짐이 revision 2).

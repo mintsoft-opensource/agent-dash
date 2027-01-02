@@ -10,7 +10,7 @@ import { AgentLink, copyText, isTauri, type LinkState } from '@/lib/link';
 import { budgetTitle, notifyPrefs } from '@/lib/notify';
 import type { Command } from '@/lib/palette';
 import { activeAgent, agentChips, arrange, byAgent, needsYou, nextNeedingYou, pickSession, sessionLabel, summarize, type SortKey } from '@/lib/sessions';
-import { getServerSettings, getSettings, subscribeSettings, updateSettings } from '@/lib/settings';
+import { STYLES, STYLE_INFO, getServerSettings, getSettings, subscribeSettings, updateSettings } from '@/lib/settings';
 import type { EndedDetail, OpenTarget, Session } from '@/lib/types';
 import type { UsageOverview } from '@/lib/usage';
 import { CommandPalette } from './CommandPalette';
@@ -159,13 +159,14 @@ export function Dashboard() {
 
   useEffect(() => {
     const root = document.documentElement;
+    root.dataset.style = settings.style;
     root.dataset.theme = settings.theme;
     root.dataset.mode = colorMode;
     root.dataset.density = settings.density;
     root.dataset.accent = settings.accent;
     root.dataset.motion = settings.reduceMotion || systemReducedMotion ? 'reduce' : 'full';
     root.classList.toggle('no-scan', !settings.scanlines);
-  }, [settings.theme, settings.scanlines, settings.density, settings.accent, settings.reduceMotion, systemReducedMotion, colorMode]);
+  }, [settings.style, settings.theme, settings.scanlines, settings.density, settings.accent, settings.reduceMotion, systemReducedMotion, colorMode]);
 
   useEffect(() => {
     void link?.setZoom(settings.fontScale).catch(() => {});
@@ -360,13 +361,14 @@ export function Dashboard() {
     list.push(
       { id: 'settings', group: 'Action', label: 'Open settings', hint: ',', keywords: 'preferences theme notifications', run: () => setDialog('settings') },
       { id: 'mode', group: 'Action', label: `Switch to ${colorMode === 'dark' ? 'light' : 'dark'} mode`, keywords: 'appearance theme', run: () => updateSettings({ appearance: colorMode === 'dark' ? 'light' : 'dark' }) },
+      ...STYLES.filter((style) => style !== settings.style).map((style): Command => ({ id: `style-${style}`, group: 'Action', label: `Use the ${STYLE_INFO[style].label} style`, keywords: 'design look appearance theme', run: () => updateSettings({ style }) })),
       { id: 'usage-refresh', group: 'Action', label: 'Read new usage into the index now', keywords: 'refresh usage cost tokens', run: () => void link?.usage.refresh().then(() => push({ ok: true, message: 'Usage index is reading new transcript data.' }), (reason) => push({ ok: false, message: String(reason) })) },
       { id: 'pause', group: 'Action', label: paused ? 'Resume notifications' : 'Pause notifications for 1 hour', keywords: 'mute quiet silence', run: () => void link?.pauseNotifications(paused ? 0 : 60).then((until) => push({ ok: true, message: until ? 'Notifications are paused for an hour.' : 'Notifications are on again.' }), (reason) => push({ ok: false, message: String(reason) })) },
       { id: 'events', group: 'Action', label: `${collapsed.includes('events') ? 'Show' : 'Fold'} the events log`, keywords: 'log history', run: () => toggle('events') },
       { id: 'help', group: 'Action', label: 'Show keyboard shortcuts', hint: '?', keywords: 'help keys', run: () => setDialog('help') },
     );
     return list;
-  }, [all, anyNeeding, current, shown, colorMode, collapsed, paused, link, copy, jumpToNeeding, openIn, push, setTab, toggle]);
+  }, [all, anyNeeding, current, shown, colorMode, settings.style, collapsed, paused, link, copy, jumpToNeeding, openIn, push, setTab, toggle]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

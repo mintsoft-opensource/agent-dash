@@ -66,7 +66,7 @@ Then start the app. There is nothing to configure: it finds the tools installed 
 
 **Notifications, tray and settings**
 - Alerts when a session needs input, goes quiet while working, finishes a long turn, hits a streak of errors, passes a cost threshold or reaches a daily or monthly budget, overall or for one CLI, and when a plan limit runs low. Click one to open its session. Quiet hours and a one-hour pause are included; a budget or limit passed in that time is reported when it is over.
-- Settings (`,`): light and dark mode, themes, density, text size, launch at login, budgets, the price list, and a switch per CLI. A tool that is off is not read at all.
+- Settings (`,`): three design styles, light and dark mode, themes, density, text size, launch at login, budgets, the price list, and a switch per CLI. A tool that is off is not read at all.
 - Command palette with `Ctrl`/`⌘` + `K`.
 
 ### About the costs
@@ -154,7 +154,7 @@ You need [Rust](https://rustup.rs) and the [Tauri system packages](https://v2.ta
 | `Esc` | Close a dialog, leave a field |
 
 ## Design
-A dark "phosphor" look with a light mode: three surface tones with hairline borders instead of boxes, blue for selection and live marks only, amber for needs-input, green for working, red for failures and limits. Labels are set in Inter, and numbers, ids, paths, code and the timeline in IBM Plex Mono with tabular figures. Both fonts are bundled, nothing is loaded from a CDN. Text and status colours keep at least 4.5:1 against every surface in every theme, accent and mode (checked by a test), and transitions stop when the system or the app asks for reduced motion.
+A dark "phosphor" look with a light mode: three surface tones with hairline borders instead of boxes, blue for selection and live marks only, amber for needs-input, green for working, red for failures and limits. That is the default style, Classic. Two more change the shape and the type but not what a colour means: Terminal (square frames, all monospace, reverse video for the choice) and Soft (rounded surfaces, no hairlines, the system font). Pick one under Settings → Appearance or from the command palette; every theme, accent and mode works in each. In Classic, labels are set in Inter, and numbers, ids, paths, code and the timeline in IBM Plex Mono with tabular figures. Both fonts are bundled, nothing is loaded from a CDN. Text and status colours keep at least 4.5:1 against every surface in every style, theme, accent and mode (checked by a test), and transitions stop when the system or the app asks for reduced motion.
 
 ## License
 Apache-2.0 · Maintained by MintSoft · Sibling of [pm2-gui](https://github.com/mintsoft-opensource/pm2-gui) and [btop-gui](https://github.com/mintsoft-opensource/btop-gui).

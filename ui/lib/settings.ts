@@ -2,6 +2,8 @@ import type { AgentBudget } from './notify';
 import { readStored } from './storage';
 
 export type Theme = 'phosphor' | 'amber' | 'matrix';
+/** The shape of the interface: corners, type and how surfaces are set apart. Colours stay with `Theme` and `Accent`. */
+export type Style = 'classic' | 'terminal' | 'soft';
 export type Appearance = 'system' | 'light' | 'dark';
 export type Density = 'comfortable' | 'compact';
 /** `theme` keeps the theme's own selection colour. The presets stay away from the status colours. */
@@ -10,6 +12,7 @@ export type Language = 'en';
 
 export interface Settings {
   intervalMs: number;
+  style: Style;
   theme: Theme;
   appearance: Appearance;
   scanlines: boolean;
@@ -57,6 +60,12 @@ export interface Settings {
   systemStrip: boolean;
 }
 
+export const STYLES: Style[] = ['classic', 'terminal', 'soft'];
+export const STYLE_INFO: Record<Style, { label: string; hint: string }> = {
+  classic: { label: 'Classic', hint: 'Layered panels with thin borders' },
+  terminal: { label: 'Terminal', hint: 'Square frames, all monospace' },
+  soft: { label: 'Soft', hint: 'Rounded surfaces, system font' },
+};
 export const THEMES: Theme[] = ['phosphor', 'amber', 'matrix'];
 export const APPEARANCES: Appearance[] = ['system', 'light', 'dark'];
 export const DENSITIES: Density[] = ['comfortable', 'compact'];
@@ -79,6 +88,7 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export const DEFAULT_SETTINGS: Settings = {
   intervalMs: 2000,
+  style: 'classic',
   theme: 'phosphor',
   appearance: 'system',
   scanlines: false,
@@ -140,6 +150,7 @@ export function sanitize(input: unknown): Settings {
   const time = (value: unknown, fallback: string) => (typeof value === 'string' && TIME.test(value) ? value : fallback);
   return {
     intervalMs: pick(raw.intervalMs, INTERVALS, base.intervalMs),
+    style: pick(raw.style, STYLES, base.style),
     theme: pick(raw.theme, THEMES, base.theme),
     appearance: pick(raw.appearance, APPEARANCES, base.appearance),
     scanlines: flag(raw.scanlines, base.scanlines),

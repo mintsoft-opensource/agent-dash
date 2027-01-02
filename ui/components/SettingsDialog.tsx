@@ -13,6 +13,7 @@ import { AgentGlyph } from './icons';
 import { MiddleEllipsis } from './MiddleEllipsis';
 import { PriceTable } from './PriceTable';
 import type { ToastInput } from './Toasts';
+import { StylePicker } from './StylePicker';
 import { Dialog, Segmented, SkeletonRows, Switch, button, cx, dataHead, fieldInput } from './ui';
 
 interface Props {
@@ -272,6 +273,9 @@ export function SettingsDialog({ link, providers, settings, overview, budget, pa
 
           {section === 'appearance' && (
             <>
+              <Row label="Style" hint="Corners, type and surfaces. Mode, theme and accent set the colours and work with every style.">
+                <StylePicker value={settings.style} onPick={(style) => onChange({ style })} />
+              </Row>
               <Row label="Mode">
                 <Choice value={settings.appearance} options={APPEARANCES} label={(mode) => sentence(mode)} onPick={(appearance) => onChange({ appearance })} />
               </Row>
