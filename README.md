@@ -15,7 +15,7 @@
 - **See where the money goes.** Estimated cost and tokens by day, project, model and agent, with CSV and JSON export.
 - **Stays on your machine.** It reads files the tools already write. No account, no telemetry; the only network request is the update check you start yourself.
 
-[Install](#install) · [Features](#features) · [Supported agents](#supported-agents) · [How it works](#how-it-works) · [Development](#development) · [Shortcuts](#keyboard-shortcuts)
+[Install](#install) · [Features](#features) · [Supported agents](#supported-agents) · [How it works](#how-it-works) · [Development](#development) · [Shortcuts](#keyboard-shortcuts) · [한국어](README.ko.md)
 
 ## Install
 Download the file for your system from the [latest release](https://github.com/mintsoft-opensource/agent-dash/releases/latest):
