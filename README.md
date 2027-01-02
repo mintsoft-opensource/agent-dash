@@ -6,9 +6,9 @@
 [![Release](https://img.shields.io/github/v/release/mintsoft-opensource/agent-dash)](https://github.com/mintsoft-opensource/agent-dash/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](#license)
 
-![AGENT-DASH: running sessions, session details, skills, usage, system load and light mode](docs/media/demo.gif)
+![AGENT-DASH: running sessions, session details, skills, usage, system load, light mode and the three design styles](docs/media/demo.gif)
 
-<sub>The real interface with made-up projects, prompts and numbers. [Full-quality video (mp4)](https://github.com/mintsoft-opensource/agent-dash/releases/download/v0.6.0/agent-dash-demo.mp4)</sub>
+<sub>The real interface with made-up projects, prompts and numbers. [Full-quality video (mp4)](https://github.com/mintsoft-opensource/agent-dash/releases/download/v0.7.0/agent-dash-demo.mp4)</sub>
 
 - **One list for every agent.** Working, needs input or idle, with context size and estimated cost per session.
 - **Know when you are needed.** Notifications for input requests, sessions that went quiet while working, finished turns, error streaks and budgets, even with the window closed to the tray.
@@ -42,6 +42,7 @@ Then start the app. There is nothing to configure: it finds the tools installed 
 |---|---|
 | ![Cost tab of a session](docs/media/session-cost.jpg) | ![Usage for 30 days, one project selected](docs/media/usage.jpg) |
 | ![System load](docs/media/system.jpg) | ![Light mode](docs/media/light.jpg) |
+| ![Terminal style](docs/media/style-terminal.jpg) | ![Soft style](docs/media/style-soft.jpg) |
 
 **Sessions** (`1`)
 - Every running session with its status, context gauge, a tape of the last 60 minutes and estimated cost. A hollow lamp means the status is estimated from the session file.
